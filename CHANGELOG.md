@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- DS wifi hardware: the MAC registers, interrupts, timers, beacons, transmit/receive buffers and
+  power states are emulated (local wireless step 1). Pictochat can search for rooms and host one;
+  nothing else is on the air yet, so no other console is found.
 - DS 3D: no dark speckles along the seams of anti-aliased models (Pokemon Black/White title).
 - Faster DS 3D: the picture renders on a second thread alongside the CPUs (same result), and
   hidden pixels skip shading; Pokemon Black's title screen went from ~59 to ~77 fps headless.

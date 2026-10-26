@@ -175,7 +175,7 @@ public:
     }
 
 private:
-    static constexpr uint32_t kVersion = 4u; // bump when any SyncState layout changes
+    static constexpr uint32_t kVersion = 5u; // bump when any SyncState layout changes
 
     void Header() {
         Tag("EGST");

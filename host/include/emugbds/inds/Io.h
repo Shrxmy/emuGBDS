@@ -79,6 +79,7 @@ public:
         spi_.SetTouch(down, adc_x, adc_y);
     }
     Spi& spi() noexcept { return spi_; }
+    Wifi& wifi() noexcept { return wifi_; }
     // Interrupt registers, for bring-up reports.
     uint32_t ime(int cpu) const noexcept { return cpus_[cpu].ime; }
     uint32_t ie(int cpu) const noexcept { return cpus_[cpu].ie; }

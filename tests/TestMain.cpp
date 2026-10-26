@@ -11,6 +11,7 @@
 #include "emugbds/inds/Gpu3d.h"
 #include "emugbds/inds/Key1.h"
 #include "emugbds/inds/MemoryBus.h"
+#include "emugbds/inds/Wifi.h"
 #include "emugbds/ingba/Core.h"
 #include "emugbds/ingba/MemoryBus.h"
 #include "emugbds/runtime/RuntimeKernel.h"
@@ -3858,6 +3859,144 @@ void TestIndsKeysAndTouch(TestContext& t) {
     t.Expect((arm7.Read16(0x04000136u) & 0x40u) != 0u && convert(0xD1u) == 0u, "lifting the pen reads as up and 0");
 }
 
+// Wifi hardware (GBATEK "DS Wifi"): IRQs, transmits, the RX buffer, timers, power.
+void TestIndsWifi(TestContext& t) {
+    emugbds::inds::Wifi wifi;
+    wifi.Reset();
+    constexpr uint32_t kRegs = 0x8000u; // 4808000h
+    const auto w16 = [&](uint32_t offset, uint16_t value) {
+        const bool high = (offset & 2u) != 0u;
+        wifi.WriteWord(offset & ~3u, static_cast<uint32_t>(value) << (high ? 16u : 0u), high ? 0xFFFF0000u : 0x0000FFFFu);
+    };
+    const auto r16 = [&](uint32_t offset) {
+        return static_cast<uint16_t>(wifi.ReadWord(offset & ~3u) >> ((offset & 2u) != 0u ? 16u : 0u));
+    };
+    const auto reg = [&](uint32_t r) { return kRegs + r; };
+    const auto microseconds = [&](uint32_t us) { wifi.Advance(us * 34u); };
+    t.Expect(r16(reg(0x000u)) == 0x1440u && r16(reg(0x03Cu)) == 0x0200u && r16(reg(0x052u)) == 0x4800u,
+        "wifi registers start at their power-on values");
+    const uint16_t random1 = r16(reg(0x044u));
+    microseconds(10u);
+    const uint16_t random2 = r16(reg(0x044u));
+    t.Expect(random2 <= 0x7FFu && random1 != r16(reg(0x044u)), "W_RANDOM is an 11-bit value that keeps changing");
+
+    // IRQs reach IF.Bit24 only when (W_IF AND W_IE) turns non-zero.
+    w16(reg(0x012u), 0x4000u);
+    w16(reg(0x21Cu), 0x4000u);
+    t.Expect(wifi.ConsumeIrq() && !wifi.ConsumeIrq(), "a wifi IRQ is raised once");
+    w16(reg(0x21Cu), 0x4000u);
+    t.Expect(!wifi.ConsumeIrq(), "no new IRQ while (W_IF AND W_IE) stays non-zero");
+    w16(reg(0x010u), 0x4000u);
+    w16(reg(0x21Cu), 0x4000u);
+    t.Expect(wifi.ConsumeIrq(), "after acknowledging, the next one is raised again");
+    w16(reg(0x010u), 0xFFFFu);
+    w16(reg(0x012u), 0u);
+
+    // Power up: a queued enable completes with IRQ11.
+    w16(reg(0x036u), 0u);
+    w16(reg(0x004u), 1u);
+    w16(reg(0x03Cu), 2u);
+    microseconds(1100u);
+    t.Expect((r16(reg(0x03Cu)) & 0x0200u) == 0u && (r16(reg(0x010u)) & 0x0800u) != 0u, "power-up ends with the wakeup IRQ");
+    w16(reg(0x010u), 0xFFFFu);
+
+    // A broadcast from LOC1: 2 Mbit/s, 24-byte IEEE header + 4-byte body + FCS = 32 bytes.
+    const auto frame_at = [&](uint32_t address, uint8_t first_address_byte) {
+        const uint16_t header[6] = {0u, 0u, 0u, 0u, 0x0014u, 32u};
+        for (uint32_t i = 0u; i < 6u; ++i) {
+            w16(0x4000u + address + i * 2u, header[i]);
+        }
+        const uint8_t ieee[28] = {0x08, 0x00, 0, 0, first_address_byte, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+                                  0x00, 0x09, 0xBF, 1, 2, 3, 0x00, 0x09, 0xBF, 1, 2, 3, 0, 0, 0xDE, 0xAD, 0xBE, 0xEF};
+        for (uint32_t i = 0u; i < 28u; i += 2u) {
+            w16(0x4000u + address + 12u + i, static_cast<uint16_t>(ieee[i] | (ieee[i + 1u] << 8u)));
+        }
+    };
+    frame_at(0x000u, 0xFFu);
+    w16(reg(0x02Cu), 0x0707u);
+    w16(reg(0x0A0u), 0x8000u);       // LOC1 = halfword 0, requested
+    w16(reg(0x0AEu), 0x0001u);       // W_TXREQ_SET LOC1
+    t.Expect((r16(reg(0x0B6u)) & 1u) != 0u, "W_TXBUSY shows LOC1 while it is sent");
+    microseconds(400u);               // 192 us preamble + 128 us data
+    t.Expect((r16(reg(0x010u)) & 0x0082u) == 0x0082u, "a transmit raises TX start and TX done");
+    t.Expect(r16(0x4000u) == 0x0001u && (r16(reg(0x0A0u)) & 0x8000u) == 0u && r16(reg(0x0B8u)) == 0x0001u,
+        "a broadcast passes: TXHDR status okay, LOC1 released, W_TXSTAT done");
+    t.Expect(r16(0x4000u + 12u + 22u) == 0x0000u && r16(reg(0x210u)) == 1u, "the sequence number goes in and advances");
+    const auto sent = wifi.TakeTransmitted();
+    t.Expect(sent.size() == 1u && sent[0].size() == 28u && sent[0][24] == 0xDEu, "the frame leaves without its FCS");
+    w16(reg(0x010u), 0xFFFFu);
+
+    // A frame to one console: no ACK, so the initial try plus two retries fail.
+    frame_at(0x100u, 0x00u);
+    w16(reg(0x02Cu), 0x0702u);
+    w16(reg(0x0A4u), 0x8080u);       // LOC2 = halfword 80h
+    w16(reg(0x0AEu), 0x0004u);
+    microseconds(1200u);
+    t.Expect(r16(0x4100u) == 0x0003u && (r16(reg(0x0B8u)) & 0x3003u) == 0x1003u, "a directed frame fails without its ACK");
+    t.Expect(r16(reg(0x1C0u)) == 3u && r16(reg(0x1C0u)) == 0u, "each try counts a transmit error (read to clear)");
+    t.Expect(wifi.TakeTransmitted().size() == 3u, "the retries go out too");
+    w16(reg(0x010u), 0xFFFFu);
+    // Cancelling a failing frame's request mid-air: no retry, and the slot is released.
+    w16(reg(0x02Cu), 0x0707u);
+    w16(reg(0x0A4u), 0x8080u);
+    w16(reg(0x0AEu), 0x0004u);
+    microseconds(250u);              // on the air
+    w16(reg(0x0ACu), 0x0004u);       // W_TXREQ_RESET LOC2
+    microseconds(400u);
+    t.Expect((r16(reg(0x0B6u)) & 0x0004u) == 0u && r16(0x4100u) == 0x0003u && wifi.TakeTransmitted().size() == 1u,
+        "a cancelled retry releases its slot as failed");
+    r16(reg(0x1C0u));
+    w16(reg(0x010u), 0xFFFFu);
+
+    // Receive into the circular buffer at 4C00h-5F60h, then read it back through W_RXBUF_RD_DATA.
+    w16(reg(0x050u), 0x4C00u);
+    w16(reg(0x052u), 0x5F60u);
+    w16(reg(0x056u), 0x0600u);
+    w16(reg(0x05Au), 0x0600u);
+    w16(reg(0x0D0u), 0x0401u);       // accept broadcasts from any BSS
+    w16(reg(0x030u), 0x8001u);       // enable, latch the write cursor
+    std::vector<uint8_t> frame(30u);
+    frame[0] = 0x80u;                 // beacon
+    for (uint32_t i = 4u; i < 10u; ++i) {
+        frame[i] = 0xFFu;
+    }
+    frame[29] = 0x77u;
+    t.Expect(wifi.Receive(frame, 20u), "a broadcast frame is received");
+    t.Expect(r16(reg(0x054u)) == 0x0600u + (12u + 32u) / 2u, "W_RXBUF_WRCSR moves past the 4-byte-aligned frame");
+    t.Expect((r16(reg(0x010u)) & 0x0041u) == 0x0041u, "receiving raises RX start and RX done");
+    w16(reg(0x058u), 0x0C00u);
+    const uint16_t flags = r16(reg(0x060u));
+    r16(reg(0x060u));
+    r16(reg(0x060u));
+    const uint16_t rate = r16(reg(0x060u));
+    const uint16_t length = r16(reg(0x060u));
+    t.Expect((flags & 0x000Fu) == 1u && rate == 20u && length == 30u, "the RX header describes the beacon");
+    w16(reg(0x058u), 0x0C00u + 12u + 28u);
+    t.Expect(r16(reg(0x060u)) == 0x7700u, "the frame body follows the RX header");
+    // A gap displacement far past the end still wraps into the ring.
+    w16(reg(0x062u), 0x0C02u);
+    w16(reg(0x064u), 0x0FFFu);
+    w16(reg(0x058u), 0x0C00u);
+    r16(reg(0x060u));
+    const uint16_t cursor = r16(reg(0x058u));
+    t.Expect(cursor >= 0x0C00u && cursor < 0x1F60u, "the read cursor stays inside the RX ring");
+    w16(reg(0x062u), 0u);
+    w16(reg(0x064u), 0u);
+
+    // Timers: with a 2 ms beacon interval and 200h us pre-beacon, IRQ15 comes before IRQ14.
+    w16(reg(0x010u), 0xFFFFu);
+    w16(reg(0x08Cu), 2u);            // W_BEACONINT
+    w16(reg(0x11Cu), 2u);            // W_BEACON_COUNT
+    w16(reg(0x110u), 0x0200u);       // W_PRE_BEACON
+    w16(reg(0x0EAu), 1u);            // compare (IRQ14/15) on
+    w16(reg(0x0E8u), 1u);            // microsecond counter on
+    microseconds(1600u);
+    t.Expect((r16(reg(0x010u)) & 0xC000u) == 0x8000u, "the pre-beacon IRQ comes first");
+    microseconds(600u);
+    t.Expect((r16(reg(0x010u)) & 0x4000u) != 0u && r16(reg(0x11Cu)) == 2u, "then the beacon IRQ, reloading W_BEACON_COUNT");
+    t.Expect(r16(reg(0x0F8u)) != 0u, "W_US_COUNT runs");
+}
+
 // Microphone: the touchscreen controller's AUX input (channel 6), GBATEK "DS Touch Screen Controller".
 void TestIndsMicrophone(TestContext& t) {
     emugbds::inds::MemoryBus bus;
@@ -4257,7 +4396,7 @@ int RunUnitTests() {
         void (*fn)(TestContext&);
     };
 
-    const std::array<NamedTest, 79> tests = {{
+    const std::array<NamedTest, 80> tests = {{
         {"frontend_settings", &TestFrontendSettings},
         {"arm_v5_clz_and_saturation", &TestArmV5ClzAndSaturation},
         {"arm_v5_halfword_multiplies", &TestArmV5HalfwordMultiplies},
@@ -4319,6 +4458,7 @@ int RunUnitTests() {
         {"inds_engine2d_mosaic", &TestIndsEngine2dMosaic},
         {"inds_main_memory_display", &TestIndsMainMemoryDisplay},
         {"inds_microphone", &TestIndsMicrophone},
+        {"inds_wifi", &TestIndsWifi},
         {"inds_backup_memory", &TestIndsBackupMemory},
         {"save_states", &TestSaveStates},
         {"inds_card_infrared", &TestIndsCardInfrared},

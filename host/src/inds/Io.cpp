@@ -134,6 +134,9 @@ bool Io::ReadWord(int cpu, uint32_t address, uint32_t mask, uint32_t& value) {
     }
     if (cpu == 1 && address >= kWifiFirst && address <= kWifiLast) {
         value = wifi_.ReadWord(address - kWifiFirst);
+        if (wifi_.ConsumeIrq()) {
+            cpus_[1].iflags |= Wifi::kIrq;
+        }
         return true;
     }
     if (cpu == 0 && address >= Gpu3d::kRegistersFirst && address <= Gpu3d::kRegistersLast) {
@@ -249,6 +252,9 @@ bool Io::WriteWord(int cpu, uint32_t address, uint32_t value, uint32_t mask) {
     }
     if (cpu == 1 && address >= kWifiFirst && address <= kWifiLast) {
         wifi_.WriteWord(address - kWifiFirst, value, mask);
+        if (wifi_.ConsumeIrq()) {
+            cpus_[1].iflags |= Wifi::kIrq;
+        }
         return true;
     }
     if (cpu == 0 && address >= Gpu3d::kRegistersFirst && address <= Gpu3d::kRegistersLast) {
@@ -358,6 +364,10 @@ bool Io::WriteWord(int cpu, uint32_t address, uint32_t value, uint32_t mask) {
 void Io::AdvanceTimers(uint32_t cycles) {
     for (CpuIo& cpu : cpus_) {
         cpu.iflags |= cpu.timers.Advance(cycles);
+    }
+    wifi_.Advance(cycles);
+    if (wifi_.ConsumeIrq()) {
+        cpus_[1].iflags |= Wifi::kIrq;
     }
 }
 
@@ -598,7 +608,7 @@ void Io::SyncState(core::StateStream& s) {
     spi_.SyncState(s);
     s.Value(math_);
     s.Value(rtc_);
-    s.Value(wifi_);
+    wifi_.SyncState(s);
     sound_.SyncState(s);
     s.Value(dma_fill_);
     s.Value(exmem_shared_);
