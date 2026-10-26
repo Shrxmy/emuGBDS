@@ -109,4 +109,21 @@ bool InHouseGbaCoreAdapter::GetAudioChunk(runtime::AudioChunk& out_chunk) const 
     return true;
 }
 
+
+bool InHouseGbaCoreAdapter::SaveState(std::vector<uint8_t>& out, std::string& error) {
+    if (!(initialized_ && loaded_)) {
+        error = "No game is running";
+        return false;
+    }
+    return core_->SaveState(out, error);
+}
+
+bool InHouseGbaCoreAdapter::LoadState(const std::vector<uint8_t>& data, std::string& error) {
+    if (!(initialized_ && loaded_)) {
+        error = "No game is running";
+        return false;
+    }
+    return core_->LoadState(data, error);
+}
+
 } // namespace emugbds::cores

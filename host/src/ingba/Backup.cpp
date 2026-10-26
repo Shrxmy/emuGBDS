@@ -1,4 +1,5 @@
 #include "emugbds/ingba/Backup.h"
+#include "emugbds/core/StateStream.h"
 
 #include "emugbds/core/SaveFile.h"
 
@@ -298,6 +299,22 @@ bool Backup::Flush(std::string& error) {
     }
     dirty_ = false;
     return true;
+}
+
+
+void Backup::SyncState(core::StateStream& s) {
+    // Only the chip's command state: the save memory itself stays as it is on disk.
+    s.Tag("GBKP");
+    s.Value(flash_state_);
+    s.Value(flash_id_mode_);
+    s.Value(flash_bank_);
+    s.Vector(eeprom_stream_);
+    s.Value(eeprom_expected_bits_);
+    s.Value(eeprom_read_block_);
+    s.Value(eeprom_read_position_);
+    // Checked against the save memory that stays live, which may differ from the state's.
+    s.Require(flash_bank_ == 0u || (flash_bank_ == 1u && data_.size() > kFlashBankSize));
+    s.Require(eeprom_read_position_ >= kEepromReadBits || (eeprom_read_block_ + 1u) * 8u <= data_.size());
 }
 
 } // namespace emugbds::ingba

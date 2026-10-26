@@ -18,12 +18,18 @@
 #include <array>
 #include <cstdint>
 
+namespace emugbds::core {
+class StateStream;
+}
+
 namespace emugbds::inds {
 
 class MemoryBus;
 
 class Io {
 public:
+    // Saves or loads this part of a save state (see core/StateStream.h).
+    void SyncState(core::StateStream& s);
     static constexpr uint32_t kIrqVBlank = 1u << 0;
     static constexpr uint32_t kIrqHBlank = 1u << 1;
     static constexpr uint32_t kIrqVCount = 1u << 2;

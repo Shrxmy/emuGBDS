@@ -14,10 +14,16 @@
 #include <string>
 #include <vector>
 
+namespace emugbds::core {
+class StateStream;
+}
+
 namespace emugbds::inds {
 
 class Backup {
 public:
+    // Saves or loads this part of a save state (see core/StateStream.h).
+    void SyncState(core::StateStream& s);
     // Loads `path` if it exists (its size selects the chip type); otherwise starts blank.
     bool Load(const std::filesystem::path& path, std::string& error);
     void Clear() noexcept { *this = Backup{}; }

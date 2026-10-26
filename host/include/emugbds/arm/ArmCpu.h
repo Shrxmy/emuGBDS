@@ -10,6 +10,10 @@
 #include <cstdint>
 #include <string>
 
+namespace emugbds::core {
+class StateStream;
+}
+
 namespace emugbds::arm {
 
 enum class ArmArchitecture {
@@ -36,6 +40,8 @@ public:
 
 class ArmCpu {
 public:
+    // Saves or loads this part of a save state (see core/StateStream.h).
+    void SyncState(core::StateStream& s);
     struct UnsupportedArmStats {
         uint64_t generic = 0;
         uint64_t thumb = 0;

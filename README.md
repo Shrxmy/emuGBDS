@@ -32,7 +32,8 @@ another emulator's source. See [`CLEAN_ROOM_POLICY.md`](CLEAN_ROOM_POLICY.md).
 **Nintendo DS**
 - ARM9 and ARM7 with cycle timing, CP15, the math unit, IPC, timers, DMA and the RTC.
 - Both 2D engines, display capture, and the **3D engine**: geometry, lighting, clipping,
-  textures in every format, toon/highlight shading and translucency.
+  textures in every format, toon/highlight shading, translucency, edge marking, fog,
+  anti-aliasing and shadow polygons.
 - All 16 sound channels with capture; touchscreen; save chips.
 - Boots the **real DS menu** from your BIOS and firmware, with a card in Slot-1 and a GBA
   cartridge in Slot-2 (it can start either, as on hardware). Games can also boot directly.
@@ -41,10 +42,10 @@ another emulator's source. See [`CLEAN_ROOM_POLICY.md`](CLEAN_ROOM_POLICY.md).
 - SDL2 + Dear ImGui window: open a ROM from the menu or drop it on the window.
 - Pause, frame step, fast-forward, window scale, DS screen layouts, fullscreen.
 - Keyboard and gamepad (hot-plug), all rebindable; volume and mute.
+- Save states (`F5` / `F7`), one per game.
 - Debug panels: live CPU/IO state, layer toggles, screenshots, memory dumps.
 
-**Not yet:** 3D fog, edge marking, anti-aliasing and shadow polygons; DS Wi-Fi (stubbed);
-save states.
+**Not yet:** DS Wi-Fi and local wireless (stubbed), the microphone, mosaic.
 
 ## Getting started
 
@@ -82,6 +83,7 @@ need for Pal Park.
 | DS firmware settings (name, birthday, language, touch calibration) | `dsfirmware.sav` next to your firmware dump; the dump itself is never modified |
 | App settings | `emugbds.ini` next to the exe |
 | Screenshots (BMP) and memory dumps | `screenshots\` and `dumps\` next to the exe |
+| Save states | `states\<game>-<id>.state` next to the exe; they hold everything except your save files, which a load never rolls back |
 
 ## Controls
 
@@ -104,6 +106,7 @@ Face buttons go by position, as on a Nintendo pad. Keys and buttons can be chang
 | hold `Tab` (or right trigger) | fast-forward |
 | `M` | mute |
 | `F1` | CPU/IO panel |
+| `F5` / `F7` | save state / load state |
 | `F11` / `F12` | fullscreen / screenshot |
 | `Esc` | leave fullscreen, or quit when windowed |
 

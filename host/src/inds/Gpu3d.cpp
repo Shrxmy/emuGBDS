@@ -1,4 +1,5 @@
 #include "emugbds/inds/Gpu3d.h"
+#include "emugbds/core/StateStream.h"
 
 #include <algorithm>
 
@@ -738,6 +739,74 @@ void Gpu3d::BoxTest(const uint32_t* p) noexcept {
         outside_all &= outside;
     }
     box_result_ = outside_all == 0u;
+}
+
+
+void Gpu3d::SyncState(core::StateStream& s) {
+    s.Tag("GX3D");
+    s.Deque(fifo_);
+    s.Value(packed_);
+    s.Value(packed_count_);
+    s.Value(packed_params_);
+    s.Require(packed_count_ <= packed_.size());
+    s.Value(swap_pending_);
+    s.Value(swap_parameter_);
+    s.Value(matrix_mode_);
+    s.Value(projection_);
+    s.Value(position_);
+    s.Value(vector_);
+    s.Value(texture_);
+    s.Value(clip_);
+    s.Value(projection_stack_);
+    s.Value(position_stack_);
+    s.Value(vector_stack_);
+    s.Value(texture_stack_);
+    s.Value(position_sp_);
+    s.Value(projection_sp_);
+    s.Value(texture_sp_);
+    s.Value(stack_error_);
+    s.Value(gxstat_control_);
+    s.Value(polygon_attr_);
+    s.Value(active_attr_);
+    s.Value(primitive_);
+    s.Value(texture_param_);
+    s.Value(palette_base_);
+    s.Value(vertex_color_);
+    s.Value(texcoord_);
+    s.Value(texcoord_out_);
+    s.Value(last_vertex_);
+    s.Value(strip_);
+    s.Value(strip_count_);
+    s.Value(polygon_index_in_strip_);
+    s.Require(strip_count_ < strip_.size());
+    s.Value(viewport_);
+    s.Value(light_vector_);
+    s.Value(half_vector_);
+    s.Value(light_color_);
+    s.Value(diffuse_);
+    s.Value(ambient_);
+    s.Value(specular_);
+    s.Value(emission_);
+    s.Value(shininess_enabled_);
+    s.Value(shininess_);
+    s.Value(position_result_);
+    s.Value(vector_result_);
+    s.Value(box_result_);
+    s.Vector(geometry_);
+    s.Vector(rendering_);
+    s.Require(geometry_.size() <= kMaxPolygons && rendering_.size() <= kMaxPolygons);
+    for (const std::vector<Polygon>* list : {&geometry_, &rendering_}) {
+        for (const Polygon& polygon : *list) {
+            s.Require(polygon.count >= 3u && polygon.count <= polygon.vertices.size());
+        }
+    }
+    s.Value(geometry_vertices_);
+    s.Value(geometry_flags_);
+    s.Value(rendering_flags_);
+    s.Value(render_regs_);
+    s.Value(one_dot_depth_);
+    s.Value(color_);
+    s.Value(alpha_);
 }
 
 } // namespace emugbds::inds

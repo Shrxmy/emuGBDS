@@ -1,4 +1,5 @@
 #include "emugbds/inds/MemoryBus.h"
+#include "emugbds/core/StateStream.h"
 
 #include "emugbds/core/SaveFile.h"
 
@@ -365,6 +366,30 @@ void MemoryBus::Write(bool arm9, uint32_t address, uint32_t value, uint32_t size
     }
     auto& log = arm9 ? arm9_unmapped_ : arm7_unmapped_;
     AccessLog::Count(log.writes, io ? address : (address & 0xFFFF0000u));
+}
+
+
+void MemoryBus::SyncState(core::StateStream& s) {
+    s.Tag("DSMB");
+    s.Identity(nds_rom_);
+    s.Identity(slot2_rom_);
+    s.Buffer(main_ram_);
+    s.Buffer(shared_wram_);
+    s.Buffer(arm7_wram_);
+    s.Buffer(itcm_);
+    s.Buffer(dtcm_);
+    s.Value(wramcnt_);
+    cp15_.SyncState(s);
+    video_.SyncState(s);
+    gpu3d_.SyncState(s);
+    engines_[0].SyncState(s);
+    engines_[1].SyncState(s);
+    io_.SyncState(s);
+    slot2_backup_.SyncState(s);
+    if (s.loading()) {
+        RefreshDirectRegions();
+        RefreshCpuMaps();
+    }
 }
 
 } // namespace emugbds::inds

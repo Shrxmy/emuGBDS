@@ -1,4 +1,5 @@
 #include "emugbds/ingba/CartRtc.h"
+#include "emugbds/core/StateStream.h"
 
 #include <ctime>
 
@@ -122,6 +123,21 @@ void CartRtc::LatchDateTime() noexcept {
     date_time_ = {Bcd(local.tm_year % 100), Bcd(local.tm_mon + 1), Bcd(local.tm_mday),
         static_cast<uint8_t>((local.tm_wday + 6) % 7), // 0 = Monday, as on the DS
         static_cast<uint8_t>(Bcd(hour) | (pm ? kPm : 0u)), Bcd(local.tm_min), Bcd(local.tm_sec)};
+}
+
+
+void CartRtc::SyncState(core::StateStream& s) {
+    s.Tag("CRTC");
+    s.Value(pins_);
+    s.Value(sio_out_);
+    s.Value(selected_);
+    s.Value(bit_index_);
+    s.Value(byte_index_);
+    s.Value(shift_);
+    s.Value(register_);
+    s.Value(reading_);
+    s.Value(control_);
+    s.Value(date_time_);
 }
 
 } // namespace emugbds::ingba

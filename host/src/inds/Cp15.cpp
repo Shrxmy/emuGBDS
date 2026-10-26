@@ -1,4 +1,5 @@
 #include "emugbds/inds/Cp15.h"
+#include "emugbds/core/StateStream.h"
 
 namespace emugbds::inds {
 namespace {
@@ -76,6 +77,27 @@ bool Cp15::Write(uint32_t opcode1, uint32_t crn, uint32_t crm, uint32_t opcode2,
     }
     stored_[Key(crn, crm, opcode2)] = value;
     return true;
+}
+
+
+void Cp15::SyncState(core::StateStream& s) {
+    s.Tag("CP15");
+    s.Value(control_);
+    s.Value(itcm_region_);
+    s.Value(dtcm_region_);
+    s.Value(halt_requested_);
+    std::vector<std::array<uint32_t, 2>> stored;
+    for (const auto& [key, value] : stored_) {
+        stored.push_back({key, value});
+    }
+    s.Vector(stored);
+    if (s.loading() && s.ok()) {
+        stored_.clear();
+        for (const auto& entry : stored) {
+            stored_[entry[0]] = entry[1];
+        }
+        ++map_revision_; // the memory bus rebuilds its TCM windows
+    }
 }
 
 } // namespace emugbds::inds

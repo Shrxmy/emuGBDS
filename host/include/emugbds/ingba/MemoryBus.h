@@ -11,10 +11,16 @@
 #include <string>
 #include <vector>
 
+namespace emugbds::core {
+class StateStream;
+}
+
 namespace emugbds::ingba {
 
 class MemoryBus final : public arm::IBus {
 public:
+    // Saves or loads this part of a save state (see core/StateStream.h).
+    void SyncState(core::StateStream& s);
     MemoryBus() noexcept;
     bool LoadBios(const std::filesystem::path& bios_path, std::string& error);
     bool LoadRom(const std::filesystem::path& rom_path, std::string& error);

@@ -1,4 +1,5 @@
 #include "emugbds/arm/ArmCpu.h"
+#include "emugbds/core/StateStream.h"
 #include "emugbds/core/Types.h"
 #include "emugbds/cores/InHouseDsCoreAdapter.h"
 #include "emugbds/cores/InHouseGbaCoreAdapter.h"
@@ -3550,6 +3551,91 @@ void TestIndsIrqWakesHaltedArm9(TestContext& t) {
     t.Expect((core.arm9().cpsr & 0x1Fu) == 0x1Fu, "the handler returns to System mode");
 }
 
+void TestSaveStates(TestContext& t) {
+    const auto dir = MakeTempRoot() / "save-states";
+    std::filesystem::create_directories(dir);
+    const uint32_t add_r0 = 0xE2800001u; // ADD r0, r0, #1, then a branch back to it: r0 counts
+    std::string error;
+
+    // The stream itself: a range check that fails rolls the values back; a damaged file is refused.
+    {
+        using emugbds::core::StateStream;
+        uint32_t value = 50u;
+        const auto sync = [&](StateStream& stream) {
+            stream.Value(value);
+            stream.Require(value < 10u);
+        };
+        std::vector<uint8_t> bad;
+        StateStream::Save(sync, bad);
+        value = 5u;
+        t.Expect(!StateStream::Load(sync, bad, error) && value == 5u && error.find("out of range") != std::string::npos,
+            "a value out of range is refused and rolled back");
+        std::vector<uint8_t> good;
+        StateStream::Save(sync, good);
+        value = 7u;
+        std::vector<uint8_t> damaged = good;
+        damaged[damaged.size() / 2u] ^= 0x40u;
+        t.Expect(!StateStream::Load(sync, damaged, error) && value == 7u && error.find("damaged") != std::string::npos,
+            "a damaged state file is refused before anything changes");
+        t.Expect(StateStream::Load(sync, good, error) && value == 5u, "an intact state loads");
+    }
+
+    // GBA: save, run on, load, and the same frames give the same machine again.
+    std::vector<uint8_t> rom = BuildSyntheticGbaRom();
+    WriteLe32(rom, 0x00, add_r0);
+    WriteLe32(rom, 0x04, EncodeBranchRelativeWords(-3));
+    WriteFile(dir / "count.gba", rom);
+    emugbds::ingba::Core gba;
+    t.Expect(gba.Initialize(error) && gba.LoadRom(dir / "count.gba", error), "the counting GBA ROM loads");
+    std::vector<uint8_t> state;
+    t.Expect(!gba.LoadState(state, error), "an empty state is refused");
+    gba.RunFrame(error);
+    gba.RunFrame(error);
+    t.Expect(gba.SaveState(state, error) && !state.empty(), "a GBA state is saved");
+    const uint32_t saved = gba.cpu().r[0];
+    for (int i = 0; i < 3; ++i) {
+        gba.RunFrame(error);
+    }
+    const uint32_t later = gba.cpu().r[0];
+    const uint64_t later_frame = gba.frame_counter();
+    t.Expect(later != saved, "the GBA counter advances");
+    t.Expect(gba.LoadState(state, error) && gba.cpu().r[0] == saved, "loading a GBA state rewinds the machine");
+    for (int i = 0; i < 3; ++i) {
+        gba.RunFrame(error);
+    }
+    t.Expect(gba.cpu().r[0] == later && gba.frame_counter() == later_frame, "the same frames replay identically");
+    std::vector<uint8_t> truncated(state.begin(), state.end() - 16);
+    t.Expect(!gba.LoadState(truncated, error) && gba.cpu().r[0] == later, "a truncated state fails and changes nothing");
+
+    rom[0x10] = 0x5Au; // another game
+    WriteFile(dir / "other.gba", rom);
+    emugbds::ingba::Core other;
+    t.Expect(other.Initialize(error) && other.LoadRom(dir / "other.gba", error), "a second GBA ROM loads");
+    error.clear();
+    t.Expect(!other.LoadState(state, error) && error.find("different game") != std::string::npos,
+        "a state from another game is refused");
+
+    // DS: the ARM9 counts, the ARM7 spins.
+    WriteFile(dir / "count.nds", BuildDualCpuNdsRom({add_r0, EncodeBranchRelativeWords(-3)}, {EncodeBranchRelativeWords(-2)}));
+    emugbds::inds::Core ds;
+    if (!BootSyntheticDs(t, ds, dir / "count.nds")) {
+        return;
+    }
+    ds.RunFrame(error);
+    t.Expect(ds.SaveState(state, error), "a DS state is saved");
+    const uint32_t ds_saved = ds.arm9().r[0];
+    for (int i = 0; i < 3; ++i) {
+        ds.RunFrame(error);
+    }
+    const uint32_t ds_later = ds.arm9().r[0];
+    t.Expect(ds_later != ds_saved, "the DS counter advances");
+    t.Expect(ds.LoadState(state, error) && ds.arm9().r[0] == ds_saved, "loading a DS state rewinds the machine");
+    for (int i = 0; i < 3; ++i) {
+        ds.RunFrame(error);
+    }
+    t.Expect(ds.arm9().r[0] == ds_later, "the same DS frames replay identically");
+}
+
 void TestIndsHaltcntGbaModeTransition(TestContext& t) {
     const auto dir = MakeTempRoot() / "inds-gba-mode";
     std::filesystem::create_directories(dir);
@@ -4045,7 +4131,7 @@ int RunUnitTests() {
         void (*fn)(TestContext&);
     };
 
-    const std::array<NamedTest, 75> tests = {{
+    const std::array<NamedTest, 76> tests = {{
         {"frontend_settings", &TestFrontendSettings},
         {"arm_v5_clz_and_saturation", &TestArmV5ClzAndSaturation},
         {"arm_v5_halfword_multiplies", &TestArmV5HalfwordMultiplies},
@@ -4105,6 +4191,7 @@ int RunUnitTests() {
         {"inds_gpu3d", &TestIndsGpu3d},
         {"inds_gpu3d_effects", &TestIndsGpu3dEffects},
         {"inds_backup_memory", &TestIndsBackupMemory},
+        {"save_states", &TestSaveStates},
         {"inds_card_infrared", &TestIndsCardInfrared},
         {"inds_geometry_and_wifi_stubs", &TestIndsGeometryAndWifiStubs},
         {"inds_sound", &TestIndsSound},

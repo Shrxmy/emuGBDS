@@ -1,4 +1,5 @@
 #include "emugbds/inds/VideoMemory.h"
+#include "emugbds/core/StateStream.h"
 
 #include <algorithm>
 
@@ -237,6 +238,20 @@ void VideoMemory::WriteLcdcBank16(uint32_t bank, uint32_t pixel, uint16_t value)
     const uint32_t offset = (pixel * 2u) % data.size();
     data[offset] = static_cast<uint8_t>(value);
     data[offset + 1u] = static_cast<uint8_t>(value >> 8u);
+}
+
+
+void VideoMemory::SyncState(core::StateStream& s) {
+    s.Tag("VRAM");
+    for (std::vector<uint8_t>& bank : banks_) {
+        s.Buffer(bank);
+    }
+    s.Value(control_);
+    s.Buffer(palette_);
+    s.Buffer(oam_);
+    if (s.loading()) {
+        Remap();
+    }
 }
 
 } // namespace emugbds::inds

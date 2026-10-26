@@ -1,4 +1,5 @@
 #include "emugbds/inds/Core.h"
+#include "emugbds/core/StateStream.h"
 
 #include "emugbds/core/SaveFile.h"
 
@@ -529,6 +530,44 @@ bool Core::ShouldRequestFirmwareSlot2Transition() const noexcept {
         return false;
     }
     // Some homebrew and patched ROMs may fail strict header checks, so only require header parse success.
+    return true;
+}
+
+
+void Core::SyncState(core::StateStream& s) {
+    s.Tag("DSCR");
+    arm9_.SyncState(s);
+    arm7_.SyncState(s);
+    bus_.SyncState(s);
+    s.Value(cpus_active_);
+    s.Value(firmware_running_);
+    s.Value(arm9_halted_);
+    s.Value(arm7_halted_);
+    s.Value(frame_counter_);
+    s.Value(firmware_menu_frame_counter_);
+    s.Value(cycle_balance_);
+    s.Buffer(frame_);
+}
+
+
+bool Core::SaveState(std::vector<uint8_t>& out, std::string& error) {
+    if (!IsRunning() || !cpus_active_) {
+        error = "No DS game is running";
+        return false;
+    }
+    return core::StateStream::Save([this](core::StateStream& s) { SyncState(s); }, out);
+}
+
+
+bool Core::LoadState(const std::vector<uint8_t>& data, std::string& error) {
+    if (!IsRunning() || !cpus_active_) {
+        error = "No DS game is running";
+        return false;
+    }
+    if (!core::StateStream::Load([this](core::StateStream& s) { SyncState(s); }, data, error)) {
+        return false;
+    }
+    pending_transition_.reset(); // the loaded machine has not asked for one
     return true;
 }
 

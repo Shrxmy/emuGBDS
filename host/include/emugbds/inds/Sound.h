@@ -14,12 +14,18 @@
 #include <cstdint>
 #include <vector>
 
+namespace emugbds::core {
+class StateStream;
+}
+
 namespace emugbds::inds {
 
 class MemoryBus;
 
 class Sound {
 public:
+    // Saves or loads this part of a save state (see core/StateStream.h).
+    void SyncState(core::StateStream& s);
     static constexpr uint32_t kSampleRate = 32768u;
     static constexpr uint32_t kArm7Clock = 33513982u;
     static constexpr uint32_t kRegisterBytes = 0x120u; // 4000400h-400051Fh

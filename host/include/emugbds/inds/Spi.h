@@ -8,10 +8,16 @@
 #include <cstdint>
 #include <vector>
 
+namespace emugbds::core {
+class StateStream;
+}
+
 namespace emugbds::inds {
 
 class Spi {
 public:
+    // Saves or loads this part of a save state (see core/StateStream.h).
+    void SyncState(core::StateStream& s);
     static constexpr uint32_t kIrq = 1u << 23;
 
     void Reset() noexcept;

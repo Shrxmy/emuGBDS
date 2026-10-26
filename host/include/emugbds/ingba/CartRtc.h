@@ -11,10 +11,16 @@
 #include <array>
 #include <cstdint>
 
+namespace emugbds::core {
+class StateStream;
+}
+
 namespace emugbds::ingba {
 
 class CartRtc {
 public:
+    // Saves or loads this part of a save state (see core/StateStream.h).
+    void SyncState(core::StateStream& s);
     static constexpr uint8_t kSck = 1u << 0;
     static constexpr uint8_t kSio = 1u << 1;
     static constexpr uint8_t kCs = 1u << 2;

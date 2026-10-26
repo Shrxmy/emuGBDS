@@ -13,10 +13,20 @@
 #include <vector>
 #include <string>
 
+namespace emugbds::core {
+class StateStream;
+}
+
 namespace emugbds::inds {
 
 class Core {
 public:
+    // Saves or loads this part of a save state (see core/StateStream.h).
+    void SyncState(core::StateStream& s);
+    // Save states: the whole machine except cartridge save memory, which stays as it is on disk.
+    // A failed load leaves the machine unchanged.
+    bool SaveState(std::vector<uint8_t>& out, std::string& error);
+    bool LoadState(const std::vector<uint8_t>& data, std::string& error);
     Core() = default;
     // The CPUs are bound to this object's buses and hosts.
     Core(const Core&) = delete;

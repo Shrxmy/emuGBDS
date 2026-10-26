@@ -16,10 +16,16 @@
 #include <deque>
 #include <vector>
 
+namespace emugbds::core {
+class StateStream;
+}
+
 namespace emugbds::inds {
 
 class Gpu3d {
 public:
+    // Saves or loads this part of a save state (see core/StateStream.h).
+    void SyncState(core::StateStream& s);
     static constexpr uint32_t kWidth = 256u;
     static constexpr uint32_t kHeight = 192u;
     static constexpr uint32_t kRegistersFirst = 0x04000320u;

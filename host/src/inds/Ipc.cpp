@@ -1,4 +1,5 @@
 #include "emugbds/inds/Ipc.h"
+#include "emugbds/core/StateStream.h"
 
 namespace emugbds::inds {
 namespace {
@@ -117,6 +118,21 @@ void Ipc::UpdateFifoIrqs() noexcept {
         self.send_empty_condition = send_empty;
         self.recv_condition = recv;
     }
+}
+
+
+void Ipc::SyncState(core::StateStream& s) {
+    s.Tag("IPC_");
+    for (Side& side : sides_) {
+        s.Value(side.sync_out);
+        s.Value(side.sync_irq_enable);
+        s.Value(side.fifo_control);
+        s.Deque(side.send);
+        s.Value(side.last_received);
+        s.Value(side.send_empty_condition);
+        s.Value(side.recv_condition);
+    }
+    s.Value(pending_irqs_);
 }
 
 } // namespace emugbds::inds

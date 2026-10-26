@@ -181,4 +181,21 @@ std::optional<core::TransitionEvent> InHouseDsCoreAdapter::PollTransition() {
     return core_ ? core_->PollTransition() : std::nullopt;
 }
 
+
+bool InHouseDsCoreAdapter::SaveState(std::vector<uint8_t>& out, std::string& error) {
+    if (!(initialized_)) {
+        error = "No game is running";
+        return false;
+    }
+    return core_->SaveState(out, error);
+}
+
+bool InHouseDsCoreAdapter::LoadState(const std::vector<uint8_t>& data, std::string& error) {
+    if (!(initialized_)) {
+        error = "No game is running";
+        return false;
+    }
+    return core_->LoadState(data, error);
+}
+
 } // namespace emugbds::cores

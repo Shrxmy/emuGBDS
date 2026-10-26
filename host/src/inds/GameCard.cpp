@@ -1,4 +1,5 @@
 #include "emugbds/inds/GameCard.h"
+#include "emugbds/core/StateStream.h"
 
 #include <algorithm>
 #include <cstring>
@@ -313,6 +314,33 @@ void GameCard::FinishTransfer() noexcept {
     if ((auxspicnt_ & kAuxSpiTransferIrq) != 0u) {
         transfer_irq_ = true;
     }
+}
+
+
+void GameCard::SyncState(core::StateStream& s) {
+    s.Tag("CARD");
+    s.Value(auxspicnt_);
+    s.Value(auxspidata_);
+    s.Value(romctrl_);
+    s.Value(command_);
+    s.Value(seeds_);
+    s.Value(words_remaining_);
+    s.Value(transfer_irq_);
+    s.Value(source_);
+    s.Value(address_);
+    s.Value(offset_);
+    s.Value(mirror_size_);
+    s.Value(mode_);
+    s.Value(key1_ready_);
+    s.Value(key1_);
+    s.Vector(secure_area_);
+    s.Require(secure_area_.empty() || secure_area_.size() == 0x4000u);
+    s.Require(source_ != Source::Secure || secure_area_.size() == 0x4000u);
+    s.Value(last_secure_command_);
+    s.Value(secure_offset_);
+    s.Value(ir_position_);
+    s.Value(ir_command_);
+    backup_.SyncState(s);
 }
 
 } // namespace emugbds::inds

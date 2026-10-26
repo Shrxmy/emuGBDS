@@ -19,6 +19,10 @@
 #include <string>
 #include <vector>
 
+namespace emugbds::core {
+class StateStream;
+}
+
 namespace emugbds::inds {
 
 // I/O ports and memory regions that are not emulated yet, counted per address
@@ -44,6 +48,8 @@ struct AccessLog {
 
 class MemoryBus {
 public:
+    // Saves or loads this part of a save state (see core/StateStream.h).
+    void SyncState(core::StateStream& s);
     static constexpr uint32_t kMainRamBase = 0x02000000u;
     static constexpr uint32_t kMainRamSize = 0x00400000u;
     static constexpr uint32_t kSharedWramSize = 0x00008000u;

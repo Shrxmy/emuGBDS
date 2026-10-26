@@ -2,6 +2,7 @@
 
 #include "FileBrowser.h"
 #include "emugbds/boot/BootPolicy.h"
+#include "emugbds/core/SaveFile.h"
 #include "emugbds/frontend/Settings.h"
 #include "emugbds/input/GbaKeys.h"
 
@@ -124,6 +125,10 @@ private:
     void ResolvePaths(runtime::BootConfig& config) const;
     void Boot(const runtime::BootConfig& config);
     void ResetGame();
+    // The running game's save state: states/<game>.state next to the executable (F5 / F7).
+    void SaveGameState();
+    void LoadGameState();
+    std::filesystem::path StatePath() const;
     // The cartridges in Slot-1 (NDS card) and Slot-2 (GBA cartridge): the running DS session's, or,
     // with no DS session, the ones set aside for Start DS menu.
     bool DsSession() const;
@@ -516,6 +521,69 @@ void App::Boot(const runtime::BootConfig& config) {
 }
 
 
+// states/<game>-<hash of the ROM's full path>.state: ROMs with the same name in different folders
+// get different files.
+std::filesystem::path App::StatePath() const {
+    std::string key = GameName();
+    if (session_) {
+        const runtime::BootConfig& config = session_->config();
+        for (const auto* rom : {&config.nds_rom_path, &config.gba_rom_path, &config.slot2_rom_path}) {
+            if (rom->has_value()) {
+                key += "|" + AbsoluteKey(rom->value());
+            }
+        }
+    }
+    uint32_t hash = 2166136261u; // FNV-1a
+    for (unsigned char c : key) {
+        hash = (hash ^ c) * 16777619u;
+    }
+    char suffix[16];
+    std::snprintf(suffix, sizeof(suffix), "-%08X", hash);
+    return OutputFile("states", GameName() + suffix + ".state");
+}
+
+
+void App::SaveGameState() {
+    core::IEmuCore* core = session_ ? session_->kernel().active_core() : nullptr;
+    if (core == nullptr) {
+        return;
+    }
+    std::vector<uint8_t> state;
+    std::string error;
+    if (!core->SaveState(state, error)) {
+        ShowError("Could not save the state: " + error);
+        return;
+    }
+    const std::filesystem::path path = StatePath();
+    if (!core::WriteFileReplacing(path, state, error)) {
+        ShowError("Could not save the state: " + error);
+        return;
+    }
+    ShowStatus("State saved (F7 loads it)");
+}
+
+
+void App::LoadGameState() {
+    core::IEmuCore* core = session_ ? session_->kernel().active_core() : nullptr;
+    if (core == nullptr) {
+        return;
+    }
+    const std::filesystem::path path = StatePath();
+    std::error_code exists_error;
+    if (!std::filesystem::exists(path, exists_error)) {
+        ShowError("No saved state for this game yet (F5 saves one)");
+        return;
+    }
+    std::vector<uint8_t> state;
+    std::string error;
+    if (!core::ReadWholeFile(path, state, error) || !core->LoadState(state, error)) {
+        ShowError("Could not load the state: " + error);
+        return;
+    }
+    ShowStatus("State loaded");
+}
+
+
 void App::ResetGame() {
     if (session_) {
         const runtime::BootConfig config = session_->config();
@@ -872,6 +940,12 @@ void App::HandleHotkey(const SDL_KeyboardEvent& key) {
         break;
     case SDL_SCANCODE_F1:
         show_debug_ = !show_debug_;
+        break;
+    case SDL_SCANCODE_F5:
+        SaveGameState();
+        break;
+    case SDL_SCANCODE_F7:
+        LoadGameState();
         break;
     case SDL_SCANCODE_F11:
         ToggleFullscreen();
@@ -1240,6 +1314,13 @@ void App::DrawMenuBar() {
         if (ImGui::MenuItem("Reset", "Ctrl+R", false, running)) {
             ResetGame();
         }
+        ImGui::Separator();
+        if (ImGui::MenuItem("Save state", "F5", false, running)) {
+            SaveGameState();
+        }
+        if (ImGui::MenuItem("Load state", "F7", false, running)) {
+            LoadGameState();
+        }
         ImGui::EndMenu();
     }
 
@@ -1465,6 +1546,7 @@ void App::DrawControlsWindow() {
         ImGui::SeparatorText("Hotkeys");
         ImGui::TextDisabled("Ctrl+O open  Ctrl+R reset  P pause  N step frame  M mute\n"
                             "Tab (or right trigger) fast-forward  F1 debug panel\n"
+                            "F5 save state  F7 load state\n"
                             "F11 fullscreen  F12 screenshot  Esc leave fullscreen / exit\n"
                             "Left stick = D-pad  Mouse = DS touchscreen");
     }

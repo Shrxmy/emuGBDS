@@ -10,10 +10,20 @@
 #include <string>
 #include <vector>
 
+namespace emugbds::core {
+class StateStream;
+}
+
 namespace emugbds::ingba {
 
 class Core final : public arm::ICpuHost {
 public:
+    // Saves or loads this part of a save state (see core/StateStream.h).
+    void SyncState(core::StateStream& s);
+    // Save states: the whole machine except cartridge save memory, which stays as it is on disk.
+    // A failed load leaves the machine unchanged.
+    bool SaveState(std::vector<uint8_t>& out, std::string& error);
+    bool LoadState(const std::vector<uint8_t>& data, std::string& error);
     using UnsupportedArmStats = arm::ArmCpu::UnsupportedArmStats;
 
     Core() = default;

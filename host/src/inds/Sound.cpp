@@ -1,4 +1,5 @@
 #include "emugbds/inds/Sound.h"
+#include "emugbds/core/StateStream.h"
 
 #include "emugbds/inds/MemoryBus.h"
 
@@ -425,6 +426,20 @@ void Sound::StepCapture(uint32_t index) {
         } else {
             capture.position = 0u;
         }
+    }
+}
+
+
+void Sound::SyncState(core::StateStream& s) {
+    s.Tag("SND_");
+    s.Value(channels_);
+    s.Value(captures_);
+    s.Value(control_);
+    s.Value(bias_);
+    s.Value(pending_);
+    s.Value(phase_);
+    if (s.loading()) {
+        samples_.clear();
     }
 }
 

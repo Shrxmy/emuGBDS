@@ -1,4 +1,5 @@
 #include "emugbds/inds/Spi.h"
+#include "emugbds/core/StateStream.h"
 
 namespace emugbds::inds {
 namespace {
@@ -183,6 +184,27 @@ uint8_t Spi::PowerTransfer(uint8_t out) {
         power_registers_[index] = out;
     }
     return 0u;
+}
+
+
+void Spi::SyncState(core::StateStream& s) {
+    // The firmware flash contents are not included: they stay as they are in <firmware>.sav.
+    s.Tag("SPI_");
+    s.Value(spicnt_);
+    s.Value(spidata_);
+    s.Value(selected_);
+    s.Value(device_);
+    s.Value(position_);
+    s.Value(flash_command_);
+    s.Value(flash_address_);
+    s.Value(flash_write_enabled_);
+    s.Value(power_index_);
+    s.Value(power_registers_);
+    s.Value(pen_down_);
+    s.Value(adc_x_);
+    s.Value(adc_y_);
+    s.Value(sample_);
+    s.Value(sample_phase_);
 }
 
 } // namespace emugbds::inds

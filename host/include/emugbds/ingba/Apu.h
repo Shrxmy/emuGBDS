@@ -11,6 +11,10 @@
 #include <cstdint>
 #include <vector>
 
+namespace emugbds::core {
+class StateStream;
+}
+
 namespace emugbds::ingba {
 
 inline constexpr uint32_t kPsgFirstAddress = 0x04000060u; // SOUND1CNT_L
@@ -24,6 +28,8 @@ inline constexpr uint32_t kFifoBAddress = 0x040000A4u;
 
 class Apu {
 public:
+    // Saves or loads this part of a save state (see core/StateStream.h).
+    void SyncState(core::StateStream& s);
     static constexpr uint32_t kSampleRate = 32768u;
     static constexpr uint32_t kCyclesPerSample = 512u; // 16.78 MHz / 32768 Hz
 

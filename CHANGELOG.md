@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Save states for GBA and DS games: Emulation > Save state / Load state, or F5 / F7. One state
+  per game in `states\` next to the exe; loading one never rolls back the game's save file.
 - DS 3D: edge marking (cel-shaded outlines), fog, anti-aliasing, and shadow polygons.
 - DS: games whose cartridge has an infrared port (Pokemon HeartGold/SoulSilver, Black/White,
   Black 2/White 2) can reach their save; they no longer say the save data could not be accessed.

@@ -17,6 +17,8 @@ public:
     bool LoadPrimaryRom(const std::filesystem::path& rom_path, std::string& error) override;
     bool RunFrame(std::string& error) override;
     bool Reset(std::string& error) override;
+    bool SaveState(std::vector<uint8_t>& out, std::string& error) override;
+    bool LoadState(const std::vector<uint8_t>& data, std::string& error) override;
     bool IsRunning() const noexcept override;
     void Shutdown() noexcept override;
 

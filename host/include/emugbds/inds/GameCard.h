@@ -24,10 +24,16 @@
 #include <cstdint>
 #include <vector>
 
+namespace emugbds::core {
+class StateStream;
+}
+
 namespace emugbds::inds {
 
 class GameCard {
 public:
+    // Saves or loads this part of a save state (see core/StateStream.h).
+    void SyncState(core::StateStream& s);
     static constexpr uint32_t kTransferIrq = 1u << 19;
 
     // The cartridge ROM image (kept across Reset); empty = no card inserted.

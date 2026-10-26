@@ -1,4 +1,5 @@
 #include "emugbds/inds/Backup.h"
+#include "emugbds/core/StateStream.h"
 
 #include "emugbds/core/SaveFile.h"
 
@@ -238,6 +239,17 @@ bool Backup::Flush(std::string& error) {
     }
     dirty_ = false;
     return true;
+}
+
+
+void Backup::SyncState(core::StateStream& s) {
+    // Only the chip's command state: the chip type and save memory stay as they are on disk.
+    s.Tag("DBKP");
+    s.Value(write_enabled_);
+    s.Value(session_write_enabled_);
+    s.Value(status_);
+    s.Vector(session_);
+    s.Value(address_);
 }
 
 } // namespace emugbds::inds

@@ -1,4 +1,5 @@
 #include "emugbds/ingba/Apu.h"
+#include "emugbds/core/StateStream.h"
 
 #include <algorithm>
 
@@ -399,6 +400,31 @@ void Apu::Mix(uint16_t soundcnt_l, uint16_t soundcnt_h, uint16_t soundcnt_x) {
     };
     samples_.push_back(to_pcm(left));
     samples_.push_back(to_pcm(right));
+}
+
+
+void Apu::SyncState(core::StateStream& s) {
+    s.Tag("APU_");
+    s.Value(fifos_);
+    for (const Fifo& fifo : fifos_) {
+        s.Require(fifo.read < fifo.bytes.size() && fifo.count <= fifo.bytes.size());
+    }
+    s.Value(psg_);
+    s.Value(channels_);
+    s.Value(wave_ram_);
+    s.Value(sweep_frequency_);
+    s.Value(sweep_timer_);
+    s.Value(noise_);
+    s.Value(noise_high_);
+    s.Value(sequencer_phase_);
+    s.Value(sequencer_step_);
+    s.Value(psg_pending_);
+    s.Value(sample_phase_);
+    s.Value(dc_input_);
+    s.Value(dc_output_);
+    if (s.loading()) {
+        samples_.clear();
+    }
 }
 
 } // namespace emugbds::ingba

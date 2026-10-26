@@ -12,12 +12,18 @@
 #include <string>
 #include <vector>
 
+namespace emugbds::core {
+class StateStream;
+}
+
 namespace emugbds::ingba {
 
 enum class BackupType { None, Sram, Flash64K, Flash128K, Eeprom };
 
 class Backup {
 public:
+    // Saves or loads this part of a save state (see core/StateStream.h).
+    void SyncState(core::StateStream& s);
     // The type named by the first ID string at a word-aligned ROM offset.
     static BackupType Detect(const std::vector<uint8_t>& rom);
 

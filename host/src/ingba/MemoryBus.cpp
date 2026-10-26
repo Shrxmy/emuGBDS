@@ -1,4 +1,5 @@
 #include "emugbds/ingba/MemoryBus.h"
+#include "emugbds/core/StateStream.h"
 #include "emugbds/ingba/MemoryConstants.h"
 #include "emugbds/ingba/VideoConstants.h"
 
@@ -830,5 +831,38 @@ void MemoryBus::Write32(uint32_t address, uint32_t value) {
     Write16(address + 2u, static_cast<uint16_t>(value >> 16u));
 }
 
+
+
+void MemoryBus::SyncState(core::StateStream& s) {
+    s.Tag("GBMB");
+    s.Identity(rom_);
+    s.Buffer(ewram_);
+    s.Buffer(iwram_);
+    s.Value(palette_);
+    s.Value(vram_);
+    s.Value(oam_);
+    s.Value(io_);
+    s.Value(gpio_data_);
+    s.Value(gpio_direction_);
+    s.Value(gpio_control_);
+    s.Value(keyinput_state_);
+    s.Value(postflg_);
+    s.Value(waitcnt_);
+    s.Value(halt_requested_);
+    s.Value(vcount_target_written_);
+    s.Value(timer_reload_);
+    s.Value(timer_counters_);
+    s.Value(timer_control_);
+    s.Value(timer_prescaler_phase_);
+    s.Value(dma_source_);
+    s.Value(dma_destination_);
+    s.Value(dma_count_);
+    apu_.SyncState(s);
+    rtc_.SyncState(s);
+    backup_.SyncState(s);
+    if (s.loading()) {
+        RefreshAccessTimes(); // WAITCNT
+    }
+}
 
 } // namespace emugbds::ingba

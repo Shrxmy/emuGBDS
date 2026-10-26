@@ -1,4 +1,5 @@
 #include "emugbds/ingba/Core.h"
+#include "emugbds/core/StateStream.h"
 #include "emugbds/arm/CpuConstants.h"
 #include "emugbds/arm/DebugTrace.h"
 #include "emugbds/ingba/MemoryConstants.h"
@@ -286,5 +287,39 @@ void Core::ServicePendingInterrupts() noexcept {
     cpu_.EnterException(arm::kCpuModeIrq, handler_address, callback_thumb, return_address, true);
 }
 
+
+
+void Core::SyncState(core::StateStream& s) {
+    s.Tag("GBCR");
+    cpu_.SyncState(s);
+    bus_.SyncState(s);
+    s.Value(video_buffer_);
+    s.Value(video_scanline_states_);
+    s.Value(halted_);
+    s.Value(in_vblank_);
+    s.Value(in_hblank_);
+    s.Value(in_vcounter_match_);
+    s.Value(lcd_cycle_in_frame_);
+    s.Value(cycle_carry_);
+    s.Value(frame_counter_);
+}
+
+
+bool Core::SaveState(std::vector<uint8_t>& out, std::string& error) {
+    if (!IsRunning()) {
+        error = "No GBA game is running";
+        return false;
+    }
+    return core::StateStream::Save([this](core::StateStream& s) { SyncState(s); }, out);
+}
+
+
+bool Core::LoadState(const std::vector<uint8_t>& data, std::string& error) {
+    if (!IsRunning()) {
+        error = "No GBA game is running";
+        return false;
+    }
+    return core::StateStream::Load([this](core::StateStream& s) { SyncState(s); }, data, error);
+}
 
 } // namespace emugbds::ingba

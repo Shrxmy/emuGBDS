@@ -13,6 +13,10 @@
 #include <array>
 #include <cstdint>
 
+namespace emugbds::core {
+class StateStream;
+}
+
 namespace emugbds::inds {
 
 // 5-bit colour channel -> channel, for brightness effects.
@@ -20,6 +24,8 @@ using ChannelTable = std::array<uint8_t, 32>;
 
 class Engine2d {
 public:
+    // Saves or loads this part of a save state (see core/StateStream.h).
+    void SyncState(core::StateStream& s);
     static constexpr uint32_t kWidth = 256u;
     static constexpr uint32_t kHeight = 192u;
     static constexpr uint32_t kRegisterBytes = 0x70u;

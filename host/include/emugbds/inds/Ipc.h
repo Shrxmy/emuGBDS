@@ -8,10 +8,16 @@
 #include <cstdint>
 #include <deque>
 
+namespace emugbds::core {
+class StateStream;
+}
+
 namespace emugbds::inds {
 
 class Ipc {
 public:
+    // Saves or loads this part of a save state (see core/StateStream.h).
+    void SyncState(core::StateStream& s);
     static constexpr uint32_t kSyncIrq = 1u << 16;
     static constexpr uint32_t kSendEmptyIrq = 1u << 17;
     static constexpr uint32_t kRecvNotEmptyIrq = 1u << 18;

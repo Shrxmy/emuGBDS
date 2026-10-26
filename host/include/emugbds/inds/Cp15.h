@@ -8,10 +8,16 @@
 #include <cstdint>
 #include <map>
 
+namespace emugbds::core {
+class StateStream;
+}
+
 namespace emugbds::inds {
 
 class Cp15 {
 public:
+    // Saves or loads this part of a save state (see core/StateStream.h).
+    void SyncState(core::StateStream& s);
     static constexpr uint32_t kItcmPhysicalSize = 0x8000u;
     static constexpr uint32_t kDtcmPhysicalSize = 0x4000u;
 

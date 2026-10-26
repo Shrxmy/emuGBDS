@@ -11,10 +11,16 @@
 #include <cstdint>
 #include <vector>
 
+namespace emugbds::core {
+class StateStream;
+}
+
 namespace emugbds::inds {
 
 class VideoMemory {
 public:
+    // Saves or loads this part of a save state (see core/StateStream.h).
+    void SyncState(core::StateStream& s);
     static constexpr uint32_t kPageSize = 0x4000u;
     // Texture: the 3D engine's texture image slots 0-3 (512 KiB); TexturePalette: its palette slots (96 KiB).
     enum class Area : uint8_t { Lcdc, EngineABg, EngineAObj, EngineBBg, EngineBObj, Arm7, Texture, TexturePalette, Count };

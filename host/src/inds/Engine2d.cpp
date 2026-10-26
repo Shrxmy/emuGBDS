@@ -1,4 +1,5 @@
 #include "emugbds/inds/Engine2d.h"
+#include "emugbds/core/StateStream.h"
 
 #include <algorithm>
 
@@ -700,5 +701,15 @@ uint16_t Engine2d::Compose(uint32_t x, const LineSetup& setup) const noexcept {
     return color;
 }
 
+
+
+void Engine2d::SyncState(core::StateStream& s) {
+    s.Tag("EN2D");
+    s.Value(regs_);
+    s.Value(ref_x_);
+    s.Value(ref_y_);
+    s.Value(composed_);
+    s.Value(capturing_);
+}
 
 } // namespace emugbds::inds

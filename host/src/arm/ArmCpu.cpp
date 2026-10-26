@@ -1,4 +1,5 @@
 #include "emugbds/arm/ArmCpu.h"
+#include "emugbds/core/StateStream.h"
 #include "emugbds/arm/CpuConstants.h"
 #include "emugbds/arm/DebugTrace.h"
 
@@ -743,5 +744,12 @@ ArmCpu::AddResult ArmCpu::AddWithCarry(uint32_t lhs, uint32_t rhs, bool carry_in
     return out;
 }
 
+
+
+void ArmCpu::SyncState(core::StateStream& s) {
+    s.Tag("ARM_");
+    s.Value(cpu_);
+    s.Require(IsValidCpuMode(cpu_.cpsr & 0x1Fu));
+}
 
 } // namespace emugbds::arm

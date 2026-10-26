@@ -1,4 +1,5 @@
 #include "emugbds/inds/Io.h"
+#include "emugbds/core/StateStream.h"
 
 #include "emugbds/inds/MemoryBus.h"
 
@@ -567,6 +568,28 @@ void Io::TriggerDma(int cpu, uint32_t mode) {
             RunDma(cpu, channel);
         }
     }
+}
+
+
+void Io::SyncState(core::StateStream& s) {
+    s.Tag("DSIO");
+    s.Value(cpus_);
+    ipc_.SyncState(s);
+    card_.SyncState(s);
+    spi_.SyncState(s);
+    s.Value(math_);
+    s.Value(rtc_);
+    s.Value(wifi_);
+    sound_.SyncState(s);
+    s.Value(dma_fill_);
+    s.Value(exmem_shared_);
+    s.Value(wifiwaitcnt_);
+    s.Value(rcnt_);
+    s.Value(held_keys_);
+    s.Value(pen_down_);
+    s.Value(vcount_);
+    s.Value(arm7_halt_requested_);
+    s.Value(gba_mode_requested_);
 }
 
 } // namespace emugbds::inds
