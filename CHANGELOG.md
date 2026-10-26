@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- DS 2D: main memory display mode (bitmaps streamed from main RAM by DMA, e.g. for video), also
+  as display capture source B.
 - DS 2D: mosaic for BGs (text and affine) and OBJs.
 - DS: direct boot (File > Open ROM) sets the post-boot flag as the BIOS does; Pokemon Black/White
   no longer stop on a white screen when opened directly.

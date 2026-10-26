@@ -45,7 +45,7 @@ another emulator's source. See [`CLEAN_ROOM_POLICY.md`](CLEAN_ROOM_POLICY.md).
 - Save states (`F5` / `F7`), one per game.
 - Debug panels: live CPU/IO state, layer toggles, screenshots, memory dumps.
 
-**Not yet:** DS Wi-Fi and local wireless (stubbed), the microphone, main-memory display mode.
+**Not yet:** DS Wi-Fi and local wireless (stubbed), the microphone.
 
 ## Getting started
 

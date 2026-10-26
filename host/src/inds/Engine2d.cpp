@@ -20,6 +20,7 @@ constexpr uint32_t kBldAlpha = 0x52u;
 constexpr uint32_t kBldY = 0x54u;
 constexpr uint32_t kMasterBright = 0x6Cu;
 constexpr uint32_t kCaptureControl = 0x64u; // DISPCAPCNT (engine A)
+constexpr uint32_t kMainMemoryFifo = 0x68u; // DISP_MMEM_FIFO (engine A)
 constexpr uint32_t kCaptureEnable = 1u << 31;
 constexpr uint32_t kLayerObj = 4u;
 constexpr uint32_t kLayerBackdrop = 5u;
@@ -88,6 +89,8 @@ void Engine2d::Reset() noexcept {
     regs_ = {};
     ref_x_ = {};
     ref_y_ = {};
+    mmem_fifo_.clear();
+    mmem_line_ = {};
 }
 
 
@@ -119,6 +122,17 @@ void Engine2d::WriteWord(uint32_t offset, uint32_t value, uint32_t mask) noexcep
     for (uint32_t lane = 0u; lane < 4u; ++lane) {
         if ((mask & (0xFFu << (lane * 8u))) != 0u) {
             regs_[offset + lane] = static_cast<uint8_t>(value >> (lane * 8u));
+        }
+    }
+    // DISP_MMEM_FIFO takes two pixels per word (usually from main memory display DMA).
+    if (engine_ == 0 && offset == kMainMemoryFifo) {
+        for (uint32_t half = 0u; half < 2u; ++half) {
+            if ((mask & (0xFFFFu << (half * 16u))) != 0u) {
+                mmem_fifo_.push_back(static_cast<uint16_t>(value >> (half * 16u)));
+            }
+        }
+        while (mmem_fifo_.size() > kWidth * 4u) {
+            mmem_fifo_.pop_front(); // nothing reads it: keep only the newest lines
         }
     }
     // Writing a reference point reloads the internal one at once.
@@ -160,6 +174,16 @@ void Engine2d::DrawLine(uint32_t y, bool enabled, uint32_t* out) noexcept {
     }
     const uint32_t capture = Reg32(kCaptureControl);
     capturing_ = capturing_ && (capture & kCaptureEnable) != 0u; // clearing the enable bit stops it
+    // A line of main memory display pixels, for the screen or for capture source B.
+    if (engine_ == 0 && enabled && (display_mode == 3u || (capturing_ && (capture & (1u << 25)) != 0u))) {
+        for (uint32_t x = 0u; x < kWidth; ++x) {
+            mmem_line_[x] = 0u; // an underrun shows black
+            if (!mmem_fifo_.empty()) {
+                mmem_line_[x] = mmem_fifo_.front();
+                mmem_fifo_.pop_front();
+            }
+        }
+    }
     const bool capture_graphics = capturing_ && (capture & (1u << 24)) == 0u && ((capture >> 29u) & 3u) != 1u;
     // The layers are composed for the screen, and for capture whatever the screen shows.
     const bool compose = enabled && (display_mode == 1u || capture_graphics);
@@ -189,7 +213,9 @@ void Engine2d::DrawLine(uint32_t y, bool enabled, uint32_t* out) noexcept {
             out[x] = ToAbgr(memory_.LcdcBank16(bank, y * kWidth + x), display);
         }
     } else {
-        std::fill(out, out + kWidth, ToAbgr(0u, display)); // shortcut: main-memory display FIFO not emulated.
+        for (uint32_t x = 0u; x < kWidth; ++x) {
+            out[x] = ToAbgr(mmem_line_[x] & 0x7FFFu, display);
+        }
     }
 }
 
@@ -304,7 +330,9 @@ void Engine2d::CaptureLine(uint32_t y, bool composed) noexcept {
         } else if (composed) {
             a = static_cast<uint16_t>(composed_[x] | 0x8000u);
         }
-        const uint16_t b = source_b_fifo ? 0u : memory_.LcdcBank16(read_bank, (read_base + pixel) & 0xFFFFu);
+        // shortcut: main memory display pixels count as opaque (GBATEK leaves bit 15 unused).
+        const uint16_t b = source_b_fifo ? static_cast<uint16_t>(mmem_line_[x] | 0x8000u)
+                                         : memory_.LcdcBank16(read_bank, (read_base + pixel) & 0xFFFFu);
         uint16_t value = source == 0u ? a : b;
         if (source >= 2u) {
             const uint32_t factor_a = (a & 0x8000u) != 0u ? eva : 0u;
@@ -740,6 +768,8 @@ void Engine2d::SyncState(core::StateStream& s) {
     s.Value(ref_y_);
     s.Value(composed_);
     s.Value(capturing_);
+    s.Deque(mmem_fifo_);
+    s.Value(mmem_line_);
 }
 
 } // namespace emugbds::inds

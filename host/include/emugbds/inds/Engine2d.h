@@ -5,12 +5,12 @@
 // windows, blending, and master brightness (GBATEK "DS Video").
 // Engine A also has the display capture unit (DISPCAPCNT, GBATEK "DS Video Capture").
 // Engine A shows the 3D engine's picture as BG0 when DISPCNT selects it.
-// shortcut: main-memory display mode (and its capture source) shows black.
 
 #include "emugbds/inds/Gpu3d.h"
 #include "emugbds/inds/VideoMemory.h"
 
 #include <array>
+#include <deque>
 #include <cstdint>
 
 namespace emugbds::core {
@@ -104,6 +104,9 @@ private:
     bool bg0_translucent_ = false;            // a 3D pixel on this line is translucent
     std::array<uint16_t, kWidth> composed_{};
     bool capturing_ = false; // a capture started at line 0 of this frame
+    // Main memory display (engine A): DISP_MMEM_FIFO pixels, and the line taken from them.
+    std::deque<uint16_t> mmem_fifo_;
+    std::array<uint16_t, kWidth> mmem_line_{};
 };
 
 } // namespace emugbds::inds

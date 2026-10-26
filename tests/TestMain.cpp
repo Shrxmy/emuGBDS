@@ -3852,6 +3852,37 @@ void TestIndsKeysAndTouch(TestContext& t) {
     t.Expect((arm7.Read16(0x04000136u) & 0x40u) != 0u && convert(0xD1u) == 0u, "lifting the pen reads as up and 0");
 }
 
+// Main memory display (GBATEK "DS Video Capture and Main Memory Display Mode"): DMA start mode 4
+// streams a bitmap from main RAM through DISP_MMEM_FIFO to engine A, and to capture source B.
+void TestIndsMainMemoryDisplay(TestContext& t) {
+    emugbds::inds::MemoryBus bus;
+    auto& arm9 = bus.arm9();
+    std::array<uint32_t, 256> line{};
+    arm9.Write16(0x04000304u, 0x0003u);               // POWCNT1: LCDs and engine A on
+    for (uint32_t x = 0u; x < 256u; ++x) {
+        arm9.Write16(0x02000000u + x * 2u, static_cast<uint16_t>(x < 128u ? 0x001Fu : 0x7C00u)); // red, then blue
+    }
+    arm9.Write32(0x04000000u, 0x00030000u);           // DISPCNT A: main memory display
+    arm9.Write32(0x040000B0u, 0x02000000u);           // DMA0 source: main RAM
+    arm9.Write32(0x040000B4u, 0x04000068u);           // DMA0 destination: DISP_MMEM_FIFO
+    // Enable, mode 4 (main memory display), 32-bit, repeat, fixed destination, 4 words.
+    arm9.Write32(0x040000B8u, 0x80000000u | (4u << 27) | (1u << 26) | (1u << 25) | (2u << 21) | 4u);
+    bus.io().StartLine(0u);
+    bus.engine(0).RenderLine(0u, true, line.data());
+    t.Expect(line[0] == 0xFF0000FFu && line[127] == 0xFF0000FFu && line[128] == 0xFFFF0000u && line[255] == 0xFFFF0000u,
+        "main memory display shows the DMA'd bitmap line");
+
+    arm9.Write8(0x04000240u, 0x80u);                  // VRAM A: LCDC
+    arm9.Write32(0x04000064u, 0x80000000u | (1u << 29) | (1u << 25) | (3u << 20)); // capture source B = FIFO, 256x192
+    arm9.Write32(0x040000B0u, 0x02000000u);
+    arm9.Write32(0x040000B8u, 0u);
+    arm9.Write32(0x040000B8u, 0x80000000u | (4u << 27) | (1u << 26) | (1u << 25) | (2u << 21) | 4u);
+    bus.io().StartLine(0u);
+    bus.engine(0).RenderLine(0u, true, line.data());
+    t.Expect(bus.video().LcdcBank16(0u, 0u) == 0x801Fu && bus.video().LcdcBank16(0u, 200u) == 0xFC00u,
+        "capture source B takes the main memory display line");
+}
+
 // Mosaic (GBATEK "LCD I/O Mosaic Function"): blocks show their first pixel / first line.
 void TestIndsEngine2dMosaic(TestContext& t) {
     emugbds::inds::MemoryBus bus;
@@ -4184,7 +4215,7 @@ int RunUnitTests() {
         void (*fn)(TestContext&);
     };
 
-    const std::array<NamedTest, 77> tests = {{
+    const std::array<NamedTest, 78> tests = {{
         {"frontend_settings", &TestFrontendSettings},
         {"arm_v5_clz_and_saturation", &TestArmV5ClzAndSaturation},
         {"arm_v5_halfword_multiplies", &TestArmV5HalfwordMultiplies},
@@ -4244,6 +4275,7 @@ int RunUnitTests() {
         {"inds_gpu3d", &TestIndsGpu3d},
         {"inds_gpu3d_effects", &TestIndsGpu3dEffects},
         {"inds_engine2d_mosaic", &TestIndsEngine2dMosaic},
+        {"inds_main_memory_display", &TestIndsMainMemoryDisplay},
         {"inds_backup_memory", &TestIndsBackupMemory},
         {"save_states", &TestSaveStates},
         {"inds_card_infrared", &TestIndsCardInfrared},

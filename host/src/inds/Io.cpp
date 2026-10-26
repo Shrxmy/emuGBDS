@@ -387,6 +387,14 @@ void Io::StartLine(uint16_t vcount) {
             TriggerDma(cpu, 1u); // V-Blank DMA on both CPUs
         }
     }
+    if (vcount < kVisibleLines) {
+        // Main memory display DMA (ARM9 start mode 4) feeds DISP_MMEM_FIFO 4 words (8 pixels) at a
+        // time: one line is 32 bursts.
+        // shortcut: a newly enabled channel starts at the next line, not the next frame.
+        for (uint32_t burst = 0u; burst < 32u; ++burst) {
+            TriggerDma(0, 4u);
+        }
+    }
     Gpu3d& gpu3d = memory_.gpu3d();
     if (vcount == kVisibleLines) {
         gpu3d.StartVBlank(); // a pending SWAP_BUFFERS takes effect
