@@ -3939,6 +3939,8 @@ void TestIndsCoreDirectNdsBoot(TestContext& t) {
     t.Expect(memory.arm9().Read32(0x027FF800u) == memory.io().card().ChipId() &&
             memory.arm9().Read16(0x027FFC40u) == 1u,
         "direct boot leaves the chip ID and boot indicator where the BIOS would");
+    t.Expect(memory.arm9().Read8(0x04000300u) == 1u && memory.arm7().Read8(0x04000300u) == 1u,
+        "direct boot sets POSTFLG on both CPUs, as the BIOS/firmware boot does");
 
     error.clear();
     t.Expect(core.RunFrame(error), "inds core runs with NDS ROM");

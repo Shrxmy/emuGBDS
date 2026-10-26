@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- DS: direct boot (File > Open ROM) sets the post-boot flag as the BIOS does; Pokemon Black/White
+  no longer stop on a white screen when opened directly.
 - Save states for GBA and DS games: Emulation > Save state / Load state, or F5 / F7. One state
   per game in `states\` next to the exe; loading one never rolls back the game's save file.
 - DS 3D: edge marking (cel-shaded outlines), fog, anti-aliasing, and shadow polygons.
