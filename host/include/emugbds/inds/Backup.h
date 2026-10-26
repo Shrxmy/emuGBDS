@@ -21,6 +21,8 @@ public:
     // Loads `path` if it exists (its size selects the chip type); otherwise starts blank.
     bool Load(const std::filesystem::path& path, std::string& error);
     void Clear() noexcept { *this = Backup{}; }
+    // A chip whose type is still unknown (no save file yet) becomes a blank FLASH of `size` bytes.
+    void AssumeFlash(size_t size);
     // One SPI byte exchange; the session ends at Deselect (chip select released).
     uint8_t Transfer(uint8_t out);
     void Deselect();

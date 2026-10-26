@@ -143,7 +143,7 @@ bool Core::LoadPrimaryRom(const std::filesystem::path& rom_path, std::string& er
         }
         std::filesystem::path save_path = rom_path;
         save_path.replace_extension(".sav");
-        if (!bus_.io().card().backup().Load(save_path, error)) {
+        if (!bus_.io().card().LoadSave(save_path, error)) {
             return false;
         }
 

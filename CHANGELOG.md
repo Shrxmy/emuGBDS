@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- DS: games whose cartridge has an infrared port (Pokemon HeartGold/SoulSilver, Black/White,
+  Black 2/White 2) can reach their save; they no longer say the save data could not be accessed.
+
 ## 0.3.0
 
 DS

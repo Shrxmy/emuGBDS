@@ -3075,6 +3075,49 @@ void TestIndsBackupMemory(TestContext& t) {
     flash.Deselect();
 }
 
+void TestIndsCardInfrared(TestContext& t) {
+    // Pokemon HG/SS and B/W carts put an infrared chip in front of the save chip (game code
+    // "Ixxx"): the first byte of each AUXSPI session is an IR command, and 00h forwards the rest.
+    const auto dir = MakeTempRoot() / "inds-infrared";
+    std::filesystem::create_directories(dir);
+    std::filesystem::remove(dir / "ir.sav");
+    std::vector<uint8_t> rom(0x1000u);
+    std::memcpy(&rom[0x0Cu], "IRBO", 4u);
+    emugbds::inds::GameCard card;
+    card.AttachRom(&rom);
+    std::string error;
+    t.Expect(card.LoadSave(dir / "ir.sav", error), "an IR cart starts without a save file");
+    // One chip-select session: hold stays set until the last byte.
+    const auto session = [&](std::initializer_list<uint8_t> bytes) {
+        std::vector<uint8_t> in;
+        size_t left = bytes.size();
+        for (uint8_t byte : bytes) {
+            const uint32_t control = --left == 0u ? 0xA000u : 0xA040u; // slot enabled, SPI mode, hold
+            card.WriteWord(0x00u, control | (static_cast<uint32_t>(byte) << 16u), 0x00FFFFFFu);
+            in.push_back(static_cast<uint8_t>(card.ReadWord(0x00u) >> 16u));
+        }
+        return in;
+    };
+    t.Expect(session({0x08u, 0x00u})[1] == 0xAAu, "IR command 08h returns the chip version");
+    t.Expect(session({0x01u, 0x00u})[1] == 0x00u, "IR receive reports no packet");
+    const std::vector<uint8_t> id = session({0x00u, 0x9Fu, 0x00u, 0x00u, 0x00u});
+    t.Expect(id[2] == 0x20u && id[3] == 0x40u && id[4] == 0x13u, "00h forwards to a 512K FLASH chip");
+    session({0x00u, 0x06u});
+    session({0x00u, 0x02u, 0x07u, 0x00u, 0x10u, 0x5Au});
+    t.Expect(session({0x00u, 0x03u, 0x07u, 0x00u, 0x10u, 0x00u})[5] == 0x5Au, "savedata written through the prefix reads back");
+    t.Expect(card.backup().Flush(error) && std::filesystem::file_size(dir / "ir.sav") == 0x80000u, "the save file is 512K");
+
+    emugbds::inds::GameCard existing;
+    existing.AttachRom(&rom);
+    std::ofstream(dir / "small.sav", std::ios::binary) << std::string(0x40000u, 'Z');
+    t.Expect(existing.LoadSave(dir / "small.sav", error) && existing.backup().data().size() == 0x40000u,
+        "an existing IR save keeps its size");
+
+    std::memcpy(&rom[0x0Cu], "TEST", 4u); // an ordinary cart: no prefix
+    session({0x06u});
+    t.Expect((session({0x05u, 0x00u})[1] & 0x02u) != 0u, "ordinary carts talk to the save chip directly");
+}
+
 void TestIndsSound(TestContext& t) {
     emugbds::inds::MemoryBus bus;
     auto& arm7 = bus.arm7();
@@ -3920,7 +3963,7 @@ int RunUnitTests() {
         void (*fn)(TestContext&);
     };
 
-    const std::array<NamedTest, 73> tests = {{
+    const std::array<NamedTest, 74> tests = {{
         {"frontend_settings", &TestFrontendSettings},
         {"arm_v5_clz_and_saturation", &TestArmV5ClzAndSaturation},
         {"arm_v5_halfword_multiplies", &TestArmV5HalfwordMultiplies},
@@ -3979,6 +4022,7 @@ int RunUnitTests() {
         {"inds_display_capture", &TestIndsDisplayCapture},
         {"inds_gpu3d", &TestIndsGpu3d},
         {"inds_backup_memory", &TestIndsBackupMemory},
+        {"inds_card_infrared", &TestIndsCardInfrared},
         {"inds_geometry_and_wifi_stubs", &TestIndsGeometryAndWifiStubs},
         {"inds_sound", &TestIndsSound},
         {"inds_slot2_cartridge", &TestIndsSlot2Cartridge},

@@ -8,8 +8,14 @@
 // After reset the card takes raw commands; command 3Ch switches it to KEY1-encrypted
 // commands (secure area load), and command A then to main data mode (GBATEK "DS
 // Cartridge Protocol"). An empty ROM image is an empty slot.
+// Carts with an infrared port (game code "Ixxx", the Pokemon HG/SS and B/W games) put an IR
+// chip in front of the save chip: each AUXSPI session starts with an IR command, and command
+// 00h forwards the rest of the session to the save chip (GBATEK "DS Cart Infrared Cartridge
+// SPI Commands").
 // shortcut: KEY1 command gaps are not timed, and the newer protocol's 18h-byte
 // zero padding between secure area portions is not sent.
+// shortcut: no infrared link: IR receive never has a packet, IR transmit goes nowhere, and the
+// IR chip's memory and debug commands (03h-07h) return zeros.
 
 #include "emugbds/inds/Backup.h"
 #include "emugbds/inds/Key1.h"
@@ -34,6 +40,8 @@ public:
     uint32_t ChipId() const noexcept;
     void Reset() noexcept;
     Backup& backup() noexcept { return backup_; }
+    // Loads the cartridge's save (see Backup::Load); call after AttachRom.
+    bool LoadSave(const std::filesystem::path& path, std::string& error);
     // offset = address - 40001A0h for the 40001A0h-40001BBh register block.
     uint32_t ReadWord(uint32_t offset) const noexcept;
     void WriteWord(uint32_t offset, uint32_t value, uint32_t mask) noexcept;
@@ -62,6 +70,9 @@ private:
     void FinishTransfer() noexcept;
     uint32_t NextWord() noexcept;
     uint8_t RomByte(uint32_t address) const noexcept;
+    bool Infrared() const noexcept;
+    uint8_t SpiTransfer(uint8_t out);
+    void SpiDeselect();
 
     uint16_t auxspicnt_ = 0;
     uint8_t auxspidata_ = 0;
@@ -72,6 +83,8 @@ private:
     bool transfer_irq_ = false;
     const std::vector<uint8_t>* rom_ = nullptr;
     Backup backup_{}; // kept across Reset
+    uint32_t ir_position_ = 0; // bytes so far in this AUXSPI session (IR carts)
+    uint8_t ir_command_ = 0;
     Source source_ = Source::HighZ;
     uint32_t address_ = 0; // Start address of a header/ROM read
     uint32_t offset_ = 0;  // Bytes delivered so far

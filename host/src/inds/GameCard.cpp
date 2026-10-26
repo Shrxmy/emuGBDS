@@ -34,6 +34,46 @@ void GameCard::Reset() noexcept {
 }
 
 
+bool GameCard::LoadSave(const std::filesystem::path& path, std::string& error) {
+    if (!backup_.Load(path, error)) {
+        return false;
+    }
+    if (Infrared()) {
+        // shortcut: IR carts without a save yet get the 512K FLASH the Pokemon games use; other IR
+        // games (activity meters) may differ, which an existing save file or the save chip menu fixes.
+        backup_.AssumeFlash(0x80000u);
+    }
+    return true;
+}
+
+
+bool GameCard::Infrared() const noexcept {
+    return rom_ != nullptr && rom_->size() > 0x0Cu && (*rom_)[0x0Cu] == 'I';
+}
+
+
+uint8_t GameCard::SpiTransfer(uint8_t out) {
+    if (!Infrared()) {
+        return backup_.Transfer(out);
+    }
+    if (ir_position_++ == 0u) {
+        ir_command_ = out;
+        return 0xFFu;
+    }
+    switch (ir_command_) {
+    case 0x00u: return backup_.Transfer(out); // savedata access
+    case 0x08u: return ir_position_ == 2u ? 0xAAu : 0x00u; // firmware version
+    default: return 0x00u; // IR receive: length 0 (no packet); IR transmit and memory access: ignored
+    }
+}
+
+
+void GameCard::SpiDeselect() {
+    backup_.Deselect();
+    ir_position_ = 0u;
+}
+
+
 uint32_t GameCard::ChipId() const noexcept {
     if (rom_ == nullptr || rom_->empty()) {
         return kEmptySlotData;
@@ -71,14 +111,14 @@ void GameCard::WriteWord(uint32_t offset, uint32_t value, uint32_t mask) noexcep
     case kAuxSpi:
         auxspicnt_ = static_cast<uint16_t>((auxspicnt_ & ~(mask & kAuxSpiWritable)) | (value & mask & kAuxSpiWritable));
         if ((auxspicnt_ & (kAuxSpiSerialMode | kAuxSpiEnable)) != (kAuxSpiSerialMode | kAuxSpiEnable)) {
-            backup_.Deselect(); // Leaving SPI mode releases the backup chip.
+            SpiDeselect(); // Leaving SPI mode releases the backup chip.
         }
         if ((mask & 0x00FF0000u) != 0u) {
             // Writing AUXSPIDATA starts an exchange that completes at once; no card answers FFh.
             const bool spi = (auxspicnt_ & (kAuxSpiSerialMode | kAuxSpiEnable)) == (kAuxSpiSerialMode | kAuxSpiEnable);
-            auxspidata_ = spi && rom_ != nullptr && !rom_->empty() ? backup_.Transfer(static_cast<uint8_t>(value >> 16u)) : 0xFFu;
+            auxspidata_ = spi && rom_ != nullptr && !rom_->empty() ? SpiTransfer(static_cast<uint8_t>(value >> 16u)) : 0xFFu;
             if ((auxspicnt_ & kAuxSpiHold) == 0u) {
-                backup_.Deselect();
+                SpiDeselect();
             }
         }
         return;

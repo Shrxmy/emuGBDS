@@ -54,6 +54,15 @@ bool Backup::Load(const std::filesystem::path& path, std::string& error) {
 }
 
 
+void Backup::AssumeFlash(size_t size) {
+    if (address_bytes_ == 0u && data_.empty()) {
+        address_bytes_ = 3u;
+        flash_ = true;
+        data_.assign(size, 0xFFu); // blank; the file is written on the first change
+    }
+}
+
+
 uint8_t Backup::Transfer(uint8_t out) {
     session_.push_back(out);
     const uint32_t position = static_cast<uint32_t>(session_.size() - 1u);
