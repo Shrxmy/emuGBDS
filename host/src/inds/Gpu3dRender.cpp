@@ -11,10 +11,14 @@ namespace {
 
 using Area = VideoMemory::Area;
 
-constexpr uint32_t kAlphaTestRef = 0x10u; // render register offsets from 4000330h
+constexpr uint32_t kEdgeColor = 0x00u;    // render register offsets from 4000330h
+constexpr uint32_t kAlphaTestRef = 0x10u;
 constexpr uint32_t kClearColor = 0x20u;
 constexpr uint32_t kClearDepth = 0x24u;
 constexpr uint32_t kClearImageOffset = 0x26u;
+constexpr uint32_t kFogColor = 0x28u;
+constexpr uint32_t kFogOffset = 0x2Cu;
+constexpr uint32_t kFogTable = 0x30u;
 constexpr uint32_t kToonTable = 0x50u;
 
 int32_t Expand5(uint32_t channel) noexcept {
@@ -72,6 +76,7 @@ void Gpu3d::Render(uint16_t disp3dcnt) noexcept {
             DrawPolygon(polygon, disp3dcnt, w_buffer);
         }
     }
+    ResolveAntialiasing();
     if ((rendering_flags_ & 1u) == 0u) { // auto-sort translucent polygons by their screen position
         const auto bottom = [](const Polygon* polygon) {
             double lowest = -1e30;
@@ -86,6 +91,12 @@ void Gpu3d::Render(uint16_t disp3dcnt) noexcept {
     }
     for (const Polygon* polygon : translucent) {
         DrawPolygon(*polygon, disp3dcnt, w_buffer);
+    }
+    if ((disp3dcnt & (1u << 5)) != 0u) {
+        MarkEdges();
+    }
+    if ((disp3dcnt & (1u << 7)) != 0u) {
+        ApplyFog(disp3dcnt);
     }
     for (uint32_t i = 0u; i < kWidth * kHeight; ++i) {
         const uint32_t rgb = rgb6_[i];
@@ -105,6 +116,9 @@ void Gpu3d::ClearFrame(uint16_t disp3dcnt) noexcept {
             (static_cast<uint32_t>(Expand5((color >> 10u) & 31u)) << 16u);
     };
     std::fill(translucent_id_.begin(), translucent_id_.end(), static_cast<int8_t>(-1));
+    std::fill(coverage_.begin(), coverage_.end(), static_cast<uint8_t>(0u));
+    const uint32_t clear = reg16(kClearColor) | (reg16(kClearColor + 2u) << 16u);
+    std::fill(opaque_id_.begin(), opaque_id_.end(), static_cast<uint8_t>((clear >> 24u) & 63u)); // also in bitmap mode
     if ((disp3dcnt & (1u << 14)) != 0u) {
         // Rear-plane bitmaps: colour in texture slot 2, depth in slot 3, both 256x256 and scrollable.
         const uint32_t offset = reg16(kClearImageOffset);
@@ -117,11 +131,12 @@ void Gpu3d::ClearFrame(uint16_t disp3dcnt) noexcept {
                 rgb6_[pixel] = pack(color);
                 alpha5_[pixel] = (color & 0x8000u) != 0u ? 31u : 0u;
                 depth_[pixel] = Depth15(depth & 0x7FFFu);
+                pixel_flags_[pixel] = (depth & 0x8000u) != 0u ? kFog : 0u;
             }
         }
         return;
     }
-    const uint32_t clear = reg16(kClearColor) | (reg16(kClearColor + 2u) << 16u);
+    std::fill(pixel_flags_.begin(), pixel_flags_.end(), (clear & 0x8000u) != 0u ? kFog : 0u);
     std::fill(rgb6_.begin(), rgb6_.end(), pack(clear));
     std::fill(alpha5_.begin(), alpha5_.end(), static_cast<uint8_t>((clear >> 16u) & 31u));
     std::fill(depth_.begin(), depth_.end(), Depth15(reg16(kClearDepth) & 0x7FFFu));
@@ -262,6 +277,9 @@ void Gpu3d::DrawPolygon(const Polygon& polygon, uint16_t disp3dcnt, bool w_buffe
     const bool blending = (disp3dcnt & 8u) != 0u;
     const bool depth_equal = (attr & (1u << 14)) != 0u;
     const bool update_translucent_depth = (attr & (1u << 11)) != 0u;
+    const bool shadow = mode == 3u;
+    const uint8_t fog = (attr & (1u << 15)) != 0u ? kFog : 0u;
+    const bool antialias = (disp3dcnt & (1u << 4)) != 0u && !wireframe && !polygon.translucent;
 
     int32_t first_row = static_cast<int32_t>(std::ceil(top - 0.5));
     int32_t last_row = static_cast<int32_t>(std::ceil(bottom - 0.5)) - 1;
@@ -298,8 +316,9 @@ void Gpu3d::DrawPolygon(const Polygon& polygon, uint16_t disp3dcnt, bool w_buffe
         if (!found) {
             continue;
         }
-        int32_t first_column = static_cast<int32_t>(std::ceil(left.x - 0.5));
-        int32_t last_column = static_cast<int32_t>(std::ceil(right.x - 0.5)) - 1;
+        // Pixels whose centre is inside; anti-aliased polygons also take partly covered end pixels.
+        int32_t first_column = static_cast<int32_t>(antialias ? std::floor(left.x) : std::ceil(left.x - 0.5));
+        int32_t last_column = static_cast<int32_t>(antialias ? std::ceil(right.x) : std::ceil(right.x - 0.5)) - 1;
         if (last_column < first_column) {
             last_column = first_column; // lines and dots still cover a pixel
         }
@@ -315,7 +334,26 @@ void Gpu3d::DrawPolygon(const Polygon& polygon, uint16_t disp3dcnt, bool w_buffe
             const uint32_t pixel = static_cast<uint32_t>(row) * kWidth + static_cast<uint32_t>(column);
             const bool depth_ok = depth_equal ? (depth > depth_[pixel] ? depth - depth_[pixel] : depth_[pixel] - depth) <= 0x200u
                                               : depth < depth_[pixel];
-            if (!depth_ok) {
+            if (shadow) {
+                // GBATEK "DS 3D Shadow Polygons": ID 0 marks the stencil where it is in front; other IDs
+                // draw where the stencil is clear (clearing it) and over polygons with another ID.
+                uint8_t& flags = pixel_flags_[pixel];
+                if (id == 0) {
+                    flags = static_cast<uint8_t>(depth_ok ? flags | kStencil : flags);
+                    continue;
+                }
+                if ((flags & kStencil) != 0u) {
+                    flags = static_cast<uint8_t>(flags & ~kStencil);
+                    continue;
+                }
+                if (opaque_id_[pixel] == static_cast<uint8_t>(id)) {
+                    continue;
+                }
+            }
+            // Behind an anti-aliased edge, an opaque pixel can still become the surface the edge mixes with.
+            const bool behind_edge = !depth_ok && !polygon.translucent && !shadow && coverage_[pixel] != 0u &&
+                depth < behind_depth_[pixel];
+            if (!depth_ok && !behind_edge) {
                 continue;
             }
 
@@ -364,6 +402,14 @@ void Gpu3d::DrawPolygon(const Polygon& polygon, uint16_t disp3dcnt, bool w_buffe
                 continue; // alpha test (alpha 0 is never drawn)
             }
             const uint32_t rgb = static_cast<uint32_t>(red) | (static_cast<uint32_t>(green) << 8u) | (static_cast<uint32_t>(blue) << 16u);
+            if (behind_edge) {
+                if (alpha == 31) {
+                    behind_rgb_[pixel] = rgb;
+                    behind_depth_[pixel] = depth;
+                    behind_alpha_[pixel] = 31u;
+                }
+                continue;
+            }
             if (alpha < 31) {
                 if (translucent_id_[pixel] == id) {
                     continue; // a translucent polygon does not blend twice over its own ID
@@ -387,13 +433,127 @@ void Gpu3d::DrawPolygon(const Polygon& polygon, uint16_t disp3dcnt, bool w_buffe
                     depth_[pixel] = depth;
                 }
                 translucent_id_[pixel] = id;
+                pixel_flags_[pixel] = static_cast<uint8_t>(pixel_flags_[pixel] & (fog | kEdge | kStencil)); // fog is ANDed
             } else {
+                // Anti-aliasing: an edge pixel keeps how much of it is covered and what is behind it.
+                const double coverage = antialias
+                    ? std::clamp(std::min(column + 1.0, right.x) - std::max(static_cast<double>(column), left.x), 0.0, 1.0)
+                    : 1.0;
+                if (coverage < 1.0) {
+                    if (coverage_[pixel] == 0u) { // the pixel so far becomes the surface behind
+                        behind_rgb_[pixel] = rgb6_[pixel];
+                        behind_depth_[pixel] = depth_[pixel];
+                        behind_alpha_[pixel] = alpha5_[pixel];
+                    }
+                    coverage_[pixel] = static_cast<uint8_t>(std::clamp(std::lround(coverage * 255.0), 1L, 254L));
+                } else {
+                    coverage_[pixel] = 0u;
+                }
                 rgb6_[pixel] = rgb;
                 alpha5_[pixel] = 31u;
                 depth_[pixel] = depth;
                 translucent_id_[pixel] = -1;
+                opaque_id_[pixel] = static_cast<uint8_t>(id);
+                const bool outline = column == first_column || column == last_column || row == first_row || row == last_row;
+                pixel_flags_[pixel] = static_cast<uint8_t>((pixel_flags_[pixel] & kStencil) | fog | (outline ? kEdge : 0u));
             }
         }
+    }
+}
+
+void Gpu3d::ResolveAntialiasing() noexcept {
+    for (uint32_t pixel = 0u; pixel < kWidth * kHeight; ++pixel) {
+        const uint32_t coverage = coverage_[pixel];
+        if (coverage == 0u) {
+            continue;
+        }
+        if (behind_alpha_[pixel] == 0u) { // nothing behind: the edge becomes translucent
+            alpha5_[pixel] = static_cast<uint8_t>(std::max<uint32_t>(1u, (coverage * 31u + 127u) / 255u));
+            continue;
+        }
+        const uint32_t front = rgb6_[pixel];
+        const uint32_t back = behind_rgb_[pixel];
+        uint32_t mixed = 0u;
+        for (uint32_t shift = 0u; shift < 24u; shift += 8u) {
+            const uint32_t channel = (((front >> shift) & 0x3Fu) * coverage + ((back >> shift) & 0x3Fu) * (255u - coverage) + 127u) / 255u;
+            mixed |= channel << shift;
+        }
+        rgb6_[pixel] = mixed;
+    }
+}
+
+
+void Gpu3d::MarkEdges() noexcept {
+    // An outline pixel takes its ID's edge colour when a neighbour (up, down, left, right) has
+    // another ID and is farther away; beyond the screen the neighbour is the rear plane.
+    const uint32_t clear_id = render_regs_[kClearColor + 3u] & 63u; // CLEAR_COLOR bits 24-29
+    const uint32_t clear_depth = Depth15((render_regs_[kClearDepth] | (render_regs_[kClearDepth + 1u] << 8u)) & 0x7FFFu);
+    std::vector<uint32_t> marked;
+    for (uint32_t y = 0u; y < kHeight; ++y) {
+        for (uint32_t x = 0u; x < kWidth; ++x) {
+            const uint32_t pixel = y * kWidth + x;
+            if ((pixel_flags_[pixel] & kEdge) == 0u) {
+                continue;
+            }
+            const auto differs = [&](int32_t nx, int32_t ny) {
+                const bool inside = nx >= 0 && ny >= 0 && nx < static_cast<int32_t>(kWidth) && ny < static_cast<int32_t>(kHeight);
+                const uint32_t other = inside ? static_cast<uint32_t>(ny) * kWidth + static_cast<uint32_t>(nx) : 0u;
+                const uint32_t other_id = inside ? opaque_id_[other] : clear_id;
+                const uint32_t other_depth = inside ? depth_[other] : clear_depth;
+                return other_id != opaque_id_[pixel] && depth_[pixel] < other_depth;
+            };
+            const int32_t ix = static_cast<int32_t>(x);
+            const int32_t iy = static_cast<int32_t>(y);
+            if (differs(ix - 1, iy) || differs(ix + 1, iy) || differs(ix, iy - 1) || differs(ix, iy + 1)) {
+                marked.push_back(pixel); // decided on the unmarked frame, applied afterwards
+            }
+        }
+    }
+    for (uint32_t pixel : marked) {
+        const uint32_t entry = kEdgeColor + (opaque_id_[pixel] >> 3u) * 2u;
+        const uint32_t color = render_regs_[entry] | (render_regs_[entry + 1u] << 8u);
+        rgb6_[pixel] = static_cast<uint32_t>(Expand5(color & 31u)) | (static_cast<uint32_t>(Expand5((color >> 5u) & 31u)) << 8u) |
+            (static_cast<uint32_t>(Expand5((color >> 10u) & 31u)) << 16u);
+    }
+}
+
+
+void Gpu3d::ApplyFog(uint16_t disp3dcnt) noexcept {
+    // Density from the 32-entry table at FOG_OFFSET + FOG_STEP * (n + 1), linear in between, then
+    // (fog * density + pixel * (128 - density)) / 128 (GBATEK "Toon, Edge, Fog, Alpha-Blending").
+    const uint32_t fog_color = render_regs_[kFogColor] | (render_regs_[kFogColor + 1u] << 8u);
+    const int32_t fog_alpha = render_regs_[kFogColor + 2u] & 31;
+    const int32_t fog_rgb[3] = {Expand5(fog_color & 31u), Expand5((fog_color >> 5u) & 31u), Expand5((fog_color >> 10u) & 31u)};
+    const int32_t offset = (render_regs_[kFogOffset] | (render_regs_[kFogOffset + 1u] << 8u)) & 0x7FFF;
+    const int32_t step = 0x400 >> ((disp3dcnt >> 8u) & 15u);
+    const bool alpha_only = (disp3dcnt & (1u << 6)) != 0u;
+    const auto density_at = [&](int32_t n) { return static_cast<int32_t>(render_regs_[kFogTable + static_cast<uint32_t>(n)] & 0x7Fu); };
+    for (uint32_t pixel = 0u; pixel < kWidth * kHeight; ++pixel) {
+        if ((pixel_flags_[pixel] & kFog) == 0u) {
+            continue;
+        }
+        const int32_t z = static_cast<int32_t>(depth_[pixel] >> 9u); // the 15-bit scale of FOG_OFFSET
+        int32_t density = density_at(31);
+        if (z < offset + step) {
+            density = density_at(0);
+        } else if (step > 0 && z < offset + step * 32) {
+            const int32_t n = (z - offset) / step - 1; // between boundaries n and n + 1
+            const int32_t into = (z - offset) - step * (n + 1);
+            density = density_at(n) + (density_at(n + 1) - density_at(n)) * into / step;
+        }
+        if (density == 127) {
+            density = 128;
+        }
+        if (!alpha_only) {
+            const uint32_t rgb = rgb6_[pixel];
+            uint32_t fogged = 0u;
+            for (uint32_t c = 0u; c < 3u; ++c) {
+                const int32_t channel = static_cast<int32_t>((rgb >> (c * 8u)) & 0x3Fu);
+                fogged |= static_cast<uint32_t>((fog_rgb[c] * density + channel * (128 - density)) / 128) << (c * 8u);
+            }
+            rgb6_[pixel] = fogged;
+        }
+        alpha5_[pixel] = static_cast<uint8_t>((fog_alpha * density + alpha5_[pixel] * (128 - density)) / 128);
     }
 }
 

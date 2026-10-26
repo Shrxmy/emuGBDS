@@ -3012,6 +3012,88 @@ void TestIndsGpu3d(TestContext& t) {
     t.Expect((gpu.ReadWord(0x04000600u) & 2u) == 0u, "a box outside the view volume fails it");
 }
 
+void TestIndsGpu3dEffects(TestContext& t) {
+    using emugbds::inds::Gpu3d;
+    emugbds::inds::VideoMemory video;
+    Gpu3d gpu(video);
+    const auto port = [&](uint32_t command, uint32_t value) { gpu.WriteWord(0x04000400u + command * 4u, value, 0xFFFFFFFFu); };
+    const auto reg = [&](uint32_t address, uint32_t value) { gpu.WriteWord(address, value, 0xFFFFFFFFu); };
+    // A quad from (x0, y0) to (x1, y1) in clip space (w = 1.0), at depth z, in one colour.
+    const auto quad = [&](uint32_t attr, uint32_t color, int32_t x0, int32_t y0, int32_t x1, int32_t y1, int32_t z) {
+        port(0x29u, attr);
+        port(0x40u, 1u);
+        port(0x20u, color);
+        for (const auto& [x, y] : {std::pair{x0, y0}, std::pair{x1, y0}, std::pair{x1, y1}, std::pair{x0, y1}}) {
+            port(0x23u, (static_cast<uint32_t>(x) & 0xFFFFu) | (static_cast<uint32_t>(y) << 16u));
+            port(0x23u, static_cast<uint32_t>(z) & 0xFFFFu);
+        }
+    };
+    const auto frame = [&](uint32_t swap, uint16_t disp3dcnt) {
+        port(0x50u, swap);
+        gpu.StartVBlank();
+        gpu.RenderFrame(disp3dcnt);
+    };
+    constexpr uint32_t kSolid = 31u << 16, kBothSides = 0xC0u;
+    const auto id = [](uint32_t polygon_id) { return polygon_id << 24; };
+    reg(0x04000350u, 0x001F0000u); // CLEAR_COLOR: black, opaque, polygon ID 0, no fog
+    reg(0x04000354u, 0x7FFFu);     // CLEAR_DEPTH: far
+
+    // Edge marking: an opaque red square with ID 8 gets edge colour 1 on its outline only.
+    reg(0x04000330u, 0x03E0u << 16); // EDGE_COLOR 1 (IDs 08h-0Fh, upper half): green
+    quad(kSolid | kBothSides | id(8u), 0x001Fu, -0x0800, -0x0800, 0x0800, 0x0800, 0);
+    frame(0u, 1u << 5);
+    t.Expect(gpu.color(64u, 96u) == 0x03E0u, "edge marking colours the polygon's outline");
+    t.Expect(gpu.color(128u, 96u) == 0x001Fu, "the interior keeps the polygon colour");
+    gpu.RenderFrame(0u); // the same list without edge marking
+    t.Expect(gpu.color(64u, 96u) == 0x001Fu, "no outline when edge marking is off");
+
+    // Fog: full density everywhere turns fogged polygon pixels the fog colour; the rear plane has no fog.
+    reg(0x04000358u, 0x001F7C00u); // FOG_COLOR: blue, alpha 31
+    reg(0x0400035Cu, 0u);          // FOG_OFFSET
+    for (uint32_t i = 0u; i < 32u; i += 4u) {
+        reg(0x04000360u + i, 0x7F7F7F7Fu); // FOG_TABLE: full
+    }
+    quad(kSolid | kBothSides | (1u << 15), 0x001Fu, -0x0800, -0x0800, 0x0800, 0x0800, 0);
+    frame(0u, 1u << 7);
+    t.Expect(gpu.color(128u, 96u) == 0x7C00u, "fog replaces a fogged pixel at full density");
+    t.Expect(gpu.color(4u, 4u) == 0x0000u, "the rear plane without its fog flag stays unfogged");
+
+    // Shadow polygons (manual sort): a white floor (ID 1), a mask over the left half (ID 0), then a
+    // black shadow volume at alpha 16 over the whole floor (ID 2): only the right half is darkened.
+    quad(kSolid | kBothSides | id(1u), 0x7FFFu, -0x1000, -0x1000, 0x1000, 0x1000, 0x0800);
+    quad((3u << 4) | (16u << 16) | kBothSides | id(0u), 0x0000u, -0x1000, -0x1000, 0, 0x1000, 0);
+    quad((3u << 4) | (16u << 16) | kBothSides | id(2u), 0x0000u, -0x1000, -0x1000, 0x1000, 0x1000, 0);
+    frame(1u, 1u << 3);
+    t.Expect(gpu.color(64u, 96u) == 0x7FFFu, "the shadow mask keeps its area lit");
+    const uint16_t shaded = gpu.color(192u, 96u);
+    t.Expect(shaded != 0x7FFFu && shaded != 0u && gpu.alpha(192u, 96u) == 31u, "the shadow volume darkens the rest of the floor");
+    quad(kSolid | kBothSides | id(1u), 0x7FFFu, -0x1000, -0x1000, 0x1000, 0x1000, 0x0800);
+    quad((3u << 4) | (16u << 16) | kBothSides | id(1u), 0x0000u, -0x1000, -0x1000, 0x1000, 0x1000, 0);
+    frame(1u, 1u << 3);
+    t.Expect(gpu.color(192u, 96u) == 0x7FFFu, "a shadow is not cast on polygons with its own ID");
+
+    // Anti-aliasing: a white square whose left edge is at x = 64.5 covers half of pixel 64.
+    quad(kSolid | kBothSides, 0x7FFFu, -0x07F0, -0x0800, 0x0800, 0x0800, 0);
+    frame(0u, 1u << 4);
+    const uint16_t edge = gpu.color(64u, 96u);
+    t.Expect((edge & 31u) > 8u && (edge & 31u) < 24u, "anti-aliasing blends a half-covered edge pixel");
+    t.Expect(gpu.color(100u, 96u) == 0x7FFFu, "the interior is not anti-aliased");
+    gpu.RenderFrame(0u);
+    t.Expect(gpu.color(64u, 96u) == 0x7FFFu, "without anti-aliasing the edge pixel is solid");
+    // Drawn before the red square behind it, the white edge still mixes with red, not the rear plane.
+    quad(kSolid | kBothSides, 0x7FFFu, -0x07F0, -0x0800, 0x0800, 0x0800, 0);
+    quad(kSolid | kBothSides | id(5u), 0x001Fu, -0x1000, -0x1000, 0x1000, 0x1000, 0x0800);
+    frame(0u, 1u << 4);
+    const uint16_t over_red = gpu.color(64u, 96u);
+    t.Expect((over_red & 31u) == 31u && ((over_red >> 5u) & 31u) > 8u && ((over_red >> 5u) & 31u) < 24u,
+        "an anti-aliased edge blends with a polygon drawn behind it later");
+    // An edge at x = 64.75 covers a quarter of pixel 64, whose centre is outside the square.
+    quad(kSolid | kBothSides, 0x7FFFu, -0x07E8, -0x0800, 0x0800, 0x0800, 0);
+    frame(0u, 1u << 4);
+    const uint16_t quarter = gpu.color(64u, 96u);
+    t.Expect((quarter & 31u) > 2u && (quarter & 31u) < 14u, "a quarter-covered edge pixel is blended in");
+}
+
 void TestIndsBackupMemory(TestContext& t) {
     const auto dir = MakeTempRoot() / "inds-backup";
     std::filesystem::create_directories(dir);
@@ -3963,7 +4045,7 @@ int RunUnitTests() {
         void (*fn)(TestContext&);
     };
 
-    const std::array<NamedTest, 74> tests = {{
+    const std::array<NamedTest, 75> tests = {{
         {"frontend_settings", &TestFrontendSettings},
         {"arm_v5_clz_and_saturation", &TestArmV5ClzAndSaturation},
         {"arm_v5_halfword_multiplies", &TestArmV5HalfwordMultiplies},
@@ -4021,6 +4103,7 @@ int RunUnitTests() {
         {"inds_card_key1_boot", &TestIndsCardKey1Boot},
         {"inds_display_capture", &TestIndsDisplayCapture},
         {"inds_gpu3d", &TestIndsGpu3d},
+        {"inds_gpu3d_effects", &TestIndsGpu3dEffects},
         {"inds_backup_memory", &TestIndsBackupMemory},
         {"inds_card_infrared", &TestIndsCardInfrared},
         {"inds_geometry_and_wifi_stubs", &TestIndsGeometryAndWifiStubs},

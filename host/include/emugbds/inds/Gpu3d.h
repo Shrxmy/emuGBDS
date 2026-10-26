@@ -2,12 +2,12 @@
 
 // The DS 3D engine (GBATEK "DS 3D Video"): the geometry engine (command FIFO, matrices, lighting,
 // vertices, polygon setup and clipping, box/position/vector tests) and the rendering engine (a
-// whole-frame rasterizer with depth buffer, textures, blending, and the rear plane), whose picture
-// engine A shows as BG0.
+// whole-frame rasterizer with depth buffer, textures, blending, shadow polygons, anti-aliasing,
+// edge marking, fog, and the rear plane), whose picture engine A shows as BG0.
 // shortcut: commands run as soon as they reach the FIFO (only SWAP_BUFFERS waits, for V-Blank), so
 // the FIFO is empty except while a swap is pending; command timings are not modelled.
-// shortcut: no fog, edge marking, anti-aliasing, or shadow polygons yet (shadow polygons are not
-// drawn); wire-frame polygons draw a one-pixel outline.
+// shortcut: wire-frame polygons draw a one-pixel outline; anti-aliasing uses each row's horizontal
+// edge coverage only (near-horizontal edges stay hard), and edge marking does not enlarge polygons.
 
 #include "emugbds/inds/VideoMemory.h"
 
@@ -89,6 +89,9 @@ private:
     void ClearFrame(uint16_t disp3dcnt) noexcept;
     void DrawPolygon(const Polygon& polygon, uint16_t disp3dcnt, bool w_buffer) noexcept;
     void TexelColor(const Polygon& polygon, int32_t s, int32_t t, int32_t& r, int32_t& g, int32_t& b, int32_t& a) const noexcept;
+    void ResolveAntialiasing() noexcept;
+    void MarkEdges() noexcept;
+    void ApplyFog(uint16_t disp3dcnt) noexcept;
 
     const VideoMemory& video_;
 
@@ -157,6 +160,17 @@ private:
     std::vector<uint8_t> alpha5_;
     std::vector<uint32_t> depth_;     // 24-bit
     std::vector<int8_t> translucent_id_; // polygon ID of the last translucent pixel, -1 if none
+    std::vector<uint8_t> opaque_id_;     // polygon ID of the last opaque pixel (rear plane: clear ID)
+    std::vector<uint8_t> pixel_flags_;   // kFog, kEdge, kStencil below
+    // Anti-aliased opaque edges: coverage (0 = none), and the nearest opaque surface behind them,
+    // mixed in once all opaque polygons are drawn so the drawing order does not matter.
+    std::vector<uint8_t> coverage_;      // 1-255 = covered fraction of the pixel
+    std::vector<uint32_t> behind_rgb_;
+    std::vector<uint32_t> behind_depth_;
+    std::vector<uint8_t> behind_alpha_;
+    static constexpr uint8_t kFog = 1u;      // fog applies to this pixel
+    static constexpr uint8_t kEdge = 2u;     // on the outline of an opaque polygon (edge marking)
+    static constexpr uint8_t kStencil = 4u;  // set by a shadow mask polygon
 };
 
 } // namespace emugbds::inds

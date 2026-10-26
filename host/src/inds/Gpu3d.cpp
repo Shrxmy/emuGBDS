@@ -95,6 +95,12 @@ void Gpu3d::Reset() noexcept {
     alpha5_.assign(kWidth * kHeight, 0u);
     depth_.assign(kWidth * kHeight, 0u);
     translucent_id_.assign(kWidth * kHeight, -1);
+    opaque_id_.assign(kWidth * kHeight, 0u);
+    pixel_flags_.assign(kWidth * kHeight, 0u);
+    coverage_.assign(kWidth * kHeight, 0u);
+    behind_rgb_.assign(kWidth * kHeight, 0u);
+    behind_depth_.assign(kWidth * kHeight, 0u);
+    behind_alpha_.assign(kWidth * kHeight, 0u);
 }
 
 
@@ -619,9 +625,6 @@ void Gpu3d::SubmitVertex(int32_t x, int32_t y, int32_t z) noexcept {
 
 void Gpu3d::FinishPolygon(const std::array<Vertex, 4>& corners, uint32_t count) noexcept {
     const uint32_t attr = active_attr_;
-    if (((attr >> 4u) & 3u) == 3u) {
-        return; // shortcut: shadow polygons are not drawn
-    }
     if (geometry_.size() >= kMaxPolygons) {
         return; // Polygon RAM full
     }
@@ -705,7 +708,8 @@ void Gpu3d::FinishPolygon(const std::array<Vertex, 4>& corners, uint32_t count) 
     stored.viewport = viewport_;
     const uint32_t alpha = (attr >> 16u) & 31u;
     const uint32_t format = (texture_param_ >> 26u) & 7u;
-    stored.translucent = (alpha != 0u && alpha != 31u) || format == 1u || format == 6u;
+    // Shadow polygons are drawn with the translucent ones (they are meant to have alpha 1-30).
+    stored.translucent = (alpha != 0u && alpha != 31u) || format == 1u || format == 6u || ((attr >> 4u) & 3u) == 3u;
     geometry_.push_back(stored);
     geometry_vertices_ += size;
 }

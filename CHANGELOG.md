@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- DS 3D: edge marking (cel-shaded outlines), fog, anti-aliasing, and shadow polygons.
 - DS: games whose cartridge has an infrared port (Pokemon HeartGold/SoulSilver, Black/White,
   Black 2/White 2) can reach their save; they no longer say the save data could not be accessed.
 
