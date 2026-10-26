@@ -150,6 +150,8 @@ private:
     void HandleEvent(const SDL_Event& event);
     void HandleHotkey(const SDL_KeyboardEvent& key);
     void SendInput();
+    // Opens or closes the PC microphone to match the setting and what is running.
+    void UpdateMicrophone();
     void RunEmulation(Clock::time_point frame_begin);
     bool TickOnce(bool queue_audio);
     void UpdateTexture();
@@ -193,6 +195,8 @@ private:
     SDL_Renderer* renderer_ = nullptr;
     SDL_Texture* texture_ = nullptr;
     SDL_AudioDeviceID audio_device_ = 0;
+    SDL_AudioDeviceID mic_device_ = 0; // PC microphone, open while a DS game runs (not paused) and it is enabled
+    bool mic_failed_ = false;          // opening it failed: not retried until the setting is toggled
     bool imgui_ready_ = false;
     bool settings_writable_ = true; // false after a failed load, so the unread file is not overwritten
     uint32_t texture_width_ = 240u;
@@ -278,6 +282,7 @@ bool App::Run(uint64_t& executed_frames, std::string& error) {
 
         const bool fast = FastForward();
         const bool emulate = session_ && (!paused_ || step_);
+        UpdateMicrophone();
         if (emulate) {
             RunEmulation(frame_begin);
         }
@@ -359,6 +364,10 @@ void App::ShutdownSdl() {
     }
     if (audio_device_ != 0) {
         SDL_CloseAudioDevice(audio_device_);
+    }
+    if (mic_device_ != 0) {
+        SDL_CloseAudioDevice(mic_device_);
+        mic_device_ = 0;
     }
     if (pad_) {
         SDL_GameControllerClose(pad_);
@@ -977,8 +986,45 @@ void App::UpdateStick() {
 }
 
 
+void App::UpdateMicrophone() {
+    const bool wanted = settings_.use_microphone && !mic_failed_ && session_ && ShowingDs() && !paused_;
+    if (wanted && mic_device_ == 0) {
+        SDL_AudioSpec want{};
+        want.freq = 16000;
+        want.format = AUDIO_S16SYS;
+        want.channels = 1;
+        want.samples = 512;
+        mic_device_ = SDL_OpenAudioDevice(nullptr, 1, &want, nullptr, 0); // SDL converts from the device format
+        if (mic_device_ == 0) {
+            mic_failed_ = true;
+            ShowError(std::string("No microphone: ") + SDL_GetError());
+            return;
+        }
+        SDL_PauseAudioDevice(mic_device_, 0);
+    } else if (!wanted && mic_device_ != 0) {
+        SDL_CloseAudioDevice(mic_device_);
+        mic_device_ = 0;
+    }
+}
+
+
 void App::SendInput() {
     runtime::InputSnapshot input{};
+    if (mic_device_ != 0) {
+        // Only the newest quarter second: anything older is a backlog nobody will hear.
+        constexpr Uint32 kKeepBytes = 16000u / 4u * 2u;
+        Uint32 bytes = SDL_GetQueuedAudioSize(mic_device_) & ~1u;
+        std::vector<int16_t> discard;
+        if (bytes > kKeepBytes) {
+            discard.resize((bytes - kKeepBytes) / 2u);
+            SDL_DequeueAudio(mic_device_, discard.data(), bytes - kKeepBytes);
+            bytes = kKeepBytes;
+        }
+        if (bytes != 0u) {
+            input.microphone.resize(bytes / 2u);
+            input.microphone.resize(SDL_DequeueAudio(mic_device_, input.microphone.data(), bytes) / 2u);
+        }
+    }
     const uint32_t held = held_mask_ | pad_mask_ | stick_mask_;
     input.gba_press_mask = held & ~previous_mask_;
     input.gba_release_mask = previous_mask_ & ~held;
@@ -999,7 +1045,7 @@ void App::SendInput() {
     previous_touch_ = input.touch_down;
     previous_touch_x_ = input.touch_x;
     previous_touch_y_ = input.touch_y;
-    if (input.gba_press_mask != 0u || input.gba_release_mask != 0u || touch_changed) {
+    if (input.gba_press_mask != 0u || input.gba_release_mask != 0u || touch_changed || !input.microphone.empty()) {
         std::string error;
         if (!session_->kernel().InjectInput(input, error)) {
             ShowError("Input failed: " + error);
@@ -1381,6 +1427,11 @@ void App::DrawMenuBar() {
             settings_.pause_on_focus_loss = !settings_.pause_on_focus_loss;
             SaveSettings();
         }
+        if (ImGui::MenuItem("Use PC microphone (DS)", nullptr, settings_.use_microphone)) {
+            settings_.use_microphone = !settings_.use_microphone;
+            mic_failed_ = false; // try again
+            SaveSettings();
+        }
         ImGui::Separator();
         if (ImGui::MenuItem("DS save chip...", nullptr, false, DsSavePath().has_value())) {
             show_save_chip_ = true;
@@ -1546,7 +1597,7 @@ void App::DrawControlsWindow() {
         ImGui::SeparatorText("Hotkeys");
         ImGui::TextDisabled("Ctrl+O open  Ctrl+R reset  P pause  N step frame  M mute\n"
                             "Tab (or right trigger) fast-forward  F1 debug panel\n"
-                            "F5 save state  F7 load state\n"
+                            "F5 save state  F7 load state  V (hold) blow into the DS microphone\n"
                             "F11 fullscreen  F12 screenshot  Esc leave fullscreen / exit\n"
                             "Left stick = D-pad  Mouse = DS touchscreen");
     }

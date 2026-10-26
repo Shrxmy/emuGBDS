@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- DS microphone: hold V (or click the left stick) to blow into it, or turn on Settings > Use PC
+  microphone (DS) to pass your real microphone through.
 - DS 2D: main memory display mode (bitmaps streamed from main RAM by DMA, e.g. for video), also
   as display capture source B.
 - DS 2D: mosaic for BGs (text and affine) and OBJs.

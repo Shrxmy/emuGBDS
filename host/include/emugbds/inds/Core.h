@@ -65,6 +65,9 @@ public:
     // bottom screen in pixels; the touchscreen reports it through the firmware's calibration.
     void SetKeys(uint32_t held) noexcept { bus_.io().SetKeys(held); }
     void SetTouch(bool down, uint32_t x, uint32_t y);
+    // Microphone: hold `blow` to blow into it, or feed PC microphone samples (signed 16-bit, mono).
+    void SetMicrophoneBlow(bool blow) noexcept { bus_.io().spi().SetMicrophoneBlow(blow); }
+    void PushMicrophoneSamples(const int16_t* samples, size_t count) { bus_.io().spi().PushMicrophoneSamples(samples, count); }
     // Boot the DS menu even with a Slot-1 card loaded (it needs the BIOS and firmware); takes effect
     // at the next Reset or ROM load.
     void set_menu_boot(bool enabled) noexcept { menu_boot_ = enabled; }

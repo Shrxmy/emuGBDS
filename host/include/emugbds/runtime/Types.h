@@ -7,6 +7,7 @@
 #include <filesystem>
 #include <optional>
 #include <string>
+#include <vector>
 
 namespace emugbds::runtime {
 
@@ -97,6 +98,8 @@ struct InputSnapshot {
     bool touch_down = false;
     uint32_t touch_x = 0;
     uint32_t touch_y = 0;
+    // DS microphone: PC microphone samples since the last input (signed 16-bit, mono).
+    std::vector<int16_t> microphone;
 };
 
 } // namespace emugbds::runtime

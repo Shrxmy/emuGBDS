@@ -2,10 +2,12 @@
 
 // ARM7 SPI bus (SPICNT/SPIDATA at 40001C0h) and its three devices: power
 // management, the firmware flash (backed by the loaded firmware image), and the
-// touchscreen controller (TSC2046-style X/Y conversions). Transfers complete instantly.
+// touchscreen controller (TSC2046-style X/Y conversions, and the microphone on AUX).
+// Transfers complete instantly.
 
 #include <array>
 #include <cstdint>
+#include <deque>
 #include <vector>
 
 namespace emugbds::core {
@@ -33,6 +35,10 @@ public:
         adc_x_ = adc_x;
         adc_y_ = adc_y;
     }
+    // Microphone (TSC channel 6, AUX): `blow` stands in for blowing into it (loud noise); otherwise
+    // each AUX conversion takes the next queued sample (silence once they run out).
+    void SetMicrophoneBlow(bool blow) noexcept { mic_blow_ = blow; }
+    void PushMicrophoneSamples(const int16_t* samples, size_t count);
 
 private:
     enum class Device : uint8_t { PowerManagement = 0, Firmware = 1, Touchscreen = 2, None = 3 };
@@ -63,6 +69,12 @@ private:
     uint16_t adc_y_ = 0;
     uint16_t sample_ = 0;      // Last conversion result
     uint32_t sample_phase_ = 0; // Result bytes still to shift out (2 = high, 1 = low)
+    bool sample_8bit_ = false;  // the conversion was in 8-bit mode (control bit 3)
+    // Microphone input (not part of save states, like the pen and buttons)
+    bool mic_blow_ = false;
+    std::deque<int16_t> mic_samples_;
+    int16_t mic_last_ = 0;
+    uint16_t mic_noise_ = 0xACE1u; // LFSR for blowing
 };
 
 } // namespace emugbds::inds

@@ -3852,6 +3852,39 @@ void TestIndsKeysAndTouch(TestContext& t) {
     t.Expect((arm7.Read16(0x04000136u) & 0x40u) != 0u && convert(0xD1u) == 0u, "lifting the pen reads as up and 0");
 }
 
+// Microphone: the touchscreen controller's AUX input (channel 6), GBATEK "DS Touch Screen Controller".
+void TestIndsMicrophone(TestContext& t) {
+    emugbds::inds::MemoryBus bus;
+    auto& arm7 = bus.arm7();
+    const auto exchange = [&](uint16_t spicnt, uint8_t out) {
+        arm7.Write16(0x040001C0u, spicnt);
+        arm7.Write16(0x040001C2u, out);
+        return static_cast<uint8_t>(arm7.Read16(0x040001C2u));
+    };
+    constexpr uint16_t kTouchHold = 0x8000u | 0x0200u | 0x0800u;
+    const auto convert = [&](uint8_t control, bool eight_bit) {
+        exchange(kTouchHold, control);
+        const uint8_t high = exchange(kTouchHold, 0u);
+        const uint8_t low = exchange(0x8000u | 0x0200u, 0u);
+        return eight_bit ? static_cast<uint16_t>((high << 1u) | (low >> 7u)) : static_cast<uint16_t>((high << 5u) | (low >> 3u));
+    };
+    constexpr uint8_t kAux12 = 0xE4u; // start, channel 6, 12-bit, single-ended
+    constexpr uint8_t kAux8 = 0xECu;  // the same in 8-bit mode
+    t.Expect(convert(kAux12, false) == 0x800u && convert(kAux8, true) == 0x80u, "a silent microphone reads mid-scale");
+    const int16_t loud[2] = {16000, -16000};
+    bus.io().spi().PushMicrophoneSamples(loud, 2u);
+    t.Expect(convert(kAux12, false) == 0xBE8u, "a microphone sample reads as an offset from mid-scale");
+    t.Expect(convert(kAux8, true) == 0x41u, "8-bit conversions take the top 8 bits");
+    t.Expect(convert(kAux12, false) == 0x800u, "after the samples run out the microphone is silent");
+    bus.io().spi().SetMicrophoneBlow(true);
+    int loud_reads = 0;
+    for (int i = 0; i < 16; ++i) {
+        const int value = convert(kAux12, false);
+        loud_reads += (value < 0x400 || value > 0xC00) ? 1 : 0;
+    }
+    t.Expect(loud_reads == 16, "blowing gives loud readings");
+}
+
 // Main memory display (GBATEK "DS Video Capture and Main Memory Display Mode"): DMA start mode 4
 // streams a bitmap from main RAM through DISP_MMEM_FIFO to engine A, and to capture source B.
 void TestIndsMainMemoryDisplay(TestContext& t) {
@@ -3867,6 +3900,9 @@ void TestIndsMainMemoryDisplay(TestContext& t) {
     arm9.Write32(0x040000B4u, 0x04000068u);           // DMA0 destination: DISP_MMEM_FIFO
     // Enable, mode 4 (main memory display), 32-bit, repeat, fixed destination, 4 words.
     arm9.Write32(0x040000B8u, 0x80000000u | (4u << 27) | (1u << 26) | (1u << 25) | (2u << 21) | 4u);
+    bus.io().StartLine(100u);
+    t.Expect(bus.arm9().Read32(0x040000B0u) == 0x02000000u && bus.engine(0).ReadWord(0x68u) == 0u,
+        "main memory display DMA enabled mid-frame waits for the next frame");
     bus.io().StartLine(0u);
     bus.engine(0).RenderLine(0u, true, line.data());
     t.Expect(line[0] == 0xFF0000FFu && line[127] == 0xFF0000FFu && line[128] == 0xFFFF0000u && line[255] == 0xFFFF0000u,
@@ -4215,7 +4251,7 @@ int RunUnitTests() {
         void (*fn)(TestContext&);
     };
 
-    const std::array<NamedTest, 78> tests = {{
+    const std::array<NamedTest, 79> tests = {{
         {"frontend_settings", &TestFrontendSettings},
         {"arm_v5_clz_and_saturation", &TestArmV5ClzAndSaturation},
         {"arm_v5_halfword_multiplies", &TestArmV5HalfwordMultiplies},
@@ -4276,6 +4312,7 @@ int RunUnitTests() {
         {"inds_gpu3d_effects", &TestIndsGpu3dEffects},
         {"inds_engine2d_mosaic", &TestIndsEngine2dMosaic},
         {"inds_main_memory_display", &TestIndsMainMemoryDisplay},
+        {"inds_microphone", &TestIndsMicrophone},
         {"inds_backup_memory", &TestIndsBackupMemory},
         {"save_states", &TestSaveStates},
         {"inds_card_infrared", &TestIndsCardInfrared},

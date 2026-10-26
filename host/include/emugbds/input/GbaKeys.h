@@ -17,6 +17,7 @@ enum class GbaKey : uint8_t {
     L = 9,
     X = 10, // DS only
     Y = 11, // DS only
+    Microphone = 12, // DS only: held = blowing into the microphone
 };
 
 constexpr uint32_t GbaKeyMask(GbaKey key) {

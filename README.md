@@ -34,7 +34,7 @@ another emulator's source. See [`CLEAN_ROOM_POLICY.md`](CLEAN_ROOM_POLICY.md).
 - Both 2D engines, display capture, and the **3D engine**: geometry, lighting, clipping,
   textures in every format, toon/highlight shading, translucency, edge marking, fog,
   anti-aliasing and shadow polygons.
-- All 16 sound channels with capture; touchscreen; save chips.
+- All 16 sound channels with capture; touchscreen; microphone (PC mic or a "blow" key); save chips.
 - Boots the **real DS menu** from your BIOS and firmware, with a card in Slot-1 and a GBA
   cartridge in Slot-2 (it can start either, as on hardware). Games can also boot directly.
 
@@ -45,7 +45,7 @@ another emulator's source. See [`CLEAN_ROOM_POLICY.md`](CLEAN_ROOM_POLICY.md).
 - Save states (`F5` / `F7`), one per game.
 - Debug panels: live CPU/IO state, layer toggles, screenshots, memory dumps.
 
-**Not yet:** DS Wi-Fi and local wireless (stubbed), the microphone.
+**Not yet:** DS Wi-Fi and local wireless (stubbed).
 
 ## Getting started
 
@@ -95,9 +95,11 @@ need for Pal Park.
 | Start / Select | `Enter` / `Right Shift` | Start / Back |
 | D-pad | arrow keys | D-pad or left stick |
 | Touchscreen (DS) | left mouse button on the bottom screen | — |
+| Blow into the microphone (DS) | hold `V` | left stick click |
 
 Face buttons go by position, as on a Nintendo pad. Keys and buttons can be changed in
-**Settings > Controls**.
+**Settings > Controls**. For games that listen to the microphone, **Settings > Use PC microphone
+(DS)** passes your real microphone through.
 
 | Hotkey | Action |
 |---|---|

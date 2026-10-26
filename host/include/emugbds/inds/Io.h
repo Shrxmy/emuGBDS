@@ -78,6 +78,7 @@ public:
         pen_down_ = down;
         spi_.SetTouch(down, adc_x, adc_y);
     }
+    Spi& spi() noexcept { return spi_; }
     // Interrupt registers, for bring-up reports.
     uint32_t ime(int cpu) const noexcept { return cpus_[cpu].ime; }
     uint32_t ie(int cpu) const noexcept { return cpus_[cpu].ie; }
@@ -145,6 +146,7 @@ private:
     uint32_t held_keys_ = 0;
     bool pen_down_ = false;
     bool pumping_geometry_dma_ = false; // its writes to GXFIFO come back through WriteWord
+    std::array<bool, 4> display_dma_started_{}; // ARM9 main memory display DMA: running since a line 0
     uint16_t vcount_ = 0;
     bool arm7_halt_requested_ = false;
     bool gba_mode_requested_ = false;

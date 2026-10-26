@@ -147,21 +147,49 @@ uint8_t Spi::FirmwareTransfer(uint8_t out, std::vector<uint8_t>& firmware) {
 }
 
 
+void Spi::PushMicrophoneSamples(const int16_t* samples, size_t count) {
+    mic_samples_.insert(mic_samples_.end(), samples, samples + count);
+    while (mic_samples_.size() > 8192u) {
+        mic_samples_.pop_front(); // the game reads slower than they arrive: keep the newest
+    }
+}
+
+
 uint8_t Spi::TouchscreenTransfer(uint8_t out) noexcept {
-    // The 12-bit result follows a control byte: bits 11-5 in the next byte, bits 4-0 (then zeros) in the one after.
+    // After a control byte comes one dummy zero bit, then the result MSB first: a 12-bit result
+    // is bits 11-5 in the next byte and bits 4-0 (then zeros) in the one after; an 8-bit result
+    // bits 7-1, then bit 0.
     uint8_t in = 0u;
     if (sample_phase_ == 2u) {
-        in = static_cast<uint8_t>(sample_ >> 5u);
+        in = static_cast<uint8_t>(sample_ >> (sample_8bit_ ? 1u : 5u));
     } else if (sample_phase_ == 1u) {
-        in = static_cast<uint8_t>(sample_ << 3u);
+        in = static_cast<uint8_t>(sample_ << (sample_8bit_ ? 7u : 3u));
     }
     if (sample_phase_ != 0u) {
         --sample_phase_;
     }
     if ((out & 0x80u) != 0u) { // Start bit: a control byte begins a conversion
         const uint32_t channel = (out >> 4u) & 7u;
-        // shortcut: only X (5) and Y (1) positions are measured; pressure, temperature, and AUX read 0.
-        sample_ = !pen_down_ ? 0u : channel == 5u ? adc_x_ : channel == 1u ? adc_y_ : 0u;
+        uint16_t value = 0u;
+        if (channel == 6u) {
+            // AUX: the microphone, centred on the middle of the range.
+            if (mic_blow_) {
+                mic_noise_ = static_cast<uint16_t>((mic_noise_ >> 1u) ^ ((mic_noise_ & 1u) != 0u ? 0xB400u : 0u));
+                const int32_t level = (mic_noise_ & 0x8000u) != 0u ? -28000 : 28000;
+                mic_last_ = static_cast<int16_t>(level + static_cast<int32_t>(mic_noise_ & 0x0FFFu));
+            } else if (!mic_samples_.empty()) {
+                mic_last_ = mic_samples_.front();
+                mic_samples_.pop_front();
+            } else {
+                mic_last_ = 0;
+            }
+            value = static_cast<uint16_t>(0x800 + mic_last_ / 16);
+        } else {
+            // shortcut: only X (5), Y (1) and AUX (6) are measured; pressure and temperature read 0.
+            value = !pen_down_ ? 0u : channel == 5u ? adc_x_ : channel == 1u ? adc_y_ : 0u;
+        }
+        sample_8bit_ = (out & 0x08u) != 0u;
+        sample_ = sample_8bit_ ? static_cast<uint16_t>(value >> 4u) : value;
         sample_phase_ = 2u;
     }
     return in;
@@ -190,6 +218,7 @@ uint8_t Spi::PowerTransfer(uint8_t out) {
 void Spi::SyncState(core::StateStream& s) {
     // The firmware flash contents are not included: they stay as they are in <firmware>.sav.
     s.Tag("SPI_");
+    s.Value(sample_8bit_);
     s.Value(spicnt_);
     s.Value(spidata_);
     s.Value(selected_);

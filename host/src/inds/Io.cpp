@@ -388,11 +388,16 @@ void Io::StartLine(uint16_t vcount) {
         }
     }
     if (vcount < kVisibleLines) {
-        // Main memory display DMA (ARM9 start mode 4) feeds DISP_MMEM_FIFO 4 words (8 pixels) at a
-        // time: one line is 32 bursts.
-        // shortcut: a newly enabled channel starts at the next line, not the next frame.
-        for (uint32_t burst = 0u; burst < 32u; ++burst) {
-            TriggerDma(0, 4u);
+        // Main memory display DMA (ARM9 start mode 4) starts at the frame after it is enabled and
+        // feeds DISP_MMEM_FIFO 4 words (8 pixels) at a time: one line is 32 bursts.
+        for (uint32_t index = 0u; index < 4u; ++index) {
+            DmaChannel& channel = cpus_[0].dma[index];
+            const bool display_dma = (channel.control & kDmaEnable) != 0u && DmaStartMode(0, channel.control) == 4u;
+            display_dma_started_[index] = display_dma && (display_dma_started_[index] || vcount == 0u);
+            for (uint32_t burst = 0u; burst < 32u && display_dma_started_[index]; ++burst) {
+                RunDma(0, index);
+                display_dma_started_[index] = (channel.control & kDmaEnable) != 0u;
+            }
         }
     }
     Gpu3d& gpu3d = memory_.gpu3d();
@@ -445,6 +450,9 @@ void Io::WriteDma(int cpu, uint32_t channel_index, uint32_t field, uint32_t valu
     channel.internal_source = channel.source;
     channel.internal_destination = channel.destination;
     channel.internal_count = channel.control & count_bits;
+    if (cpu == 0) {
+        display_dma_started_[channel_index] = false; // main memory display DMA waits for the next frame
+    }
     if (DmaStartMode(cpu, channel.control) == 0u) {
         RunDma(cpu, channel_index);
     } else if (cpu == 0 && DmaStartMode(cpu, channel.control) == 7u) {
@@ -598,6 +606,7 @@ void Io::SyncState(core::StateStream& s) {
     s.Value(vcount_);
     s.Value(arm7_halt_requested_);
     s.Value(gba_mode_requested_);
+    s.Value(display_dma_started_);
 }
 
 } // namespace emugbds::inds

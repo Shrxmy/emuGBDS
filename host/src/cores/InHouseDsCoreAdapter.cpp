@@ -1,5 +1,7 @@
 #include "emugbds/cores/InHouseDsCoreAdapter.h"
 
+#include "emugbds/input/GbaKeys.h"
+
 #include <filesystem>
 #include <iostream>
 
@@ -150,6 +152,10 @@ void InHouseDsCoreAdapter::ApplyInput(const runtime::InputSnapshot& input) noexc
     }
     core_->SetKeys(held_keys_);
     core_->SetTouch(input.touch_down, input.touch_x, input.touch_y);
+    core_->SetMicrophoneBlow((held_keys_ & input::GbaKeyMask(input::GbaKey::Microphone)) != 0u);
+    if (!input.microphone.empty()) {
+        core_->PushMicrophoneSamples(input.microphone.data(), input.microphone.size());
+    }
 }
 
 

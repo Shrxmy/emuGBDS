@@ -16,12 +16,12 @@ namespace emugbds::frontend {
 enum class DsLayout { Vertical, Horizontal };
 
 struct Settings {
-    static constexpr size_t kButtonCount = 12u;
+    static constexpr size_t kButtonCount = 13u;
     static constexpr size_t kMaxRecentRoms = 8u;
     static constexpr int kMaxScale = 6;
-    // Game buttons in input::GbaKey bit order.
+    // Game buttons in input::GbaKey bit order ("Mic" = blowing into the DS microphone).
     static constexpr std::array<const char*, kButtonCount> kButtonNames = {
-        "A", "B", "Select", "Start", "Right", "Left", "Up", "Down", "R", "L", "X", "Y"};
+        "A", "B", "Select", "Start", "Right", "Left", "Up", "Down", "R", "L", "X", "Y", "Mic"};
 
     // Empty paths fall back to the files under bios/ in the working directory or near the executable.
     std::string gba_bios;
@@ -40,13 +40,15 @@ struct Settings {
     int volume = 100; // percent
     bool muted = false;
     bool pause_on_focus_loss = false;
+    bool use_microphone = false; // the PC microphone feeds the DS microphone
     // SDL scancode names, one per game button.
     std::array<std::string, kButtonCount> keys = {
-        "Z", "X", "Right Shift", "Return", "Right", "Left", "Up", "Down", "S", "A", "D", "C"};
+        "Z", "X", "Right Shift", "Return", "Right", "Left", "Up", "Down", "S", "A", "D", "C", "V"};
     // SDL game controller button names, one per game button. The face buttons follow their
     // position on a Nintendo pad: the right button (Xbox B) is A, the bottom one (Xbox A) is B.
     std::array<std::string, kButtonCount> pad = {
-        "b", "a", "back", "start", "dpright", "dpleft", "dpup", "dpdown", "rightshoulder", "leftshoulder", "y", "x"};
+        "b", "a", "back", "start", "dpright", "dpleft", "dpup", "dpdown", "rightshoulder", "leftshoulder", "y", "x",
+        "leftstick"};
 
     void AddRecentRom(const std::string& path);
     // A missing file leaves the defaults and succeeds.
