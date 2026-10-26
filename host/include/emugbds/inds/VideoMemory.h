@@ -40,6 +40,8 @@ public:
     uint8_t Read8(Area area, uint32_t offset) const noexcept;
     // `offset` in place, for reading a run of bytes inside one 16 KiB page (a tile row); nullptr when unmapped.
     const uint8_t* Row(Area area, uint32_t offset) const noexcept;
+    // Copies a whole area as the CPUs see it now (unmapped pages read as zeros).
+    void CopyArea(Area area, std::vector<uint8_t>& out) const;
     uint16_t Read16(Area area, uint32_t offset) const noexcept {
         return static_cast<uint16_t>(Read8(area, offset) | (Read8(area, offset + 1u) << 8u));
     }

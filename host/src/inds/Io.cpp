@@ -375,6 +375,9 @@ void Io::UpdateVCountMatch(int cpu) noexcept {
 
 void Io::StartLine(uint16_t vcount) {
     vcount_ = vcount;
+    if (vcount == 0u) {
+        memory_.gpu3d().FinishRender(); // the 3D picture rendered from line 214 is shown from line 0
+    }
     const bool vblank = vcount >= kVisibleLines && vcount < kTotalLines - 1u; // Flag clears on the last line.
     for (int cpu = 0; cpu < 2; ++cpu) {
         CpuIo& self = cpus_[cpu];

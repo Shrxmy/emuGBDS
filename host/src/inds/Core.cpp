@@ -124,6 +124,7 @@ bool Core::Configure(
 
 bool Core::Initialize(std::string& error) {
     initialized_ = true;
+    bus_.gpu3d().set_threaded(true); // the 3D picture renders alongside the CPUs (same result)
     frame_counter_ = 0;
     firmware_menu_frame_counter_ = 0;
     pending_transition_.reset();

@@ -65,9 +65,65 @@ ScreenVertex Lerp(const ScreenVertex& a, const ScreenVertex& b, double t) noexce
 
 } // namespace
 
+void Gpu3d::RenderFrame(uint16_t disp3dcnt) {
+    FinishRender();
+    frame_regs_ = render_regs_;
+    frame_flags_ = rendering_flags_;
+    video_.CopyArea(Area::Texture, texture_copy_);
+    video_.CopyArea(Area::TexturePalette, palette_copy_);
+    if (!threaded_) {
+        Render(disp3dcnt);
+        return;
+    }
+    if (!worker_.joinable()) {
+        worker_ = std::thread([this] {
+            std::unique_lock<std::mutex> lock(worker_mutex_);
+            for (;;) {
+                worker_cv_.wait(lock, [this] { return worker_busy_ || worker_stop_; });
+                if (worker_stop_) {
+                    return;
+                }
+                lock.unlock();
+                Render(worker_disp3dcnt_);
+                lock.lock();
+                worker_busy_ = false;
+                worker_cv_.notify_all();
+            }
+        });
+    }
+    {
+        const std::lock_guard<std::mutex> lock(worker_mutex_);
+        worker_disp3dcnt_ = disp3dcnt;
+        worker_busy_ = true;
+    }
+    worker_cv_.notify_all();
+}
+
+
+void Gpu3d::FinishRender() {
+    if (!worker_.joinable()) {
+        return;
+    }
+    std::unique_lock<std::mutex> lock(worker_mutex_);
+    worker_cv_.wait(lock, [this] { return !worker_busy_; });
+}
+
+
+Gpu3d::~Gpu3d() {
+    if (worker_.joinable()) {
+        {
+            const std::lock_guard<std::mutex> lock(worker_mutex_);
+            worker_stop_ = true;
+        }
+        worker_cv_.notify_all();
+        worker_.join();
+    }
+}
+
+
 void Gpu3d::Render(uint16_t disp3dcnt) noexcept {
     ClearFrame(disp3dcnt);
-    const bool w_buffer = (rendering_flags_ & 2u) != 0u;
+    const bool w_buffer = (frame_flags_ & 2u) != 0u;
     std::vector<const Polygon*> translucent;
     for (const Polygon& polygon : rendering_) {
         if (polygon.translucent) {
@@ -77,7 +133,7 @@ void Gpu3d::Render(uint16_t disp3dcnt) noexcept {
         }
     }
     ResolveAntialiasing();
-    if ((rendering_flags_ & 1u) == 0u) { // auto-sort translucent polygons by their screen position
+    if ((frame_flags_ & 1u) == 0u) { // auto-sort translucent polygons by their screen position
         const auto bottom = [](const Polygon* polygon) {
             double lowest = -1e30;
             for (uint32_t i = 0u; i < polygon->count; ++i) {
@@ -109,7 +165,7 @@ void Gpu3d::Render(uint16_t disp3dcnt) noexcept {
 
 void Gpu3d::ClearFrame(uint16_t disp3dcnt) noexcept {
     const auto reg16 = [this](uint32_t offset) {
-        return static_cast<uint32_t>(render_regs_[offset] | (render_regs_[offset + 1u] << 8u));
+        return static_cast<uint32_t>(frame_regs_[offset] | (frame_regs_[offset + 1u] << 8u));
     };
     const auto pack = [](uint32_t color) {
         return static_cast<uint32_t>(Expand5(color & 31u)) | (static_cast<uint32_t>(Expand5((color >> 5u) & 31u)) << 8u) |
@@ -125,8 +181,8 @@ void Gpu3d::ClearFrame(uint16_t disp3dcnt) noexcept {
         for (uint32_t y = 0u; y < kHeight; ++y) {
             for (uint32_t x = 0u; x < kWidth; ++x) {
                 const uint32_t texel = ((((y + (offset >> 8u)) & 0xFFu) * 256u) + ((x + offset) & 0xFFu)) * 2u;
-                const uint16_t color = video_.Read16(Area::Texture, 0x40000u + texel);
-                const uint16_t depth = video_.Read16(Area::Texture, 0x60000u + texel);
+                const uint16_t color = Texture16(0x40000u + texel);
+                const uint16_t depth = Texture16(0x60000u + texel);
                 const uint32_t pixel = y * kWidth + x;
                 rgb6_[pixel] = pack(color);
                 alpha5_[pixel] = (color & 0x8000u) != 0u ? 31u : 0u;
@@ -154,9 +210,9 @@ void Gpu3d::TexelColor(const Polygon& polygon, int32_t s, int32_t t, int32_t& r,
     const uint32_t texel = static_cast<uint32_t>(v * width + u);
     const bool transparent0 = (param & (1u << 29)) != 0u;
     const uint32_t palette = polygon.palette * (format == 2u ? 8u : 16u);
-    const auto image8 = [this](uint32_t address) { return video_.Read8(Area::Texture, address & 0x7FFFFu); };
-    const auto image16 = [this](uint32_t address) { return video_.Read16(Area::Texture, address & 0x7FFFFu); };
-    const auto palette16 = [this](uint32_t address) { return video_.Read16(Area::TexturePalette, address % 0x18000u); };
+    const auto image8 = [this](uint32_t address) { return TextureByte(address); };
+    const auto image16 = [this](uint32_t address) { return Texture16(address); };
+    const auto palette16 = [this](uint32_t address) { return Palette16(address); };
     const auto set = [&](uint16_t color, int32_t alpha) {
         r = Expand5(color & 31u);
         g = Expand5((color >> 5u) & 31u);
@@ -273,7 +329,7 @@ void Gpu3d::DrawPolygon(const Polygon& polygon, uint16_t disp3dcnt, bool w_buffe
     const int8_t id = static_cast<int8_t>((attr >> 24u) & 63u);
     const bool textured = (disp3dcnt & 1u) != 0u && ((polygon.texture >> 26u) & 7u) != 0u;
     const bool highlight = (disp3dcnt & 2u) != 0u;
-    const int32_t alpha_ref = (disp3dcnt & 4u) != 0u ? render_regs_[kAlphaTestRef] & 31 : 0;
+    const int32_t alpha_ref = (disp3dcnt & 4u) != 0u ? frame_regs_[kAlphaTestRef] & 31 : 0;
     const bool blending = (disp3dcnt & 8u) != 0u;
     const bool depth_equal = (attr & (1u << 14)) != 0u;
     const bool update_translucent_depth = (attr & (1u << 11)) != 0u;
@@ -323,14 +379,17 @@ void Gpu3d::DrawPolygon(const Polygon& polygon, uint16_t disp3dcnt, bool w_buffe
             last_column = first_column; // lines and dots still cover a pixel
         }
         const double span = right.x - left.x;
+        const double inv_span = span > 1e-9 ? 1.0 / span : 0.0;
         for (int32_t column = std::max(first_column, 0); column <= std::min(last_column, static_cast<int32_t>(kWidth) - 1); ++column) {
             if (wireframe && column != first_column && column != last_column && row != first_row && row != last_row) {
                 continue; // wire-frame polygons draw only their outline
             }
-            const double t = span > 1e-9 ? std::clamp((column + 0.5 - left.x) / span, 0.0, 1.0) : 0.0;
-            const ScreenVertex p = Lerp(left, right, t);
-            const double w = 1.0 / p.inv_w;
-            const uint32_t depth = w_buffer ? static_cast<uint32_t>(std::clamp(w, 0.0, 16777215.0)) : static_cast<uint32_t>(p.depth);
+            const double t = std::clamp((column + 0.5 - left.x) * inv_span, 0.0, 1.0);
+            const auto at = [t](double from, double to) { return from + (to - from) * t; };
+            // Depth first: most of the work below is only needed for pixels that pass.
+            const double w = 1.0 / at(left.inv_w, right.inv_w);
+            const uint32_t depth = w_buffer ? static_cast<uint32_t>(std::clamp(w, 0.0, 16777215.0))
+                                            : static_cast<uint32_t>(at(left.depth, right.depth));
             const uint32_t pixel = static_cast<uint32_t>(row) * kWidth + static_cast<uint32_t>(column);
             const bool depth_ok = depth_equal ? (depth > depth_[pixel] ? depth - depth_[pixel] : depth_[pixel] - depth) <= 0x200u
                                               : depth < depth_[pixel];
@@ -357,13 +416,14 @@ void Gpu3d::DrawPolygon(const Polygon& polygon, uint16_t disp3dcnt, bool w_buffe
                 continue;
             }
 
-            int32_t red = std::clamp(static_cast<int32_t>(p.r * w + 0.5), 0, 63);
-            int32_t green = std::clamp(static_cast<int32_t>(p.g * w + 0.5), 0, 63);
-            int32_t blue = std::clamp(static_cast<int32_t>(p.b * w + 0.5), 0, 63);
+            const double vertex_red = at(left.r, right.r) * w;
+            int32_t red = std::clamp(static_cast<int32_t>(vertex_red + 0.5), 0, 63);
+            int32_t green = std::clamp(static_cast<int32_t>(at(left.g, right.g) * w + 0.5), 0, 63);
+            int32_t blue = std::clamp(static_cast<int32_t>(at(left.b, right.b) * w + 0.5), 0, 63);
             int32_t alpha = vertex_alpha;
             if (mode == 2u) { // toon/highlight: red indexes the toon table
                 const uint32_t entry = kToonTable + static_cast<uint32_t>(red >> 1) * 2u;
-                const uint32_t toon = render_regs_[entry] | (render_regs_[entry + 1u] << 8u);
+                const uint32_t toon = frame_regs_[entry] | (frame_regs_[entry + 1u] << 8u);
                 const int32_t toon_r = Expand5(toon & 31u);
                 const int32_t toon_g = Expand5((toon >> 5u) & 31u);
                 const int32_t toon_b = Expand5((toon >> 10u) & 31u);
@@ -373,7 +433,8 @@ void Gpu3d::DrawPolygon(const Polygon& polygon, uint16_t disp3dcnt, bool w_buffe
             }
             if (textured) {
                 int32_t tr = 0, tg = 0, tb = 0, ta = 0;
-                TexelColor(polygon, static_cast<int32_t>(std::floor(p.s * w)), static_cast<int32_t>(std::floor(p.t * w)), tr, tg, tb, ta);
+                TexelColor(polygon, static_cast<int32_t>(std::floor(at(left.s, right.s) * w)),
+                    static_cast<int32_t>(std::floor(at(left.t, right.t) * w)), tr, tg, tb, ta);
                 if (mode == 1u) { // decal
                     if (ta == 31) {
                         red = tr;
@@ -392,8 +453,8 @@ void Gpu3d::DrawPolygon(const Polygon& polygon, uint16_t disp3dcnt, bool w_buffe
                 }
             }
             if (mode == 2u && highlight) { // highlight shading adds the table colour once more
-                const uint32_t entry = kToonTable + static_cast<uint32_t>(std::clamp(static_cast<int32_t>(p.r * w + 0.5), 0, 63) >> 1) * 2u;
-                const uint32_t toon = render_regs_[entry] | (render_regs_[entry + 1u] << 8u);
+                const uint32_t entry = kToonTable + static_cast<uint32_t>(std::clamp(static_cast<int32_t>(vertex_red + 0.5), 0, 63) >> 1) * 2u;
+                const uint32_t toon = frame_regs_[entry] | (frame_regs_[entry + 1u] << 8u);
                 red = std::min(red + Expand5(toon & 31u), 63);
                 green = std::min(green + Expand5((toon >> 5u) & 31u), 63);
                 blue = std::min(blue + Expand5((toon >> 10u) & 31u), 63);
@@ -440,11 +501,11 @@ void Gpu3d::DrawPolygon(const Polygon& polygon, uint16_t disp3dcnt, bool w_buffe
                     ? std::clamp(std::min(column + 1.0, right.x) - std::max(static_cast<double>(column), left.x), 0.0, 1.0)
                     : 1.0;
                 if (coverage < 1.0) {
-                    if (coverage_[pixel] == 0u) { // the pixel so far becomes the surface behind
-                        behind_rgb_[pixel] = rgb6_[pixel];
-                        behind_depth_[pixel] = depth_[pixel];
-                        behind_alpha_[pixel] = alpha5_[pixel];
-                    }
+                    // What was there becomes the surface behind: the background, or the polygon on the
+                    // other side of a shared edge (which also only partly covers this pixel).
+                    behind_rgb_[pixel] = rgb6_[pixel];
+                    behind_depth_[pixel] = depth_[pixel];
+                    behind_alpha_[pixel] = alpha5_[pixel];
                     coverage_[pixel] = static_cast<uint8_t>(std::clamp(std::lround(coverage * 255.0), 1L, 254L));
                 } else {
                     coverage_[pixel] = 0u;
@@ -486,8 +547,8 @@ void Gpu3d::ResolveAntialiasing() noexcept {
 void Gpu3d::MarkEdges() noexcept {
     // An outline pixel takes its ID's edge colour when a neighbour (up, down, left, right) has
     // another ID and is farther away; beyond the screen the neighbour is the rear plane.
-    const uint32_t clear_id = render_regs_[kClearColor + 3u] & 63u; // CLEAR_COLOR bits 24-29
-    const uint32_t clear_depth = Depth15((render_regs_[kClearDepth] | (render_regs_[kClearDepth + 1u] << 8u)) & 0x7FFFu);
+    const uint32_t clear_id = frame_regs_[kClearColor + 3u] & 63u; // CLEAR_COLOR bits 24-29
+    const uint32_t clear_depth = Depth15((frame_regs_[kClearDepth] | (frame_regs_[kClearDepth + 1u] << 8u)) & 0x7FFFu);
     std::vector<uint32_t> marked;
     for (uint32_t y = 0u; y < kHeight; ++y) {
         for (uint32_t x = 0u; x < kWidth; ++x) {
@@ -511,7 +572,7 @@ void Gpu3d::MarkEdges() noexcept {
     }
     for (uint32_t pixel : marked) {
         const uint32_t entry = kEdgeColor + (opaque_id_[pixel] >> 3u) * 2u;
-        const uint32_t color = render_regs_[entry] | (render_regs_[entry + 1u] << 8u);
+        const uint32_t color = frame_regs_[entry] | (frame_regs_[entry + 1u] << 8u);
         rgb6_[pixel] = static_cast<uint32_t>(Expand5(color & 31u)) | (static_cast<uint32_t>(Expand5((color >> 5u) & 31u)) << 8u) |
             (static_cast<uint32_t>(Expand5((color >> 10u) & 31u)) << 16u);
     }
@@ -521,13 +582,13 @@ void Gpu3d::MarkEdges() noexcept {
 void Gpu3d::ApplyFog(uint16_t disp3dcnt) noexcept {
     // Density from the 32-entry table at FOG_OFFSET + FOG_STEP * (n + 1), linear in between, then
     // (fog * density + pixel * (128 - density)) / 128 (GBATEK "Toon, Edge, Fog, Alpha-Blending").
-    const uint32_t fog_color = render_regs_[kFogColor] | (render_regs_[kFogColor + 1u] << 8u);
-    const int32_t fog_alpha = render_regs_[kFogColor + 2u] & 31;
+    const uint32_t fog_color = frame_regs_[kFogColor] | (frame_regs_[kFogColor + 1u] << 8u);
+    const int32_t fog_alpha = frame_regs_[kFogColor + 2u] & 31;
     const int32_t fog_rgb[3] = {Expand5(fog_color & 31u), Expand5((fog_color >> 5u) & 31u), Expand5((fog_color >> 10u) & 31u)};
-    const int32_t offset = (render_regs_[kFogOffset] | (render_regs_[kFogOffset + 1u] << 8u)) & 0x7FFF;
+    const int32_t offset = (frame_regs_[kFogOffset] | (frame_regs_[kFogOffset + 1u] << 8u)) & 0x7FFF;
     const int32_t step = 0x400 >> ((disp3dcnt >> 8u) & 15u);
     const bool alpha_only = (disp3dcnt & (1u << 6)) != 0u;
-    const auto density_at = [&](int32_t n) { return static_cast<int32_t>(render_regs_[kFogTable + static_cast<uint32_t>(n)] & 0x7Fu); };
+    const auto density_at = [&](int32_t n) { return static_cast<int32_t>(frame_regs_[kFogTable + static_cast<uint32_t>(n)] & 0x7Fu); };
     for (uint32_t pixel = 0u; pixel < kWidth * kHeight; ++pixel) {
         if ((pixel_flags_[pixel] & kFog) == 0u) {
             continue;

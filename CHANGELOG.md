@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- DS 3D: no dark speckles along the seams of anti-aliased models (Pokemon Black/White title).
+- Faster DS 3D: the picture renders on a second thread alongside the CPUs (same result), and
+  hidden pixels skip shading; Pokemon Black's title screen went from ~59 to ~77 fps headless.
 - DS microphone: hold V (or click the left stick) to blow into it, or turn on Settings > Use PC
   microphone (DS) to pass your real microphone through.
 - DS 2D: main memory display mode (bitmaps streamed from main RAM by DMA, e.g. for video), also

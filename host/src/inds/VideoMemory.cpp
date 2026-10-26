@@ -2,6 +2,7 @@
 #include "emugbds/core/StateStream.h"
 
 #include <algorithm>
+#include <cstring>
 
 namespace emugbds::inds {
 namespace {
@@ -186,6 +187,21 @@ uint8_t* VideoMemory::CpuPointer(bool arm9, uint32_t address) noexcept {
 uint8_t VideoMemory::Read8(Area area, uint32_t offset) const noexcept {
     const uint8_t* row = Row(area, offset);
     return row != nullptr ? *row : 0u;
+}
+
+
+void VideoMemory::CopyArea(Area area, std::vector<uint8_t>& out) const {
+    const uint32_t pages = kAreaPages[static_cast<size_t>(area)];
+    out.resize(static_cast<size_t>(pages) * kPageSize);
+    for (uint32_t page = 0u; page < pages; ++page) {
+        const uint8_t* base = pages_[static_cast<size_t>(area)][page];
+        uint8_t* target = out.data() + static_cast<size_t>(page) * kPageSize;
+        if (base != nullptr) {
+            std::memcpy(target, base, kPageSize);
+        } else {
+            std::memset(target, 0, kPageSize);
+        }
+    }
 }
 
 

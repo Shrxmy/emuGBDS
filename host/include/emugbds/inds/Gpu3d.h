@@ -4,6 +4,8 @@
 // vertices, polygon setup and clipping, box/position/vector tests) and the rendering engine (a
 // whole-frame rasterizer with depth buffer, textures, blending, shadow polygons, anti-aliasing,
 // edge marking, fog, and the rear plane), whose picture engine A shows as BG0.
+// The renderer can run on a worker thread (set_threaded): it renders from a copy of the render
+// registers and texture memory taken at line 214, so the picture is the same either way.
 // shortcut: commands run as soon as they reach the FIFO (only SWAP_BUFFERS waits, for V-Blank), so
 // the FIFO is empty except while a swap is pending; command timings are not modelled.
 // shortcut: wire-frame polygons draw a one-pixel outline; anti-aliasing uses each row's horizontal
@@ -12,8 +14,11 @@
 #include "emugbds/inds/VideoMemory.h"
 
 #include <array>
+#include <condition_variable>
 #include <cstdint>
 #include <deque>
+#include <mutex>
+#include <thread>
 #include <vector>
 
 namespace emugbds::core {
@@ -31,18 +36,26 @@ public:
     static constexpr uint32_t kRegistersFirst = 0x04000320u;
     static constexpr uint32_t kRegistersLast = 0x040006A3u;
 
-    explicit Gpu3d(const VideoMemory& video) noexcept : video_(video) { Reset(); }
-    void Reset() noexcept;
+    explicit Gpu3d(const VideoMemory& video) : video_(video) { Reset(); }
+    ~Gpu3d();
+    Gpu3d(const Gpu3d&) = delete;
+    Gpu3d& operator=(const Gpu3d&) = delete;
+    void Reset();
 
     // 4000320h-40006A3h (word aligned; mask selects byte lanes).
     uint32_t ReadWord(uint32_t address) const noexcept;
     void WriteWord(uint32_t address, uint32_t value, uint32_t mask) noexcept;
 
     // Line 192: a pending SWAP_BUFFERS hands the new polygon list to the renderer.
-    void StartVBlank() noexcept;
+    void StartVBlank();
     // Line 214: the next frame's picture is rendered (`disp3dcnt` is DISP3DCNT, 4000060h). Without a
     // new list, the same polygons are drawn again.
-    void RenderFrame(uint16_t disp3dcnt) noexcept { Render(disp3dcnt); }
+    void RenderFrame(uint16_t disp3dcnt);
+    // Render on a worker thread; the picture is then ready after FinishRender.
+    void set_threaded(bool threaded) noexcept { threaded_ = threaded; }
+    // Waits for a frame being rendered on the worker (no-op otherwise). Call before reading the
+    // picture: the next frame's line 0, save states, and resets do.
+    void FinishRender();
 
     // The rendered picture: 15-bit colour and 5-bit alpha (0 = transparent) per pixel, top line first.
     uint16_t color(uint32_t x, uint32_t y) const noexcept { return color_[y * kWidth + x]; }
@@ -154,6 +167,28 @@ private:
     uint32_t geometry_vertices_ = 0;
     uint32_t geometry_flags_ = 0;   // swap parameter that applies to the list being defined
     uint32_t rendering_flags_ = 0;  // and to the list being rendered
+
+    // What the renderer works from: copies taken when a frame starts rendering.
+    std::array<uint8_t, 0x90> frame_regs_{};
+    uint32_t frame_flags_ = 0;
+    std::vector<uint8_t> texture_copy_;
+    std::vector<uint8_t> palette_copy_;
+    uint8_t TextureByte(uint32_t address) const noexcept { return texture_copy_[address & 0x7FFFFu]; }
+    uint16_t Texture16(uint32_t address) const noexcept {
+        return static_cast<uint16_t>(TextureByte(address) | (TextureByte(address + 1u) << 8u));
+    }
+    uint16_t Palette16(uint32_t address) const noexcept {
+        const uint32_t low = address < 0x18000u ? address : address % 0x18000u;
+        return static_cast<uint16_t>(palette_copy_[low] | (palette_copy_[low + 1u < 0x18000u ? low + 1u : 0u] << 8u));
+    }
+    // The render worker
+    bool threaded_ = false;
+    std::thread worker_;
+    std::mutex worker_mutex_;
+    std::condition_variable worker_cv_;
+    bool worker_busy_ = false;  // a frame is waiting for or being rendered on the worker
+    bool worker_stop_ = false;
+    uint16_t worker_disp3dcnt_ = 0;
 
     // Rendering registers (4000330h-40003BFh), the 1-dot depth (4000610h)
     std::array<uint8_t, 0x90> render_regs_{};

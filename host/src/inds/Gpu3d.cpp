@@ -54,7 +54,8 @@ int32_t Vector10(uint32_t value) noexcept {
 
 } // namespace
 
-void Gpu3d::Reset() noexcept {
+void Gpu3d::Reset() {
+    FinishRender();
     fifo_.clear();
     packed_ = {};
     packed_count_ = 0u;
@@ -218,7 +219,8 @@ void Gpu3d::ProcessFifo() noexcept {
 }
 
 
-void Gpu3d::StartVBlank() noexcept {
+void Gpu3d::StartVBlank() {
+    FinishRender(); // the worker may still be reading the list being replaced
     if (swap_pending_) {
         // The list defined so far goes to the renderer with the flags of the previous swap.
         rendering_.swap(geometry_);
@@ -743,6 +745,7 @@ void Gpu3d::BoxTest(const uint32_t* p) noexcept {
 
 
 void Gpu3d::SyncState(core::StateStream& s) {
+    FinishRender(); // the picture is part of the state
     s.Tag("GX3D");
     s.Deque(fifo_);
     s.Value(packed_);

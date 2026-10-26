@@ -3093,6 +3093,12 @@ void TestIndsGpu3dEffects(TestContext& t) {
     frame(0u, 1u << 4);
     const uint16_t quarter = gpu.color(64u, 96u);
     t.Expect((quarter & 31u) > 2u && (quarter & 31u) < 14u, "a quarter-covered edge pixel is blended in");
+    // Two white quads sharing an edge at x = 128.25, the farther one drawn first: the seam pixel is
+    // covered by both, so it must stay white rather than blend towards the black rear plane.
+    quad(kSolid | kBothSides, 0x7FFFu, -0x0800, -0x0800, 0x0008, 0x0800, 0x0010);
+    quad(kSolid | kBothSides, 0x7FFFu, 0x0008, -0x0800, 0x0800, 0x0800, 0);
+    frame(0u, 1u << 4);
+    t.Expect(gpu.color(128u, 96u) == 0x7FFFu, "a seam between two anti-aliased polygons does not darken");
 }
 
 void TestIndsBackupMemory(TestContext& t) {
