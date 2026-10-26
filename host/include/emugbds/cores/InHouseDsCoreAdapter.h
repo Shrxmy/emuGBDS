@@ -50,6 +50,7 @@ private:
     std::optional<std::filesystem::path> slot2_rom_path_;
     core::DsBootMode ds_boot_mode_ = core::DsBootMode::Auto;
     bool ds_menu_ = false;
+    bool local_wireless_ = false;
     bool trace_transition_ = false;
     uint32_t held_keys_ = 0;
 };

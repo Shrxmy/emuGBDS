@@ -90,6 +90,8 @@ bool Settings::Load(const std::filesystem::path& path, std::string& error) {
             pause_on_focus_loss = value == "1";
         } else if (key == "use_microphone") {
             use_microphone = value == "1";
+        } else if (key == "local_wireless") {
+            local_wireless = value == "1";
         } else if (key.rfind("key.", 0) == 0 && !value.empty()) {
             for (size_t i = 0; i < kButtonCount; ++i) {
                 if (key.compare(4, std::string::npos, kButtonNames[i]) == 0) {
@@ -144,7 +146,8 @@ bool Settings::Save(const std::filesystem::path& path, std::string& error) const
                << "volume=" << volume << "\n"
                << "muted=" << (muted ? 1 : 0) << "\n"
                << "pause_on_focus_loss=" << (pause_on_focus_loss ? 1 : 0) << "\n"
-               << "use_microphone=" << (use_microphone ? 1 : 0) << "\n";
+               << "use_microphone=" << (use_microphone ? 1 : 0) << "\n"
+               << "local_wireless=" << (local_wireless ? 1 : 0) << "\n";
         for (size_t i = 0; i < kButtonCount; ++i) {
             output << "key." << kButtonNames[i] << "=" << keys[i] << "\n";
         }

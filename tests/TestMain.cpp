@@ -3859,6 +3859,138 @@ void TestIndsKeysAndTouch(TestContext& t) {
     t.Expect((arm7.Read16(0x04000136u) & 0x40u) != 0u && convert(0xD1u) == 0u, "lifting the pen reads as up and 0");
 }
 
+// Two consoles on one in-process link: frames reach the other, directed frames get their ACK.
+void TestIndsWifiLink(TestContext& t) {
+    using emugbds::inds::MacAddress;
+    using emugbds::inds::Wifi;
+    using emugbds::inds::WifiPacket;
+    struct Hub {
+        std::array<std::vector<WifiPacket>, 2> inbox{};
+        std::array<MacAddress, 2> macs{};
+        std::array<bool, 2> present{};
+    } hub;
+    struct Endpoint final : emugbds::inds::WifiLink {
+        Hub* hub = nullptr;
+        size_t self = 0;
+        void Exchange(const MacAddress& mac, std::vector<WifiPacket>& sent, std::vector<WifiPacket>& received,
+                      std::vector<MacAddress>& peers) override {
+            hub->macs[self] = mac;
+            hub->present[self] = true;
+            const size_t other = 1u - self;
+            hub->inbox[other].insert(hub->inbox[other].end(), sent.begin(), sent.end());
+            received = std::move(hub->inbox[self]);
+            hub->inbox[self].clear();
+            peers.clear();
+            if (hub->present[other]) {
+                peers.push_back(hub->macs[other]);
+            }
+        }
+        void Leave() override { hub->present[self] = false; }
+    };
+    std::array<Wifi, 2> consoles;
+    std::array<Endpoint, 2> links;
+    for (size_t i = 0u; i < 2u; ++i) {
+        links[i].hub = &hub;
+        links[i].self = i;
+        consoles[i].Reset();
+        consoles[i].set_link(&links[i]);
+    }
+    const auto w16 = [&](Wifi& wifi, uint32_t offset, uint16_t value) {
+        const bool high = (offset & 2u) != 0u;
+        wifi.WriteWord(offset & ~3u, static_cast<uint32_t>(value) << (high ? 16u : 0u), high ? 0xFFFF0000u : 0x0000FFFFu);
+    };
+    const auto r16 = [&](Wifi& wifi, uint32_t offset) {
+        return static_cast<uint16_t>(wifi.ReadWord(offset & ~3u) >> ((offset & 2u) != 0u ? 16u : 0u));
+    };
+    const auto run = [&](uint32_t us) { // both consoles side by side, in small steps
+        for (uint32_t done = 0u; done < us; done += 32u) {
+            consoles[0].Advance(32u * 34u);
+            consoles[1].Advance(32u * 34u);
+        }
+    };
+    for (size_t i = 0u; i < 2u; ++i) {
+        Wifi& wifi = consoles[i];
+        w16(wifi, 0x8018u, 0x0900u);                         // MAC 00:09:BF:00:00:0n
+        w16(wifi, 0x801Au, 0x00BFu);
+        w16(wifi, 0x801Cu, static_cast<uint16_t>((i + 1u) << 8u));
+        w16(wifi, 0x8036u, 0u);
+        w16(wifi, 0x8040u, 0x8000u);                         // powered at once
+        w16(wifi, 0x8004u, 1u);
+        w16(wifi, 0x8050u, 0x4C00u);
+        w16(wifi, 0x8052u, 0x5F60u);
+        w16(wifi, 0x8056u, 0x0600u);
+        w16(wifi, 0x805Au, 0x0600u);
+        w16(wifi, 0x80D0u, 0x0401u);
+        w16(wifi, 0x8030u, 0x8001u);
+    }
+    run(600u); // both join the air
+    const auto send = [&](const std::array<uint8_t, 6>& to) {
+        Wifi& wifi = consoles[0];
+        const uint16_t header[6] = {0u, 0u, 0u, 0u, 0x0014u, 32u};
+        for (uint32_t i = 0u; i < 6u; ++i) {
+            w16(wifi, 0x4000u + i * 2u, header[i]);
+        }
+        std::array<uint8_t, 28> ieee{0x08, 0x00, 0, 0};
+        std::copy(to.begin(), to.end(), ieee.begin() + 4);
+        for (uint32_t i = 0u; i < 28u; i += 2u) {
+            w16(wifi, 0x400Cu + i, static_cast<uint16_t>(ieee[i] | (ieee[i + 1u] << 8u)));
+        }
+        w16(wifi, 0x802Cu, 0x0701u);
+        w16(wifi, 0x80A0u, 0x8000u);
+        w16(wifi, 0x80AEu, 0x0001u);
+        run(1500u);
+    };
+    send({0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF});
+    t.Expect(r16(consoles[1], 0x8054u) != 0x0600u, "a broadcast reaches the other console");
+    const uint16_t after_broadcast = r16(consoles[1], 0x8054u);
+    send({0x00, 0x09, 0xBF, 0x00, 0x00, 0x02});
+    t.Expect(r16(consoles[0], 0x4000u) == 0x0001u && r16(consoles[0], 0x81C0u) == 0u,
+        "a frame to the other console is ACKed");
+    t.Expect(r16(consoles[1], 0x8054u) != after_broadcast, "and arrives there");
+    send({0x00, 0x09, 0xBF, 0x00, 0x00, 0x07});
+    t.Expect(r16(consoles[0], 0x4000u) == 0x0003u, "a frame to a console that is not there fails");
+
+    // Multiplay: console 0 sends a CMD naming slave 1; console 1 (W_AID_LOW = 1) answers from REPLY1.
+    const auto put = [&](Wifi& wifi, uint32_t at, std::initializer_list<uint16_t> halves) {
+        for (const uint16_t half : halves) {
+            w16(wifi, at, half);
+            at += 2u;
+        }
+    };
+    put(consoles[0], 0x4200u, {0u, 0u, 0u, 0u, 0x0014u, 34u,                 // TX header: 2 Mbit/s, 30 bytes + FCS
+                               0x0228u, 0u, 0x0903u, 0x00BFu, 0x0000u,       // CMD to 03:09:BF:00:00:00
+                               0u, 0u, 0u, 0u, 0u, 0u, 0u, 0x03E6u, 0x0002u, 0x1100u});
+    put(consoles[1], 0x4400u, {0u, 0u, 0u, 0u, 0x0014u, 32u,                 // the reply, to the host's MAC
+                               0x0118u, 0u, 0x0900u, 0x00BFu, 0x0100u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0x0000u, 0x0000u});
+    w16(consoles[1], 0x8028u, 1u);
+    w16(consoles[1], 0x8094u, 0x8200u);
+    const uint16_t slave_rx = r16(consoles[1], 0x8054u);
+    w16(consoles[0], 0x8010u, 0xFFFFu);
+    w16(consoles[0], 0x8118u, 1000u);                    // W_CMD_COUNT running
+    w16(consoles[0], 0x80EEu, 1u);
+    w16(consoles[0], 0x8090u, 0x8100u);
+    w16(consoles[0], 0x80AEu, 0x0002u);
+    run(3000u);
+    t.Expect(r16(consoles[0], 0x4200u) == 0x0001u && (r16(consoles[0], 0x8010u) & 0x1000u) != 0u,
+        "the host's CMD ends with every slave replied, and IRQ12");
+    t.Expect((r16(consoles[1], 0x4404u) & 0xFFu) == 1u && r16(consoles[1], 0x8098u) == 0x8200u,
+        "the slave sent REPLY1 (moved to REPLY2, TXHDR[4] counted)");
+    t.Expect(((r16(consoles[1], 0x8054u) - slave_rx) & 0x0FFFu) == 42u,
+        "the slave heard the CMD once, then the CMD ACK");
+    // W_CMD_COUNT running out at any moment (also while the CMD ACK is on the air) ends the CMD once.
+    bool single_ack = true;
+    for (uint16_t count = 30u; count <= 120u; ++count) {
+        w16(consoles[0], 0x4000u, 0xABCDu); // nothing writes here
+        w16(consoles[1], 0x8094u, 0x8200u);
+        w16(consoles[0], 0x8118u, count);
+        w16(consoles[0], 0x8090u, 0x8100u);
+        w16(consoles[0], 0x80AEu, 0x0002u);
+        run(2500u);
+        single_ack = single_ack && r16(consoles[0], 0x4000u) == 0xABCDu && (r16(consoles[0], 0x8090u) & 0x8000u) == 0u;
+    }
+    t.Expect(single_ack, "a CMD gets one CMD ACK, however its time runs out");
+}
+
 // Wifi hardware (GBATEK "DS Wifi"): IRQs, transmits, the RX buffer, timers, power.
 void TestIndsWifi(TestContext& t) {
     emugbds::inds::Wifi wifi;
@@ -4396,7 +4528,7 @@ int RunUnitTests() {
         void (*fn)(TestContext&);
     };
 
-    const std::array<NamedTest, 80> tests = {{
+    const std::array<NamedTest, 81> tests = {{
         {"frontend_settings", &TestFrontendSettings},
         {"arm_v5_clz_and_saturation", &TestArmV5ClzAndSaturation},
         {"arm_v5_halfword_multiplies", &TestArmV5HalfwordMultiplies},
@@ -4459,6 +4591,7 @@ int RunUnitTests() {
         {"inds_main_memory_display", &TestIndsMainMemoryDisplay},
         {"inds_microphone", &TestIndsMicrophone},
         {"inds_wifi", &TestIndsWifi},
+        {"inds_wifi_link", &TestIndsWifiLink},
         {"inds_backup_memory", &TestIndsBackupMemory},
         {"save_states", &TestSaveStates},
         {"inds_card_infrared", &TestIndsCardInfrared},

@@ -1,0 +1,280 @@
+#include "emugbds/inds/UdpWifiLink.h"
+
+#include <algorithm>
+#include <cstring>
+
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <mstcpip.h>
+#ifndef SIO_UDP_CONNRESET
+#define SIO_UDP_CONNRESET _WSAIOW(IOC_VENDOR, 12)
+#endif
+#endif
+
+namespace emugbds::inds {
+namespace {
+
+// Datagram: "EGWL", version, type, sequence (u32), MAC (6), frame count (u16), then per frame
+// rate (u16), AID (u8), length (u16), bytes. All little-endian.
+constexpr uint8_t kMagic[4] = {'E', 'G', 'W', 'L'};
+constexpr uint8_t kVersion = 2u;
+constexpr uint8_t kQuantum = 1u;
+constexpr uint8_t kLeave = 2u;
+constexpr size_t kHeaderBytes = 4u + 1u + 1u + 4u + 6u + 2u;
+constexpr size_t kMaxFrameBytes = 2400u;   // larger than any 802.11 frame the DS sends
+constexpr size_t kMaxDatagram = 60000u;
+constexpr size_t kMaxQueuedQuanta = 64u;
+constexpr uint32_t kDiscoveryQuanta = 64u; // the whole port range hears from us this often
+
+void Put16(std::vector<uint8_t>& out, uint32_t value) {
+    out.push_back(static_cast<uint8_t>(value));
+    out.push_back(static_cast<uint8_t>(value >> 8u));
+}
+uint32_t Get16(const uint8_t* p) { return static_cast<uint32_t>(p[0] | (p[1] << 8u)); }
+
+std::vector<uint8_t> Message(uint8_t type, uint32_t sequence, const MacAddress& mac, const std::vector<WifiPacket>& frames) {
+    std::vector<uint8_t> out(kMagic, kMagic + 4);
+    out.push_back(kVersion);
+    out.push_back(type);
+    for (uint32_t i = 0u; i < 4u; ++i) {
+        out.push_back(static_cast<uint8_t>(sequence >> (i * 8u)));
+    }
+    out.insert(out.end(), mac.begin(), mac.end());
+    const size_t count_at = out.size();
+    Put16(out, 0u);
+    uint32_t count = 0u;
+    for (const WifiPacket& packet : frames) {
+        if (packet.frame.size() > kMaxFrameBytes || out.size() + 5u + packet.frame.size() > kMaxDatagram) {
+            continue; // nothing the DS sends is this large
+        }
+        Put16(out, packet.rate);
+        out.push_back(packet.aid);
+        Put16(out, static_cast<uint32_t>(packet.frame.size()));
+        out.insert(out.end(), packet.frame.begin(), packet.frame.end());
+        ++count;
+    }
+    out[count_at] = static_cast<uint8_t>(count);
+    out[count_at + 1u] = static_cast<uint8_t>(count >> 8u);
+    return out;
+}
+
+} // namespace
+
+#ifdef _WIN32
+
+UdpWifiLink::UdpWifiLink() {
+    WSADATA data{};
+    if (WSAStartup(MAKEWORD(2, 2), &data) != 0) {
+        error_ = "Winsock is not available";
+        return;
+    }
+    const SOCKET s = ::socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    if (s == INVALID_SOCKET) {
+        error_ = "No UDP socket";
+        WSACleanup();
+        return;
+    }
+    BOOL exclusive = TRUE;
+    ::setsockopt(s, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, reinterpret_cast<const char*>(&exclusive), sizeof(exclusive));
+    BOOL report_unreachable = FALSE; // sending to a port nobody has open must not fail later reads
+    DWORD returned = 0;
+    ::WSAIoctl(s, SIO_UDP_CONNRESET, &report_unreachable, sizeof(report_unreachable), nullptr, 0, &returned, nullptr, nullptr);
+    u_long nonblocking = 1;
+    ::ioctlsocket(s, FIONBIO, &nonblocking);
+    for (uint32_t i = 0u; i < kPorts; ++i) {
+        sockaddr_in address{};
+        address.sin_family = AF_INET;
+        address.sin_addr.s_addr = htonl(INADDR_LOOPBACK); // this PC only
+        address.sin_port = htons(static_cast<u_short>(kFirstPort + i));
+        if (::bind(s, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) == 0) {
+            socket_ = static_cast<uintptr_t>(s);
+            port_ = static_cast<uint16_t>(kFirstPort + i);
+            return;
+        }
+    }
+    error_ = "All local wireless ports are in use (more than 8 windows?)";
+    ::closesocket(s);
+    WSACleanup();
+}
+
+
+UdpWifiLink::~UdpWifiLink() {
+    if (!open()) {
+        return;
+    }
+    Leave();
+    ::closesocket(static_cast<SOCKET>(socket_));
+    WSACleanup();
+}
+
+
+void UdpWifiLink::SendTo(uint16_t port, const std::vector<uint8_t>& message) const {
+    sockaddr_in address{};
+    address.sin_family = AF_INET;
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    address.sin_port = htons(port);
+    ::sendto(static_cast<SOCKET>(socket_), reinterpret_cast<const char*>(message.data()), static_cast<int>(message.size()), 0,
+        reinterpret_cast<const sockaddr*>(&address), sizeof(address));
+}
+
+
+void UdpWifiLink::ReadPending(int wait_ms) {
+    const SOCKET s = static_cast<SOCKET>(socket_);
+    if (wait_ms > 0) {
+        fd_set readable;
+        FD_ZERO(&readable);
+        FD_SET(s, &readable);
+        timeval timeout{wait_ms / 1000, (wait_ms % 1000) * 1000};
+        ::select(0, &readable, nullptr, nullptr, &timeout);
+    }
+    std::vector<uint8_t> buffer(65536u);
+    for (uint32_t budget = 256u; budget != 0u; --budget) { // bounded, so a flood cannot stall the console
+        sockaddr_in from{};
+        int from_size = sizeof(from);
+        const int size = ::recvfrom(s, reinterpret_cast<char*>(buffer.data()), static_cast<int>(buffer.size()), 0,
+            reinterpret_cast<sockaddr*>(&from), &from_size);
+        if (size <= 0) {
+            return; // nothing more (or an error): try again next time
+        }
+        const uint16_t port = ntohs(from.sin_port);
+        if (from.sin_addr.s_addr != htonl(INADDR_LOOPBACK) || port < kFirstPort || port >= kFirstPort + kPorts || port == port_) {
+            continue; // not one of ours
+        }
+        Handle(buffer.data(), static_cast<size_t>(size), port);
+    }
+}
+
+#else
+
+UdpWifiLink::UdpWifiLink() { error_ = "Local wireless is only available on Windows"; }
+UdpWifiLink::~UdpWifiLink() = default;
+void UdpWifiLink::SendTo(uint16_t, const std::vector<uint8_t>&) const {}
+void UdpWifiLink::ReadPending(int) {}
+
+#endif
+
+
+void UdpWifiLink::Handle(const uint8_t* data, size_t size, uint16_t port) {
+    // Datagrams come from other processes: every length is checked before it is used.
+    if (size < kHeaderBytes || std::memcmp(data, kMagic, 4u) != 0 || data[4] != kVersion) {
+        return;
+    }
+    if (data[5] == kLeave) {
+        peers_.erase(std::remove_if(peers_.begin(), peers_.end(), [port](const Peer& peer) { return peer.port == port; }),
+            peers_.end());
+        return;
+    }
+    if (data[5] != kQuantum) {
+        return;
+    }
+    std::vector<WifiPacket> frames;
+    const uint32_t count = Get16(data + 16u);
+    size_t at = kHeaderBytes;
+    for (uint32_t i = 0u; i < count; ++i) {
+        if (size - at < 5u) {
+            return; // truncated: drop the whole quantum
+        }
+        const uint32_t rate = Get16(data + at);
+        const uint8_t aid = data[at + 2u];
+        const size_t length = Get16(data + at + 3u);
+        at += 5u;
+        if (length > kMaxFrameBytes || size - at < length) {
+            return;
+        }
+        frames.push_back({static_cast<uint16_t>(rate), aid, std::vector<uint8_t>(data + at, data + at + length)});
+        at += length;
+    }
+    Peer& peer = PeerAt(port);
+    std::copy(data + 10u, data + 16u, peer.mac.begin());
+    peer.waited_for = true;
+    peer.quanta.push_back(std::move(frames));
+    while (peer.quanta.size() > kMaxQueuedQuanta) {
+        peer.quanta.pop_front(); // it ran far ahead of us: drop the oldest
+    }
+}
+
+
+UdpWifiLink::Peer& UdpWifiLink::PeerAt(uint16_t port) {
+    for (Peer& peer : peers_) {
+        if (peer.port == port) {
+            return peer;
+        }
+    }
+    peers_.push_back(Peer{});
+    peers_.back().port = port;
+    return peers_.back();
+}
+
+
+void UdpWifiLink::Exchange(const MacAddress& mac, std::vector<WifiPacket>& sent, std::vector<WifiPacket>& received,
+                           std::vector<MacAddress>& peers) {
+    received.clear();
+    peers.clear();
+    if (!open()) {
+        return; // empty air
+    }
+    ++sequence_;
+    const std::vector<uint8_t> message = Message(kQuantum, sequence_, mac, sent);
+    if (sequence_ % kDiscoveryQuanta == 1u) {
+        for (uint32_t i = 0u; i < kPorts; ++i) {
+            if (kFirstPort + i != port_) {
+                SendTo(static_cast<uint16_t>(kFirstPort + i), message);
+            }
+        }
+    } else {
+        for (const Peer& peer : peers_) {
+            SendTo(peer.port, message);
+        }
+    }
+    ReadPending(0);
+    // Wait (bounded) for one quantum from each console we are keeping in step with.
+    const Clock::time_point deadline = Clock::now() + std::chrono::milliseconds(kWaitMs);
+    for (;;) {
+        bool waiting = false;
+        for (const Peer& peer : peers_) {
+            waiting = waiting || (peer.waited_for && peer.quanta.empty());
+        }
+        if (!waiting) {
+            break;
+        }
+        const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - Clock::now()).count();
+        if (left <= 0) {
+            for (Peer& peer : peers_) {
+                if (peer.quanta.empty()) {
+                    peer.waited_for = false; // paused or gone: not waited for until it sends again
+                }
+            }
+            break;
+        }
+        ReadPending(static_cast<int>(std::max<long long>(left, 1)));
+    }
+    for (Peer& peer : peers_) {
+        if (!peer.quanta.empty()) {
+            for (WifiPacket& packet : peer.quanta.front()) {
+                received.push_back(std::move(packet));
+            }
+            peer.quanta.pop_front();
+        }
+        if (peer.waited_for) {
+            peers.push_back(peer.mac);
+        }
+    }
+}
+
+
+void UdpWifiLink::Leave() {
+    if (!open()) {
+        return;
+    }
+    const std::vector<uint8_t> message = Message(kLeave, sequence_, MacAddress{}, {});
+    for (const Peer& peer : peers_) {
+        SendTo(peer.port, message);
+    }
+    peers_.clear();
+}
+
+} // namespace emugbds::inds

@@ -4,11 +4,13 @@
 #include "emugbds/core/Types.h"
 #include "emugbds/gba/GbaCartridgeHeader.h"
 #include "emugbds/inds/MemoryBus.h"
+#include "emugbds/inds/UdpWifiLink.h"
 #include "emugbds/nds/NdsCartridgeHeader.h"
 
 #include <array>
 #include <cstdint>
 #include <filesystem>
+#include <memory>
 #include <optional>
 #include <vector>
 #include <string>
@@ -71,6 +73,8 @@ public:
     // Boot the DS menu even with a Slot-1 card loaded (it needs the BIOS and firmware); takes effect
     // at the next Reset or ROM load.
     void set_menu_boot(bool enabled) noexcept { menu_boot_ = enabled; }
+    // Wifi to and from other emulator windows on this PC (see UdpWifiLink); off = alone.
+    void EnableLocalWireless(bool enabled);
     // Writes the cartridge save file now if it changed (also done after writes settle).
     bool FlushSave(std::string& error);
     // Debug: layers engine 0 (A) or 1 (B) leaves out; see Engine2d::set_hidden_layers.
@@ -106,6 +110,7 @@ private:
     void FlushSaveWhenIdle();
 
     MemoryBus bus_{};
+    std::unique_ptr<UdpWifiLink> wifi_link_; // after bus_: the wifi model points at it
     CpuHost arm9_host_{*this, true};
     CpuHost arm7_host_{*this, false};
     arm::ArmCpu arm9_{bus_.arm9(), arm9_host_, arm::ArmArchitecture::V5TE};

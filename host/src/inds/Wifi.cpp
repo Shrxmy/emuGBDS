@@ -115,6 +115,12 @@ uint32_t SlotBit(uint32_t slot) noexcept { return 1u << slot; } // TxSlot order 
 } // namespace
 
 void Wifi::Reset() noexcept {
+    if (linked_ && link_ != nullptr) {
+        link_->Leave();
+    }
+    linked_ = false;
+    sent_.clear();
+    peers_.clear();
     regs_ = {};
     ram_ = {};
     baseband_ = {};
@@ -149,6 +155,9 @@ void Wifi::Reset() noexcept {
     rx_read_latch_ = 0u;
     tx_ = {};
     tx_retries_left_ = 0u;
+    cmd_wait_ = {};
+    cmd_ack_due_ = false;
+    reply_due_ = false;
     irq_line_ = false;
     irq_raised_ = false;
     transmitted_.clear();
@@ -221,7 +230,23 @@ void Wifi::AdvanceMicroseconds(uint64_t count) {
     // Event by event, so that what follows an event (a retry, the next frame) starts at its time.
     const uint64_t target = now_us_ + count;
     for (;;) {
+        // Join the air while powered and enabled, leave it when quiet.
+        const bool active = link_ != nullptr && Active();
+        if (active && !linked_) {
+            linked_ = true;
+            next_exchange_us_ = now_us_ + kQuantumUs;
+        } else if (!active && linked_) {
+            linked_ = false;
+            sent_.clear();
+            peers_.clear();
+            if (link_ != nullptr) {
+                link_->Leave();
+            }
+        }
         uint64_t next = target;
+        if (linked_) {
+            next = std::min(next, next_exchange_us_);
+        }
         if (tx_.slot != TxSlot::None) {
             next = std::min(next, tx_.started ? tx_.end_us : tx_.start_us);
         }
@@ -237,6 +262,11 @@ void Wifi::AdvanceMicroseconds(uint64_t count) {
             Reg(kRfStatus) = 1u;
             SetIrq(kIrqWakeup);
             StartNextTransmit();
+        }
+        if (linked_ && now_us_ >= next_exchange_us_) {
+            next_exchange_us_ += kQuantumUs;
+            ExchangeWithLink();
+            continue;
         }
         // The frame on the air: IRQ07 after the preamble, IRQ01 at the end.
         if (tx_.slot != TxSlot::None && !tx_.started && now_us_ >= tx_.start_us) {
@@ -258,6 +288,10 @@ void Wifi::AdvanceClock(uint64_t count) {
         const uint32_t steps = cmd_us_ / 10u; // W_CMD_COUNT counts 10 us steps
         cmd_us_ %= 10u;
         Reg(kCmdCount) = static_cast<uint16_t>(Reg(kCmdCount) > steps ? Reg(kCmdCount) - steps : 0u);
+        if (Reg(kCmdCount) == 0u && cmd_wait_.active && !cmd_ack_due_) {
+            cmd_ack_due_ = true; // time is up for the missing replies
+            StartNextTransmit();
+        }
     }
     if ((Reg(kUsCountCnt) & 1u) != 0u && (Reg(kPowerUs) & 1u) == 0u) {
         uint64_t left = count;
@@ -328,13 +362,24 @@ void Wifi::StartNextTransmit() {
     TxSlot slot = TxSlot::None;
     uint32_t location = 0u;
     const uint16_t request = Reg(kTxReqRead);
+    if (cmd_ack_due_) {
+        cmd_ack_due_ = false;
+        StartTransmit(TxSlot::CmdAck, cmd_wait_.header / 2u);
+        return;
+    }
+    if (reply_due_) {
+        reply_due_ = false;
+        StartTransmit(TxSlot::Reply, Reg(kReply2));
+        return;
+    }
     if ((Reg(kTxBusy) & 0x10u) != 0u && (Reg(kTxBeacon) & 0x8000u) != 0u) {
         slot = TxSlot::Beacon;
         location = Reg(kTxBeacon);
     } else {
         for (const auto& [candidate, offset] : {std::pair{TxSlot::Loc3, kLoc3}, {TxSlot::Loc2, kLoc2},
                                                 {TxSlot::Loc1, kLoc1}, {TxSlot::Cmd, kTxCmd}}) {
-            if ((request & SlotBit(static_cast<uint32_t>(candidate))) != 0u && (Reg(offset) & 0x8000u) != 0u) {
+            const bool waiting = candidate == TxSlot::Cmd && cmd_wait_.active; // sent, replies pending
+            if ((request & SlotBit(static_cast<uint32_t>(candidate))) != 0u && (Reg(offset) & 0x8000u) != 0u && !waiting) {
                 slot = candidate;
                 location = Reg(offset);
                 break;
@@ -354,12 +399,14 @@ void Wifi::StartTransmit(TxSlot slot, uint32_t location) {
     tx_ = {};
     tx_.slot = slot;
     tx_.address = (location & 0x0FFFu) * 2u;
-    if (slot != TxSlot::Beacon) {
+    if (slot <= TxSlot::Loc3) {
         Reg(kTxBusy) = static_cast<uint16_t>(Reg(kTxBusy) | SlotBit(static_cast<uint32_t>(slot)));
     }
     // Air time: the preamble (192 us long, 96 us short at 2 Mbit/s), then the frame at 1 or 2 Mbit/s.
-    const bool two_mbit = (Ram(tx_.address + 8u) & 0xFFu) == 0x14u;
-    const uint32_t length = Ram(tx_.address + 10u) & 0x3FFFu;
+    // The hardware's own frames (CMD ACK, empty reply) go at 2 Mbit/s.
+    const bool generated = slot == TxSlot::CmdAck || (slot == TxSlot::Reply && (location & 0x8000u) == 0u);
+    const bool two_mbit = generated || (Ram(tx_.address + 8u) & 0xFFu) == 0x14u;
+    const uint32_t length = slot == TxSlot::CmdAck ? 32u : generated ? 28u : Ram(tx_.address + 10u) & 0x3FFFu;
     const uint64_t preamble = two_mbit && (Reg(kPreamble) & 4u) != 0u ? 96u : 192u;
     tx_.start_us = now_us_ + preamble;
     tx_.end_us = tx_.start_us + length * 8u / (two_mbit ? 2u : 1u);
@@ -377,7 +424,8 @@ void Wifi::TransmitStarted() {
     const uint16_t location = tx_.slot == TxSlot::Beacon ? Reg(kTxBeacon)
         : tx_.slot == TxSlot::Loc1 ? Reg(kLoc1) : tx_.slot == TxSlot::Loc2 ? Reg(kLoc2)
         : tx_.slot == TxSlot::Loc3 ? Reg(kLoc3) : Reg(kTxCmd);
-    const bool own_sequence = tx_.slot != TxSlot::Beacon && (location & 0x2000u) != 0u;
+    const bool own_sequence = tx_.slot == TxSlot::Reply || tx_.slot == TxSlot::CmdAck ||
+        (tx_.slot != TxSlot::Beacon && (location & 0x2000u) != 0u);
     const bool header_keeps = (Ram(tx_.address + 4u) & 0xFFu) != 0u || (Reg(kTxHdrCnt) & 4u) != 0u;
     if (!own_sequence && !header_keeps) {
         Ram(tx_.address + kTxHeaderBytes + 22u) = static_cast<uint16_t>(Reg(kTxSeqNo) << 4u);
@@ -386,24 +434,36 @@ void Wifi::TransmitStarted() {
 }
 
 
+
 void Wifi::TransmitEnded() {
     const TxSlot slot = tx_.slot;
     const uint32_t header = tx_.address;
-    const uint32_t length = Ram(header + 10u) & 0x3FFFu;
     // The frame as it goes out: IEEE header + body, without the 4-byte FCS.
-    std::vector<uint8_t> frame(length > 4u ? length - 4u : 0u);
-    for (uint32_t i = 0u; i < frame.size(); ++i) {
-        const uint16_t half = Ram(header + kTxHeaderBytes + (i & ~1u));
-        frame[i] = static_cast<uint8_t>((i & 1u) != 0u ? half >> 8u : half);
+    std::vector<uint8_t> frame = GeneratedFrame(slot);
+    if (frame.empty()) {
+        const uint32_t length = Ram(header + 10u) & 0x3FFFu;
+        frame.resize(length > 4u ? length - 4u : 0u);
+        for (uint32_t i = 0u; i < frame.size(); ++i) {
+            const uint16_t half = Ram(header + kTxHeaderBytes + (i & ~1u));
+            frame[i] = static_cast<uint8_t>((i & 1u) != 0u ? half >> 8u : half);
+        }
     }
     if (slot == TxSlot::Beacon && frame.size() >= kIeeeHeaderBytes + 8u) {
         for (uint32_t i = 0u; i < 8u; ++i) { // the timestamp the receivers see
             frame[kIeeeHeaderBytes + i] = static_cast<uint8_t>(us_count_ >> (i * 8u));
         }
     }
-    // shortcut: a frame to one console needs its ACK, and nobody is there to send it.
-    const bool group = frame.size() >= 10u && (frame[4] & 1u) != 0u;
-    if (transmitted_.size() < 64u) {
+    // A frame to one console needs its ACK: there is one when that console is on the link.
+    // shortcut: the ACK does not depend on whether the other console accepted the frame.
+    bool acknowledged = frame.size() >= 10u && (frame[4] & 1u) != 0u; // group addresses need none
+    for (const MacAddress& peer : peers_) {
+        acknowledged = acknowledged || (frame.size() >= 10u && std::equal(peer.begin(), peer.end(), frame.begin() + 4));
+    }
+    if (linked_) {
+        const bool two_mbit = slot == TxSlot::CmdAck || slot == TxSlot::Reply || (Ram(header + 8u) & 0xFFu) == 0x14u;
+        const uint8_t aid = slot == TxSlot::Reply ? static_cast<uint8_t>(Reg(0x028u) & 0x0Fu) : 0u;
+        sent_.push_back({static_cast<uint16_t>(two_mbit ? 20u : 10u), aid, frame});
+    } else if (transmitted_.size() < 64u) {
         transmitted_.push_back(frame);
     }
     tx_ = {};
@@ -418,35 +478,32 @@ void Wifi::TransmitEnded() {
             SetIrq(kIrqTxDone);
         }
     } else if (slot == TxSlot::Cmd) {
-        // Multiplay CMD: the slaves named in body[2] should reply; none do.
+        // Multiplay CMD: wait for the slaves named in body[2] to reply (or for W_CMD_COUNT to run out).
         const uint16_t slaves = frame.size() >= kIeeeHeaderBytes + 4u
             ? static_cast<uint16_t>((frame[kIeeeHeaderBytes + 2u] | (frame[kIeeeHeaderBytes + 3u] << 8u)) & 0xFFFEu) : 0u;
         if ((Reg(kTxStatCnt) & 0x4000u) != 0u) {
             Reg(kTxStat) = 0x0800u;
             SetIrq(kIrqTxDone);
         }
-        for (uint32_t slave = 1u; slave < 16u; ++slave) {
-            if ((slaves & (1u << slave)) != 0u) {
-                uint16_t& counter = Reg(kCmdStatFirst + (slave & ~1u));
-                const uint32_t shift = (slave & 1u) * 8u;
-                if (((counter >> shift) & 0xFFu) != 0xFFu) {
-                    counter = static_cast<uint16_t>(counter + (1u << shift));
-                }
-            }
-        }
-        Ram(header) = slaves != 0u ? 0x0005u : 0x0001u;
-        Ram(header + 2u) = slaves;
-        Reg(kTxCmd) = static_cast<uint16_t>(Reg(kTxCmd) & 0x7FFFu);
-        Reg(kTxBusy) = static_cast<uint16_t>(Reg(kTxBusy) & ~SlotBit(static_cast<uint32_t>(TxSlot::Cmd)));
-        // shortcut: no retries while W_CMD_COUNT lasts; IRQ12 reports the outcome at once.
-        SetIrq(kIrqCmdDone);
+        cmd_wait_ = {true, slaves, 0u, header};
+        // shortcut: a CMD whose replies are missing is not sent again while W_CMD_COUNT lasts.
+        cmd_ack_due_ = slaves == 0u || Reg(kCmdCount) == 0u || (Reg(kCmdCountCnt) & 1u) == 0u;
         tx_last_slot_ = TxSlot::None;
+    } else if (slot == TxSlot::CmdAck) {
+        FinishCmd();
+    } else if (slot == TxSlot::Reply) {
+        if ((Reg(kReply2) & 0x8000u) == 0u) {
+            Reg(kTxSeqNo) = static_cast<uint16_t>((Reg(kTxSeqNo) + 1u) & 0x0FFFu); // empty reply
+        } else if ((Reg(kTxStatCnt) & 0x1000u) != 0u) {
+            Reg(kTxStat) = 0x0401u;
+            SetIrq(kIrqTxDone);
+        }
     } else {
         const uint32_t offset = slot == TxSlot::Loc1 ? kLoc1 : slot == TxSlot::Loc2 ? kLoc2 : kLoc3;
         const uint32_t which = slot == TxSlot::Loc1 ? 0u : slot == TxSlot::Loc2 ? 1u : 2u;
         SetIrq(kIrqTxDone); // after every transmit, retries included
         Ram(header + 5u) = static_cast<uint16_t>(Ram(header + 4u) & 0x00FFu);
-        if (!group) {
+        if (!acknowledged) {
             const uint32_t errors = std::min<uint32_t>((Reg(kTxErrCount) & 0xFFu) + 1u, 0xFFu);
             Reg(kTxErrCount) = static_cast<uint16_t>(errors);
             SetIrq(kIrqTxError | (errors > 0x7Fu ? kIrqTxErrorHalf : 0u));
@@ -462,13 +519,71 @@ void Wifi::TransmitEnded() {
             }
         }
         const uint16_t location = Reg(offset);
-        Ram(header) = group ? 0x0001u : 0x0003u;
-        Reg(kTxStat) = static_cast<uint16_t>((group ? 0x0001u : 0x0003u) | (which << 12u) | ((location & 0x1000u) != 0u ? 0x0700u : 0u));
+        Ram(header) = acknowledged ? 0x0001u : 0x0003u;
+        Reg(kTxStat) = static_cast<uint16_t>((acknowledged ? 0x0001u : 0x0003u) | (which << 12u) | ((location & 0x1000u) != 0u ? 0x0700u : 0u));
         Reg(offset) = static_cast<uint16_t>(location & 0x7FFFu);
         Reg(kTxBusy) = static_cast<uint16_t>(Reg(kTxBusy) & ~SlotBit(static_cast<uint32_t>(slot)));
         tx_last_slot_ = TxSlot::None;
     }
     StartNextTransmit();
+}
+
+
+std::vector<uint8_t> Wifi::GeneratedFrame(TxSlot slot) {
+    // The frames the hardware makes itself: the CMD ACK, and an empty reply when REPLY2 is unset.
+    const bool empty_reply = slot == TxSlot::Reply && (Reg(kReply2) & 0x8000u) == 0u;
+    if (slot != TxSlot::CmdAck && !empty_reply) {
+        return {};
+    }
+    std::vector<uint8_t> frame(slot == TxSlot::CmdAck ? kIeeeHeaderBytes + 4u : kIeeeHeaderBytes, 0u);
+    const MacAddress mac = Mac();
+    const uint8_t group_last = slot == TxSlot::CmdAck ? 0x03u : 0x10u; // 03:09:BF:00:00:03 or ...:10
+    const uint8_t destination[6] = {0x03u, 0x09u, 0xBFu, 0x00u, 0x00u, group_last};
+    frame[0] = slot == TxSlot::CmdAck ? 0x18u : 0x58u; // FC 0218h (CMD ACK) or 0158h (empty reply)
+    frame[1] = slot == TxSlot::CmdAck ? 0x02u : 0x01u;
+    std::copy(destination, destination + 6, frame.begin() + 4);
+    std::copy(mac.begin(), mac.end(), frame.begin() + 10);
+    for (uint32_t i = 0u; i < 6u; ++i) {
+        frame[16u + i] = static_cast<uint8_t>(Reg(kBssid + (i & ~1u)) >> ((i & 1u) * 8u));
+    }
+    uint16_t sequence = static_cast<uint16_t>(Reg(kTxSeqNo) << 4u);
+    if (slot == TxSlot::CmdAck) {
+        // One higher than the CMD's sequence number; the body has the slaves that did not reply.
+        sequence = static_cast<uint16_t>(Ram(cmd_wait_.header + kTxHeaderBytes + 22u) + 0x10u);
+        const uint16_t errors = static_cast<uint16_t>(cmd_wait_.expected & ~cmd_wait_.replied);
+        frame[kIeeeHeaderBytes + 0u] = 0x46u;
+        frame[kIeeeHeaderBytes + 2u] = static_cast<uint8_t>(errors);
+        frame[kIeeeHeaderBytes + 3u] = static_cast<uint8_t>(errors >> 8u);
+    }
+    frame[22] = static_cast<uint8_t>(sequence);
+    frame[23] = static_cast<uint8_t>(sequence >> 8u);
+    return frame;
+}
+
+
+void Wifi::FinishCmd() {
+    const uint32_t header = cmd_wait_.header;
+    const uint16_t errors = static_cast<uint16_t>(cmd_wait_.expected & ~cmd_wait_.replied);
+    for (uint32_t slave = 1u; slave < 16u; ++slave) {
+        if ((errors & (1u << slave)) != 0u) { // missing replies count per slave
+            uint16_t& counter = Reg(kCmdStatFirst + (slave & ~1u));
+            const uint32_t shift = (slave & 1u) * 8u;
+            if (((counter >> shift) & 0xFFu) != 0xFFu) {
+                counter = static_cast<uint16_t>(counter + (1u << shift));
+            }
+        }
+    }
+    Ram(header) = errors != 0u ? 0x0005u : 0x0001u;
+    Ram(header + 2u) = errors;
+    Reg(kTxCmd) = static_cast<uint16_t>(Reg(kTxCmd) & 0x7FFFu);
+    Reg(kTxBusy) = static_cast<uint16_t>(Reg(kTxBusy) & ~SlotBit(static_cast<uint32_t>(TxSlot::Cmd)));
+    if ((Reg(kTxStatCnt) & 0x2000u) != 0u) {
+        Reg(kTxStat) = 0x0B01u;
+        SetIrq(kIrqTxDone);
+    }
+    cmd_wait_ = {};
+    cmd_ack_due_ = false; // a timeout or late reply while the ACK was on the air ends nothing more
+    SetIrq(kIrqCmdDone);
 }
 
 
@@ -486,8 +601,37 @@ uint32_t Wifi::RxSpace() const noexcept {
 }
 
 
+bool Wifi::Active() const noexcept {
+    return (Reg(kModeRst) & 1u) != 0u && (Reg(kPowerState) & 0x0200u) == 0u;
+}
+
+
+MacAddress Wifi::Mac() const noexcept {
+    MacAddress mac{};
+    for (uint32_t i = 0u; i < 6u; ++i) {
+        mac[i] = static_cast<uint8_t>(Reg(kMacAddr + (i & ~1u)) >> ((i & 1u) * 8u));
+    }
+    return mac;
+}
+
+
+void Wifi::ExchangeWithLink() {
+    std::vector<WifiPacket> received;
+    link_->Exchange(Mac(), sent_, received, peers_);
+    sent_.clear();
+    for (const WifiPacket& packet : received) {
+        Accept(packet.frame, packet.rate, packet.aid);
+    }
+}
+
+
 bool Wifi::Receive(const std::vector<uint8_t>& frame, uint16_t rate) {
     Sync();
+    return Accept(frame, rate, 0u);
+}
+
+
+bool Wifi::Accept(const std::vector<uint8_t>& frame, uint16_t rate, uint8_t aid) {
     if ((Reg(kRxCnt) & 0x8000u) == 0u || (Reg(kModeRst) & 1u) == 0u || (Reg(kPowerState) & 0x0200u) != 0u ||
         frame.size() < 10u) {
         return false;
@@ -505,6 +649,36 @@ bool Wifi::Receive(const std::vector<uint8_t>& frame, uint16_t rate) {
     const bool group = (frame[4] & 1u) != 0u;
     if (!to_us && !(group && (same_bss || (Reg(kRxFilter) & 1u) != 0u))) {
         return false;
+    }
+    // Multiplay: as host, a reply from a slave we wait for (to 03:09:BF:00:00:10 or to our MAC, so
+    // known by the sender's AID); as slave, a CMD naming us.
+    const bool multiplay_group = frame[4] == 0x03u && frame[5] == 0x09u && frame[6] == 0xBFu && frame[7] == 0u && frame[8] == 0u;
+    const uint16_t control_field = static_cast<uint16_t>(frame[0] | (frame[1] << 8u));
+    if (cmd_wait_.active && !cmd_ack_due_ && aid >= 1u && aid <= 15u) {
+        cmd_wait_.replied = static_cast<uint16_t>(cmd_wait_.replied | (1u << aid));
+        if ((cmd_wait_.replied & cmd_wait_.expected) == cmd_wait_.expected) {
+            cmd_ack_due_ = true;
+            StartNextTransmit();
+        }
+    }
+    const uint32_t self = Reg(0x028u) & 0x0Fu; // W_AID_LOW
+    if (multiplay_group && frame[9] == 0x00u && control_field == 0x0228u && self != 0u && frame.size() >= kIeeeHeaderBytes + 4u &&
+        ((frame[kIeeeHeaderBytes + 2u] | (frame[kIeeeHeaderBytes + 3u] << 8u)) & (1u << self)) != 0u) {
+        // GBATEK "Flowchart (at Slave side)": retire the old REPLY2, move REPLY1 in, and reply.
+        if ((Reg(kReply2) & 0x8000u) != 0u) {
+            const uint32_t old = (Reg(kReply2) & 0x0FFFu) * 2u;
+            Ram(old) = static_cast<uint16_t>(0x0001u | ((Ram(old) & 0x00FFu) << 8u));
+        }
+        Reg(kReply2) = Reg(kReply1);
+        Reg(kReply1) = 0u;
+        if ((Reg(kReply2) & 0x8000u) != 0u) {
+            const uint32_t next = (Reg(kReply2) & 0x0FFFu) * 2u;
+            const uint32_t count = std::min<uint32_t>((Ram(next + 4u) & 0xFFu) + 1u, 0xFFu);
+            Ram(next + 4u) = static_cast<uint16_t>(count); // TXHDR[4]++ (saturating), TXHDR[5] = 0
+            Reg(kTxSeqNo) = static_cast<uint16_t>((Reg(kTxSeqNo) + 1u) & 0x0FFFu);
+        }
+        reply_due_ = true;
+        StartNextTransmit();
     }
     const uint32_t total = kTxHeaderBytes + ((static_cast<uint32_t>(frame.size()) + 3u) & ~3u);
     if (total > RxSpace()) {
@@ -870,6 +1044,9 @@ void Wifi::SyncState(core::StateStream& s) {
     s.Value(rx_read_latch_);
     s.Value(tx_);
     s.Value(tx_last_slot_);
+    s.Value(cmd_wait_);
+    s.Value(cmd_ack_due_);
+    s.Value(reply_due_);
     s.Value(tx_retries_left_);
     s.Value(irq_line_);
     s.Value(irq_raised_);

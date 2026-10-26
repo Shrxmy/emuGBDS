@@ -1,4 +1,6 @@
 #include "emugbds/inds/Spi.h"
+
+#include <algorithm>
 #include "emugbds/core/StateStream.h"
 
 namespace emugbds::inds {
@@ -25,7 +27,9 @@ constexpr uint8_t kFlashSectorErase = 0xD8u;
 } // namespace
 
 void Spi::Reset() noexcept {
+    const uint8_t mac_delta = mac_delta_; // host setting, not console state
     *this = Spi{};
+    mac_delta_ = mac_delta;
     power_registers_[0] = 0x0Du; // Sound amplifier and both backlights on
     power_registers_[4] = 0x40u; // DS-Lite register 4: fixed upper bits, low brightness
 }
@@ -129,7 +133,26 @@ uint8_t Spi::FirmwareTransfer(uint8_t out, std::vector<uint8_t>& firmware) {
             return 0u; // Dummy byte
         }
         if (flash_command_ == kFlashRead || flash_command_ == kFlashFastRead) {
-            const uint8_t* byte = at(flash_address_++);
+            const uint32_t address = flash_address_++;
+            const uint8_t* byte = at(address);
+            if (byte != nullptr && mac_delta_ != 0u && firmware.size() >= 0x200u) {
+                const uint32_t offset = address % static_cast<uint32_t>(firmware.size());
+                if (offset == 0x3Bu) {
+                    return static_cast<uint8_t>(*byte + mac_delta_); // the MAC's last byte
+                }
+                if (offset == 0x2Au || offset == 0x2Bu) {
+                    // CRC16 (initial value 0) over [2Ch..2Ch+config_length), with the changed MAC.
+                    const uint32_t length = std::min<uint32_t>(firmware[0x2Cu] | (firmware[0x2Du] << 8u), 0x200u - 0x2Cu);
+                    uint32_t crc = 0u;
+                    for (uint32_t i = 0x2Cu; i < 0x2Cu + length; ++i) {
+                        crc ^= i == 0x3Bu ? static_cast<uint8_t>(firmware[i] + mac_delta_) : firmware[i];
+                        for (int bit = 0; bit < 8; ++bit) {
+                            crc = (crc >> 1u) ^ ((crc & 1u) != 0u ? 0xA001u : 0u);
+                        }
+                    }
+                    return static_cast<uint8_t>(crc >> (offset == 0x2Au ? 0u : 8u));
+                }
+            }
             return byte != nullptr ? *byte : 0xFFu;
         }
         if (flash_write_enabled_ && (flash_command_ == kFlashPageWrite || flash_command_ == kFlashPageProgram)) {

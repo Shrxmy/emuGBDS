@@ -5,11 +5,18 @@
 // read port, the TX write port, transmits from LOC1-3/CMD/BEACON with their air time, sequence
 // numbers, status words, ACKs and retries, power states, the random generator, and the baseband
 // and RF chips' serial registers.
-// Received frames enter through Receive(); transmitted frames leave through TakeTransmitted().
-// Nothing else is on the air here, so a frame to one console gets no ACK (it fails after its
-// retries) and frames to group addresses pass, as for a lone DS.
-// shortcut: timing is kept in batches of a few microseconds; RX/TX gap handling, multiplay
-// replies (slave side) and WEP are not modelled yet.
+// With a WifiLink, frames go to and come from the other consoles on it, and a frame to one
+// console is ACKed when a console with that address is on the link. Without one, transmitted
+// frames leave through TakeTransmitted() and received ones enter through Receive(); a frame to
+// one console then gets no ACK (it fails after its retries), as for a lone DS.
+// Multiplay (GBATEK "DS Wifi Multiplay Master/Slave"): a CMD waits for the slaves named in its
+// body to reply (or for W_CMD_COUNT to run out), then the hardware sends the CMD ACK and raises
+// IRQ12; a slave with W_AID_LOW set answers each CMD naming it from W_TXBUF_REPLY2 (or with an
+// empty reply), after moving REPLY1 there.
+// shortcut: timing is kept in batches of a few microseconds; replies go out at once rather than
+// in their slot; no RX gap for writes, no WEP.
+
+#include "emugbds/inds/WifiLink.h"
 
 #include <array>
 #include <cstdint>
@@ -25,6 +32,10 @@ namespace emugbds::inds {
 class Wifi {
 public:
     static constexpr uint32_t kIrq = 1u << 24; // ARM7 IF bit 24
+    static constexpr uint64_t kQuantumUs = 256u; // link exchanges, in microseconds of this console's time
+
+    // The air shared with other consoles (nullptr: alone). The link must outlive this object.
+    void set_link(WifiLink* link) noexcept { link_ = link; }
 
     void Reset() noexcept;
     // address within 4800000h-480FFFFh, word aligned; mask selects byte lanes.
@@ -52,7 +63,13 @@ public:
 
 private:
     static constexpr uint32_t kBatchCycles = 256u; // ~7.6 us
-    enum class TxSlot : uint8_t { Loc1, Cmd, Loc2, Loc3, Beacon, None };
+    enum class TxSlot : uint8_t { Loc1, Cmd, Loc2, Loc3, Beacon, Reply, CmdAck, None };
+    struct CmdWait { // a multiplay CMD sent, waiting for its replies
+        bool active = false;
+        uint16_t expected = 0; // slave bits from the CMD body
+        uint16_t replied = 0;
+        uint32_t header = 0;   // byte address of the CMD's TX header
+    };
     struct Transmit { // the frame on the air
         TxSlot slot = TxSlot::None;
         uint32_t address = 0;     // halfword address of its TX header
@@ -81,6 +98,12 @@ private:
     uint16_t RxRead();
     void TxWrite(uint16_t value);
     uint16_t NextRandom() noexcept;
+    bool Active() const noexcept; // powered and enabled: taking part in a link
+    bool Accept(const std::vector<uint8_t>& frame, uint16_t rate, uint8_t aid);
+    std::vector<uint8_t> GeneratedFrame(TxSlot slot);
+    void FinishCmd(); // the CMD ACK went out: report the outcome
+    void ExchangeWithLink();
+    MacAddress Mac() const noexcept;
 
     std::array<uint16_t, 0x800> regs_{};   // 4808000h-4808FFFh
     std::array<uint16_t, 0x1000> ram_{};   // 4804000h-4805FFFh
@@ -98,10 +121,19 @@ private:
     uint16_t rx_read_latch_ = 0;
     Transmit tx_{};
     TxSlot tx_last_slot_ = TxSlot::None;   // the slot whose retries tx_retries_left_ counts
+    CmdWait cmd_wait_{};
+    bool cmd_ack_due_ = false;             // the CMD's replies are in (or its time is up)
+    bool reply_due_ = false;               // a CMD named this slave
     uint32_t tx_retries_left_ = 0;
     bool irq_line_ = false;
     bool irq_raised_ = false;
     std::deque<std::vector<uint8_t>> transmitted_;
+    // The link (none of this is saved: a loaded state joins the air again)
+    WifiLink* link_ = nullptr;
+    bool linked_ = false;
+    uint64_t next_exchange_us_ = 0;
+    std::vector<WifiPacket> sent_;
+    std::vector<MacAddress> peers_;
 };
 
 } // namespace emugbds::inds

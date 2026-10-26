@@ -34,6 +34,8 @@ struct BootRequest {
     DsBootMode ds_boot_mode = DsBootMode::Auto;
     // Start the DS menu even with a Slot-1 card; the firmware then boots whichever cartridge is picked.
     bool ds_menu = false;
+    // DS wifi talks to other emulator windows on this PC (UDP on 127.0.0.1).
+    bool local_wireless = false;
     bool trace_transition = false;
 };
 

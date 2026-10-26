@@ -507,7 +507,9 @@ void App::Boot(const runtime::BootConfig& config) {
         SDL_ClearQueuedAudio(audio_device_);
     }
     std::string error;
-    session_ = Session::Start(config, error);
+    runtime::BootConfig boot = config;
+    boot.local_wireless = settings_.local_wireless;
+    session_ = Session::Start(boot, error);
     if (!session_) {
         SDL_SetWindowTitle(window_, kTitle);
         ShowError("Could not start the game: " + error);
@@ -1426,6 +1428,11 @@ void App::DrawMenuBar() {
         if (ImGui::MenuItem("Pause when the window loses focus", nullptr, settings_.pause_on_focus_loss)) {
             settings_.pause_on_focus_loss = !settings_.pause_on_focus_loss;
             SaveSettings();
+        }
+        if (ImGui::MenuItem("Local wireless between windows (DS)", nullptr, settings_.local_wireless)) {
+            settings_.local_wireless = !settings_.local_wireless;
+            SaveSettings();
+            ShowStatus("Takes effect when the game is restarted (Ctrl+R)");
         }
         if (ImGui::MenuItem("Use PC microphone (DS)", nullptr, settings_.use_microphone)) {
             settings_.use_microphone = !settings_.use_microphone;

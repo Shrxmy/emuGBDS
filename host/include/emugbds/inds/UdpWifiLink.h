@@ -1,0 +1,62 @@
+#pragma once
+
+// Local wireless between emulator windows on one PC: a WifiLink over UDP on 127.0.0.1, ports
+// kFirstPort..kFirstPort+7 (each window takes the first free one). Every quantum a console sends
+// its frames to the consoles it knows (and, every 64th quantum, to the whole port range, which is
+// how new ones are found), then waits up to kWaitMs for one quantum from each of them. A window
+// that stops answering (paused, closed) is no longer waited for until it sends again.
+
+#include "emugbds/inds/WifiLink.h"
+
+#include <chrono>
+#include <cstdint>
+#include <deque>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace emugbds::inds {
+
+class UdpWifiLink final : public WifiLink {
+public:
+    static constexpr uint16_t kFirstPort = 7064u;
+    static constexpr uint32_t kPorts = 8u;
+    static constexpr int kWaitMs = 50;
+
+    UdpWifiLink();
+    ~UdpWifiLink() override;
+    UdpWifiLink(const UdpWifiLink&) = delete;
+    UdpWifiLink& operator=(const UdpWifiLink&) = delete;
+
+    // False (with the reason) when no port could be opened; the link then acts as empty air.
+    bool open() const noexcept { return socket_ != kNoSocket; }
+    const std::string& error() const noexcept { return error_; }
+    uint16_t port() const noexcept { return port_; }
+
+    void Exchange(const MacAddress& mac, std::vector<WifiPacket>& sent, std::vector<WifiPacket>& received,
+                  std::vector<MacAddress>& peers) override;
+    void Leave() override;
+
+private:
+    using Clock = std::chrono::steady_clock;
+    struct Peer {
+        uint16_t port = 0;
+        MacAddress mac{};
+        bool waited_for = true;              // false after it missed a quantum, until it sends again
+        std::deque<std::vector<WifiPacket>> quanta; // received, not yet taken
+    };
+    static constexpr uintptr_t kNoSocket = ~uintptr_t{0};
+
+    void SendTo(uint16_t port, const std::vector<uint8_t>& message) const;
+    void ReadPending(int wait_ms);
+    void Handle(const uint8_t* data, size_t size, uint16_t port);
+    Peer& PeerAt(uint16_t port);
+
+    uintptr_t socket_ = kNoSocket;
+    uint16_t port_ = 0;
+    std::string error_;
+    uint32_t sequence_ = 0;
+    std::vector<Peer> peers_;
+};
+
+} // namespace emugbds::inds

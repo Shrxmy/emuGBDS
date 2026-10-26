@@ -89,6 +89,7 @@ set(EMUGBDS_INHOUSE_DS_SOURCES
     host/src/inds/Key1.cpp
     host/src/inds/Backup.cpp
     host/src/inds/Wifi.cpp
+    host/src/inds/UdpWifiLink.cpp
     host/src/inds/Sound.cpp
     host/src/inds/Spi.cpp
     host/src/inds/MathUnit.cpp
@@ -127,6 +128,9 @@ target_include_directories(emugbds PRIVATE host/include)
 target_compile_definitions(emugbds PRIVATE EMUGBDS_VERSION="${PROJECT_VERSION}")
 if(WIN32)
     target_sources(emugbds PRIVATE host/src/app.rc) # application icon
+endif()
+if(WIN32)
+    target_link_libraries(emugbds PRIVATE ws2_32) # local wireless between windows
 endif()
 
 if(SDL2_FOUND)
@@ -179,6 +183,9 @@ if(BUILD_TESTING)
     )
     target_include_directories(emugbds_tests PRIVATE host/include)
     target_compile_definitions(emugbds_tests PRIVATE EMUGBDS_HAS_SDL2=0)
+    if(WIN32)
+        target_link_libraries(emugbds_tests PRIVATE ws2_32)
+    endif()
     if(WIN32)
         target_compile_definitions(emugbds_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
     endif()

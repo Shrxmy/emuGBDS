@@ -38,6 +38,10 @@ public:
     // Microphone (TSC channel 6, AUX): `blow` stands in for blowing into it (loud noise); otherwise
     // each AUX conversion takes the next queued sample (silence once they run out).
     void SetMicrophoneBlow(bool blow) noexcept { mic_blow_ = blow; }
+    // Reads of the firmware's MAC address (and the CRC over the wifi settings) see its last byte
+    // plus `delta`, so emulator windows sharing one firmware dump still differ on the air. The
+    // stored image is untouched.
+    void set_mac_delta(uint8_t delta) noexcept { mac_delta_ = delta; }
     void PushMicrophoneSamples(const int16_t* samples, size_t count);
 
 private:
@@ -72,6 +76,7 @@ private:
     bool sample_8bit_ = false;  // the conversion was in 8-bit mode (control bit 3)
     // Microphone input (not part of save states, like the pen and buttons)
     bool mic_blow_ = false;
+    uint8_t mac_delta_ = 0;
     std::deque<int16_t> mic_samples_;
     int16_t mic_last_ = 0;
     uint16_t mic_noise_ = 0xACE1u; // LFSR for blowing

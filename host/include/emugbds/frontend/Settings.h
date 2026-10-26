@@ -41,6 +41,7 @@ struct Settings {
     bool muted = false;
     bool pause_on_focus_loss = false;
     bool use_microphone = false; // the PC microphone feeds the DS microphone
+    bool local_wireless = true;  // DS wifi reaches other emulator windows on this PC
     // SDL scancode names, one per game button.
     std::array<std::string, kButtonCount> keys = {
         "Z", "X", "Right Shift", "Return", "Right", "Left", "Up", "Down", "S", "A", "D", "C", "V"};

@@ -122,6 +122,24 @@ bool Core::Configure(
     return true;
 }
 
+void Core::EnableLocalWireless(bool enabled) {
+    if (enabled && !wifi_link_) {
+        wifi_link_ = std::make_unique<UdpWifiLink>();
+        if (!wifi_link_->open()) {
+            std::cerr << "[inds] local wireless off: " << wifi_link_->error() << "\n";
+        }
+        bus_.io().wifi().set_link(wifi_link_.get());
+        // Windows after the first get their own MAC address (they all read the same firmware).
+        const uint32_t window = wifi_link_->open() ? wifi_link_->port() - UdpWifiLink::kFirstPort : 0u;
+        bus_.io().spi().set_mac_delta(static_cast<uint8_t>(window));
+    } else if (!enabled && wifi_link_) {
+        bus_.io().wifi().set_link(nullptr);
+        bus_.io().spi().set_mac_delta(0u);
+        wifi_link_.reset();
+    }
+}
+
+
 bool Core::Initialize(std::string& error) {
     initialized_ = true;
     bus_.gpu3d().set_threaded(true); // the 3D picture renders alongside the CPUs (same result)

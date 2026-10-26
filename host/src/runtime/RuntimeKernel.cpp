@@ -263,6 +263,7 @@ core::BootRequest RuntimeKernel::BuildCoreRequest(const BootConfig& config) cons
     request.nds_firmware_path = config.nds_firmware_path;
     request.ds_boot_mode = config.ds_boot_mode;
     request.ds_menu = config.ds_menu;
+    request.local_wireless = config.local_wireless;
     request.trace_transition = config.trace_transition;
     return request;
 }
