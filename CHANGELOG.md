@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- DS 2D: mosaic for BGs (text and affine) and OBJs.
 - DS: direct boot (File > Open ROM) sets the post-boot flag as the BIOS does; Pokemon Black/White
   no longer stop on a white screen when opened directly.
 - Save states for GBA and DS games: Emulation > Save state / Load state, or F5 / F7. One state

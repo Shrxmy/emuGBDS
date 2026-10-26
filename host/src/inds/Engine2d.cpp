@@ -14,6 +14,7 @@ constexpr uint32_t kAffine = 0x20u; // BG2; BG3 at +10h
 constexpr uint32_t kWin0H = 0x40u;
 constexpr uint32_t kWinIn = 0x48u;
 constexpr uint32_t kWinOut = 0x4Au;
+constexpr uint32_t kMosaic = 0x4Cu;
 constexpr uint32_t kBldCnt = 0x50u;
 constexpr uint32_t kBldAlpha = 0x52u;
 constexpr uint32_t kBldY = 0x54u;
@@ -246,9 +247,16 @@ void Engine2d::ComposeLine(uint32_t y, uint32_t control) noexcept {
             continue;
         }
         if (affine) {
-            RenderAffineBg(bg, kind, line);
+            RenderAffineBg(bg, kind, y, line);
         } else {
             RenderTextBg(bg, y, line);
+        }
+        // Mosaic: each block of H pixels shows its first pixel (the vertical part is in the renderers).
+        const uint32_t mosaic_h = (Reg16(kMosaic) & 15u) + 1u;
+        if ((bgcnt & 0x40u) != 0u && mosaic_h > 1u) {
+            for (uint32_t x = 0u; x < kWidth; ++x) {
+                line[x] = line[x - x % mosaic_h];
+            }
         }
         bg_active_[bg] = true;
     }
@@ -341,7 +349,10 @@ void Engine2d::RenderTextBg(uint32_t bg, uint32_t y, std::array<int32_t, kWidth>
     const bool colors256 = (bgcnt & 0x80u) != 0u;
     const bool ext_palette = colors256 && (control & (1u << 30)) != 0u;
     const uint32_t slot = bg >= 2u ? bg : bg + ((bgcnt & 0x2000u) != 0u ? 2u : 0u);
-    const uint32_t sy = (y + vofs) & (height - 1u);
+    // Vertical mosaic: each block of V lines shows its first line.
+    const uint32_t mosaic_v = ((Reg16(kMosaic) >> 4u) & 15u) + 1u;
+    const uint32_t line_y = (bgcnt & 0x40u) != 0u ? y - y % mosaic_v : y;
+    const uint32_t sy = (line_y + vofs) & (height - 1u);
     const Area area = engine_ == 0 ? Area::EngineABg : Area::EngineBBg;
 
     // One map entry, tile-row and palette lookup per tile, not per pixel (tiles never cross a 16 KiB page).
@@ -375,7 +386,7 @@ void Engine2d::RenderTextBg(uint32_t bg, uint32_t y, std::array<int32_t, kWidth>
 }
 
 
-void Engine2d::RenderAffineBg(uint32_t bg, uint32_t kind, std::array<int32_t, kWidth>& line) const noexcept {
+void Engine2d::RenderAffineBg(uint32_t bg, uint32_t kind, uint32_t y, std::array<int32_t, kWidth>& line) const noexcept {
     const uint32_t control = dispcnt();
     const uint16_t bgcnt = Reg16(kBgCnt + bg * 2u);
     const uint32_t affine = kAffine + (bg - 2u) * 0x10u;
@@ -402,6 +413,11 @@ void Engine2d::RenderAffineBg(uint32_t bg, uint32_t kind, std::array<int32_t, kW
 
     int32_t tx = ref_x_[bg - 2u];
     int32_t ty = ref_y_[bg - 2u];
+    if ((bgcnt & 0x40u) != 0u) { // vertical mosaic: the reference point of the block's first line
+        const int32_t back = static_cast<int32_t>(y % (((Reg16(kMosaic) >> 4u) & 15u) + 1u));
+        tx -= back * static_cast<int16_t>(Reg16(affine + 2u));
+        ty -= back * static_cast<int16_t>(Reg16(affine + 6u));
+    }
     for (uint32_t x = 0u; x < kWidth; ++x, tx += pa, ty += pc) {
         int32_t u = tx >> 8;
         int32_t v = ty >> 8;
@@ -453,6 +469,8 @@ void Engine2d::RenderObjs(uint32_t y) noexcept {
     const uint8_t* oam = memory_.oam(engine_);
     const Area area = engine_ == 0 ? Area::EngineAObj : Area::EngineBObj;
     const auto oam16 = [&](uint32_t offset) { return static_cast<uint16_t>(oam[offset] | (oam[offset + 1u] << 8u)); };
+    const uint32_t mosaic_h = ((Reg16(kMosaic) >> 8u) & 15u) + 1u;
+    const uint32_t mosaic_v = ((Reg16(kMosaic) >> 12u) & 15u) + 1u;
 
     for (uint32_t i = 0u; i < 128u; ++i) {
         const uint16_t attr0 = oam16(i * 8u);
@@ -472,9 +490,15 @@ void Engine2d::RenderObjs(uint32_t y) noexcept {
         const bool double_size = affine && (attr0 & 0x200u) != 0u;
         const uint32_t box_w = double_size ? width * 2u : width;
         const uint32_t box_h = double_size ? height * 2u : height;
-        const uint32_t dy = (y - (attr0 & 0xFFu)) & 0xFFu; // wraps at both screen edges
+        // OBJ mosaic samples the first line of each block of V screen lines.
+        const bool mosaic = (attr0 & 0x1000u) != 0u;
+        const uint32_t sample_y = mosaic ? y - y % mosaic_v : y;
+        if (((y - (attr0 & 0xFFu)) & 0xFFu) >= box_h) {
+            continue; // not on this line
+        }
+        const uint32_t dy = (sample_y - (attr0 & 0xFFu)) & 0xFFu; // wraps at both screen edges
         if (dy >= box_h) {
-            continue;
+            continue; // the block's first line is above the OBJ
         }
         int32_t obj_x = attr1 & 0x1FFu;
         if (obj_x >= 256) {
@@ -506,8 +530,14 @@ void Engine2d::RenderObjs(uint32_t y) noexcept {
         const uint32_t first = obj_x < 0 ? static_cast<uint32_t>(-obj_x) : 0u;
         const int32_t visible_end = std::min(static_cast<int32_t>(box_w), static_cast<int32_t>(kWidth) - obj_x);
         const uint32_t end = visible_end > 0 ? static_cast<uint32_t>(visible_end) : 0u;
-        for (uint32_t sx = first; sx < end; ++sx) {
-            const int32_t screen_x = obj_x + static_cast<int32_t>(sx);
+        for (uint32_t box_x = first; box_x < end; ++box_x) {
+            const int32_t screen_x = obj_x + static_cast<int32_t>(box_x);
+            // OBJ mosaic samples the first pixel of each block of H screen pixels.
+            const int32_t sample_x = mosaic ? screen_x - screen_x % static_cast<int32_t>(mosaic_h) : screen_x;
+            if (sample_x < obj_x) {
+                continue;
+            }
+            const uint32_t sx = static_cast<uint32_t>(sample_x - obj_x);
             int32_t u = 0;
             int32_t v = 0;
             if (affine) {

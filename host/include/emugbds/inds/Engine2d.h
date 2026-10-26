@@ -5,7 +5,7 @@
 // windows, blending, and master brightness (GBATEK "DS Video").
 // Engine A also has the display capture unit (DISPCAPCNT, GBATEK "DS Video Capture").
 // Engine A shows the 3D engine's picture as BG0 when DISPCNT selects it.
-// shortcut: no mosaic, and main-memory display mode (and its capture source) shows black.
+// shortcut: main-memory display mode (and its capture source) shows black.
 
 #include "emugbds/inds/Gpu3d.h"
 #include "emugbds/inds/VideoMemory.h"
@@ -64,7 +64,7 @@ private:
     // Display capture of line y (engine A); `composed` says whether ComposeLine drew this line.
     void CaptureLine(uint32_t y, bool composed) noexcept;
     void RenderTextBg(uint32_t bg, uint32_t y, std::array<int32_t, kWidth>& line) const noexcept;
-    void RenderAffineBg(uint32_t bg, uint32_t kind, std::array<int32_t, kWidth>& line) const noexcept;
+    void RenderAffineBg(uint32_t bg, uint32_t kind, uint32_t y, std::array<int32_t, kWidth>& line) const noexcept;
     void RenderObjs(uint32_t y) noexcept;
     // Compositing settings that are fixed for a whole line, read once instead of per pixel.
     struct LineSetup {

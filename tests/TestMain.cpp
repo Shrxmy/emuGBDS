@@ -3852,6 +3852,57 @@ void TestIndsKeysAndTouch(TestContext& t) {
     t.Expect((arm7.Read16(0x04000136u) & 0x40u) != 0u && convert(0xD1u) == 0u, "lifting the pen reads as up and 0");
 }
 
+// Mosaic (GBATEK "LCD I/O Mosaic Function"): blocks show their first pixel / first line.
+void TestIndsEngine2dMosaic(TestContext& t) {
+    emugbds::inds::MemoryBus bus;
+    auto& arm9 = bus.arm9();
+    std::array<uint32_t, 256> line{};
+    auto& engine = bus.engine(1); // engine B: no 3D
+    constexpr uint32_t kRed = 0xFF0000FFu, kGreen = 0xFF00FF00u, kBlue = 0xFFFF0000u;
+    arm9.Write16(0x04000304u, 0x8207u);               // POWCNT1: both engines on
+    arm9.Write8(0x04000242u, 0x84u);                  // VRAM C: engine B BG at 6200000h
+    arm9.Write8(0x04000243u, 0x84u);                  // VRAM D: engine B OBJ at 6600000h
+    arm9.Write16(0x05000402u, 0x001Fu);               // engine B BG colour 1: red
+    arm9.Write16(0x05000404u, 0x03E0u);               // colour 2: green
+    arm9.Write16(0x05000604u, 0x7C00u);               // engine B OBJ colour 2: blue
+    arm9.Write16(0x05000602u, 0x7FFFu);               // OBJ colour 1: white
+    for (uint32_t row = 0u; row < 8u; ++row) {
+        arm9.Write16(0x06200020u + row * 4u, 0x2221u); // tile 1: column 0 red, the rest green
+        arm9.Write16(0x06200022u + row * 4u, 0x2222u);
+        const uint16_t fill = row == 0u ? 0x1111u : 0x2222u; // tile 2: row 0 red, the rest green
+        arm9.Write16(0x06200040u + row * 4u, fill);
+        arm9.Write16(0x06200042u + row * 4u, fill);
+        arm9.Write16(0x06600020u + row * 4u, 0x2221u); // OBJ tile 1: column 0 white, the rest blue
+        arm9.Write16(0x06600022u + row * 4u, 0x2222u);
+    }
+    arm9.Write16(0x06200800u, 0x0001u);               // map: tile 1, tile 2, tile 1
+    arm9.Write16(0x06200802u, 0x0002u);
+    arm9.Write16(0x06200804u, 0x0001u);
+    arm9.Write32(0x04001000u, 0x00010100u);           // engine B: BG0 only
+    arm9.Write16(0x04001008u, 0x0100u);               // BG0CNT: map at 2 KiB, 16 colours
+    engine.RenderLine(2u, true, line.data());
+    t.Expect(line[0] == kRed && line[1] == kGreen && line[8] == kGreen, "without mosaic every pixel shows itself");
+    arm9.Write16(0x04001008u, 0x0140u);               // BG0 mosaic on
+    arm9.Write16(0x0400104Cu, 0x0033u);               // MOSAIC: BG blocks 4x4
+    engine.RenderLine(2u, true, line.data());
+    t.Expect(line[1] == kRed && line[3] == kRed && line[4] == kGreen && line[16] == kRed,
+        "horizontal mosaic repeats each block's first pixel");
+    t.Expect(line[8] == kRed, "vertical mosaic shows the block's first line");
+
+    // OBJ at x=5: with 4-pixel OBJ mosaic, pixels 5-7 sample x=4 (outside it) and 8-11 sample x=8.
+    arm9.Write32(0x04001000u, 0x00011010u);           // OBJ only, 1D mapping
+    arm9.Write16(0x07000400u, 0x0000u);               // OBJ 0: y=0, 8x8
+    arm9.Write16(0x07000402u, 0x0005u);
+    arm9.Write16(0x07000404u, 0x0001u);
+    engine.RenderLine(0u, true, line.data());
+    t.Expect(line[5] == 0xFFFFFFFFu && line[6] == kBlue, "without mosaic the OBJ starts at x=5");
+    arm9.Write16(0x07000400u, 0x1000u);               // OBJ mosaic on
+    arm9.Write16(0x0400104Cu, 0x0300u);               // MOSAIC: OBJ blocks 4 wide
+    engine.RenderLine(0u, true, line.data());
+    t.Expect(line[5] != 0xFFFFFFFFu && line[5] != kBlue && line[8] == kBlue && line[11] == kBlue,
+        "OBJ mosaic samples each block's first screen pixel");
+}
+
 void TestIndsEngine2dRendering(TestContext& t) {
     emugbds::inds::MemoryBus bus;
     auto& arm9 = bus.arm9();
@@ -4133,7 +4184,7 @@ int RunUnitTests() {
         void (*fn)(TestContext&);
     };
 
-    const std::array<NamedTest, 76> tests = {{
+    const std::array<NamedTest, 77> tests = {{
         {"frontend_settings", &TestFrontendSettings},
         {"arm_v5_clz_and_saturation", &TestArmV5ClzAndSaturation},
         {"arm_v5_halfword_multiplies", &TestArmV5HalfwordMultiplies},
@@ -4192,6 +4243,7 @@ int RunUnitTests() {
         {"inds_display_capture", &TestIndsDisplayCapture},
         {"inds_gpu3d", &TestIndsGpu3d},
         {"inds_gpu3d_effects", &TestIndsGpu3dEffects},
+        {"inds_engine2d_mosaic", &TestIndsEngine2dMosaic},
         {"inds_backup_memory", &TestIndsBackupMemory},
         {"save_states", &TestSaveStates},
         {"inds_card_infrared", &TestIndsCardInfrared},
