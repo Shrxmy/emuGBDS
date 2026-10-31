@@ -19,9 +19,9 @@ namespace emugbds::inds {
 namespace {
 
 // Datagram: "EGWL", version, type, sequence (u32), MAC (6), frame count (u16), then per frame
-// rate (u16), AID (u8), length (u16), bytes. All little-endian.
+// rate (u16), AID (u8), channel (u8), length (u16), bytes. All little-endian.
 constexpr uint8_t kMagic[4] = {'E', 'G', 'W', 'L'};
-constexpr uint8_t kVersion = 2u;
+constexpr uint8_t kVersion = 3u;
 constexpr uint8_t kQuantum = 1u;
 constexpr uint8_t kLeave = 2u;
 constexpr size_t kHeaderBytes = 4u + 1u + 1u + 4u + 6u + 2u;
@@ -48,11 +48,12 @@ std::vector<uint8_t> Message(uint8_t type, uint32_t sequence, const MacAddress& 
     Put16(out, 0u);
     uint32_t count = 0u;
     for (const WifiPacket& packet : frames) {
-        if (packet.frame.size() > kMaxFrameBytes || out.size() + 5u + packet.frame.size() > kMaxDatagram) {
+        if (packet.frame.size() > kMaxFrameBytes || out.size() + 6u + packet.frame.size() > kMaxDatagram) {
             continue; // nothing the DS sends is this large
         }
         Put16(out, packet.rate);
         out.push_back(packet.aid);
+        out.push_back(packet.channel);
         Put16(out, static_cast<uint32_t>(packet.frame.size()));
         out.insert(out.end(), packet.frame.begin(), packet.frame.end());
         ++count;
@@ -131,11 +132,10 @@ void UdpWifiLink::ReadPending(int wait_ms) {
         timeval timeout{wait_ms / 1000, (wait_ms % 1000) * 1000};
         ::select(0, &readable, nullptr, nullptr, &timeout);
     }
-    std::vector<uint8_t> buffer(65536u);
     for (uint32_t budget = 256u; budget != 0u; --budget) { // bounded, so a flood cannot stall the console
         sockaddr_in from{};
         int from_size = sizeof(from);
-        const int size = ::recvfrom(s, reinterpret_cast<char*>(buffer.data()), static_cast<int>(buffer.size()), 0,
+        const int size = ::recvfrom(s, reinterpret_cast<char*>(buffer_.data()), static_cast<int>(buffer_.size()), 0,
             reinterpret_cast<sockaddr*>(&from), &from_size);
         if (size <= 0) {
             return; // nothing more (or an error): try again next time
@@ -144,7 +144,7 @@ void UdpWifiLink::ReadPending(int wait_ms) {
         if (from.sin_addr.s_addr != htonl(INADDR_LOOPBACK) || port < kFirstPort || port >= kFirstPort + kPorts || port == port_) {
             continue; // not one of ours
         }
-        Handle(buffer.data(), static_cast<size_t>(size), port);
+        Handle(buffer_.data(), static_cast<size_t>(size), port);
     }
 }
 
@@ -175,17 +175,18 @@ void UdpWifiLink::Handle(const uint8_t* data, size_t size, uint16_t port) {
     const uint32_t count = Get16(data + 16u);
     size_t at = kHeaderBytes;
     for (uint32_t i = 0u; i < count; ++i) {
-        if (size - at < 5u) {
+        if (size - at < 6u) {
             return; // truncated: drop the whole quantum
         }
         const uint32_t rate = Get16(data + at);
         const uint8_t aid = data[at + 2u];
-        const size_t length = Get16(data + at + 3u);
-        at += 5u;
+        const uint8_t channel = data[at + 3u];
+        const size_t length = Get16(data + at + 4u);
+        at += 6u;
         if (length > kMaxFrameBytes || size - at < length) {
             return;
         }
-        frames.push_back({static_cast<uint16_t>(rate), aid, std::vector<uint8_t>(data + at, data + at + length)});
+        frames.push_back({static_cast<uint16_t>(rate), aid, channel, std::vector<uint8_t>(data + at, data + at + length)});
         at += length;
     }
     Peer& peer = PeerAt(port);
@@ -253,12 +254,16 @@ void UdpWifiLink::Exchange(const MacAddress& mac, std::vector<WifiPacket>& sent,
         ReadPending(static_cast<int>(std::max<long long>(left, 1)));
     }
     for (Peer& peer : peers_) {
-        if (!peer.quanta.empty()) {
-            for (WifiPacket& packet : peer.quanta.front()) {
+        // All of it: taking one quantum per exchange would keep any backlog forever, and everything
+        // from that console would stay late (replies then miss W_CMD_COUNT).
+        // shortcut: frames queued during a long pause arrive in one instant, so a session can end in
+        // the game's communication error (seen at 2 s, not at 0.3 s); pace them if a game needs more.
+        for (std::vector<WifiPacket>& quantum : peer.quanta) {
+            for (WifiPacket& packet : quantum) {
                 received.push_back(std::move(packet));
             }
-            peer.quanta.pop_front();
         }
+        peer.quanta.clear();
         if (peer.waited_for) {
             peers.push_back(peer.mac);
         }

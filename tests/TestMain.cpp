@@ -3989,6 +3989,53 @@ void TestIndsWifiLink(TestContext& t) {
         single_ack = single_ack && r16(consoles[0], 0x4000u) == 0xABCDu && (r16(consoles[0], 0x8090u) & 0x8000u) == 0u;
     }
     t.Expect(single_ack, "a CMD gets one CMD ACK, however its time runs out");
+
+    // Sequence numbers (GBATEK "DS Wifi Multiplay Master/Slave"): the CMD and its ACK use one each,
+    // and a reply from REPLY2 carries W_TX_SEQNO.
+    const uint16_t host_sequence = r16(consoles[0], 0x8210u);
+    w16(consoles[1], 0x8094u, 0x8200u);
+    w16(consoles[0], 0x8118u, 1000u);
+    w16(consoles[0], 0x8090u, 0x8100u);
+    w16(consoles[0], 0x80AEu, 0x0002u);
+    run(3000u);
+    t.Expect(r16(consoles[0], 0x8210u) == ((host_sequence + 2u) & 0x0FFFu), "the CMD and its ACK advance W_TX_SEQNO by two");
+    t.Expect(r16(consoles[1], 0x4400u + 12u + 22u) == static_cast<uint16_t>(r16(consoles[1], 0x8210u) << 4u),
+        "a reply carries W_TX_SEQNO");
+
+    // Channels: with the firmware's table, a frame only reaches a console tuned to the same channel.
+    std::vector<uint8_t> firmware(0x200u, 0u);
+    firmware[0x40u] = 2u;
+    const auto table_entry = [&](uint32_t at, uint32_t value) {
+        firmware[at] = static_cast<uint8_t>(value);
+        firmware[at + 1u] = static_cast<uint8_t>(value >> 8u);
+        firmware[at + 2u] = static_cast<uint8_t>(value >> 16u);
+    };
+    for (uint32_t ch = 0u; ch < 14u; ++ch) {
+        table_entry(0xF2u + ch * 6u, (5u << 18u) | (0x1000u + ch));
+        table_entry(0xF5u + ch * 6u, (6u << 18u) | (0x2000u + ch));
+    }
+    const auto tune = [&](Wifi& wifi, uint32_t channel) {
+        for (const uint32_t index : {5u, 6u}) {
+            w16(wifi, 0x817Eu, static_cast<uint16_t>((index == 5u ? 0x1000u : 0x2000u) + channel - 1u));
+            w16(wifi, 0x817Cu, static_cast<uint16_t>(index << 2u));
+        }
+    };
+    for (Wifi& wifi : consoles) {
+        t.Expect(wifi.Channel() == 0u, "no table: the channel is unknown");
+        wifi.LoadChannelTable(firmware);
+    }
+    tune(consoles[0], 1u);
+    tune(consoles[1], 7u);
+    t.Expect(consoles[0].Channel() == 1u && consoles[1].Channel() == 7u, "the channel reads back from RF[5] and RF[6]");
+    uint16_t heard = r16(consoles[1], 0x8054u);
+    w16(consoles[1], 0x805Au, heard); // the RX buffer read to the end: room for what follows
+    send({0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF});
+    t.Expect(r16(consoles[1], 0x8054u) == heard, "a frame on another channel is not heard");
+    tune(consoles[1], 1u);
+    send({0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF});
+    t.Expect(r16(consoles[1], 0x8054u) != heard, "a frame on the same channel is");
+    consoles[0].LoadChannelTable(std::vector<uint8_t>(0x200u, 0u));
+    t.Expect(consoles[0].Channel() == 0u, "a blank table leaves the channel unknown");
 }
 
 // Wifi hardware (GBATEK "DS Wifi"): IRQs, transmits, the RX buffer, timers, power.

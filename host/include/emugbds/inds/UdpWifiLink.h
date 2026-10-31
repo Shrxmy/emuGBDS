@@ -57,6 +57,7 @@ private:
     std::string error_;
     uint32_t sequence_ = 0;
     std::vector<Peer> peers_;
+    std::vector<uint8_t> buffer_ = std::vector<uint8_t>(65536u); // one datagram being read
 };
 
 } // namespace emugbds::inds

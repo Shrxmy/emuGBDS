@@ -424,8 +424,15 @@ void Wifi::TransmitStarted() {
     const uint16_t location = tx_.slot == TxSlot::Beacon ? Reg(kTxBeacon)
         : tx_.slot == TxSlot::Loc1 ? Reg(kLoc1) : tx_.slot == TxSlot::Loc2 ? Reg(kLoc2)
         : tx_.slot == TxSlot::Loc3 ? Reg(kLoc3) : Reg(kTxCmd);
-    const bool own_sequence = tx_.slot == TxSlot::Reply || tx_.slot == TxSlot::CmdAck ||
-        (tx_.slot != TxSlot::Beacon && (location & 0x2000u) != 0u);
+    if (tx_.slot == TxSlot::Reply || tx_.slot == TxSlot::CmdAck) {
+        // The hardware's sequence numbers: a reply from REPLY2 carries W_TX_SEQNO (counted when
+        // REPLY1 moved in); the CMD ACK and the empty reply have theirs built in.
+        if (tx_.slot == TxSlot::Reply && (Reg(kReply2) & 0x8000u) != 0u) {
+            Ram(tx_.address + kTxHeaderBytes + 22u) = static_cast<uint16_t>(Reg(kTxSeqNo) << 4u);
+        }
+        return;
+    }
+    const bool own_sequence = tx_.slot != TxSlot::Beacon && (location & 0x2000u) != 0u;
     const bool header_keeps = (Ram(tx_.address + 4u) & 0xFFu) != 0u || (Reg(kTxHdrCnt) & 4u) != 0u;
     if (!own_sequence && !header_keeps) {
         Ram(tx_.address + kTxHeaderBytes + 22u) = static_cast<uint16_t>(Reg(kTxSeqNo) << 4u);
@@ -462,7 +469,7 @@ void Wifi::TransmitEnded() {
     if (linked_) {
         const bool two_mbit = slot == TxSlot::CmdAck || slot == TxSlot::Reply || (Ram(header + 8u) & 0xFFu) == 0x14u;
         const uint8_t aid = slot == TxSlot::Reply ? static_cast<uint8_t>(Reg(0x028u) & 0x0Fu) : 0u;
-        sent_.push_back({static_cast<uint16_t>(two_mbit ? 20u : 10u), aid, frame});
+        sent_.push_back({static_cast<uint16_t>(two_mbit ? 20u : 10u), aid, Channel(), frame});
     } else if (transmitted_.size() < 64u) {
         transmitted_.push_back(frame);
     }
@@ -490,6 +497,7 @@ void Wifi::TransmitEnded() {
         cmd_ack_due_ = slaves == 0u || Reg(kCmdCount) == 0u || (Reg(kCmdCountCnt) & 1u) == 0u;
         tx_last_slot_ = TxSlot::None;
     } else if (slot == TxSlot::CmdAck) {
+        Reg(kTxSeqNo) = static_cast<uint16_t>((Reg(kTxSeqNo) + 1u) & 0x0FFFu); // the ACK used one (GBATEK)
         FinishCmd();
     } else if (slot == TxSlot::Reply) {
         if ((Reg(kReply2) & 0x8000u) == 0u) {
@@ -606,6 +614,60 @@ bool Wifi::Active() const noexcept {
 }
 
 
+void Wifi::LoadChannelTable(const std::vector<uint8_t>& firmware) {
+    channels_ = {};
+    if (firmware.size() < 0x200u) {
+        return;
+    }
+    if (firmware[0x40u] == 3u) {
+        // Type3: after the initial RF values and the per-channel BB entries, each RF entry is
+        // an index and 14 bytes of data, one per channel.
+        uint32_t at = 0xCEu + firmware[0x42u];
+        if (at >= 0x200u) {
+            return;
+        }
+        at += 1u + firmware[at] * 15u;
+        const uint32_t count = std::min<uint32_t>(firmware[0x43u], 2u);
+        if (at + count * 15u > 0x200u) {
+            return;
+        }
+        for (uint32_t k = 0u; k < count; ++k, at += 15u) {
+            channels_.index[k] = static_cast<uint8_t>(firmware[at] & 0x3Fu);
+            for (uint32_t ch = 0u; ch < 14u; ++ch) {
+                channels_.values[ch][k] = firmware[at + 1u + ch];
+            }
+        }
+        channels_.count = count;
+        return;
+    }
+    // Type2: two 24-bit values (4-bit index, 18-bit data) for RF[5] and RF[6] per channel.
+    for (uint32_t ch = 0u; ch < 14u; ++ch) {
+        for (uint32_t k = 0u; k < 2u; ++k) {
+            const uint32_t at = 0xF2u + ch * 6u + k * 3u;
+            const uint32_t value = firmware[at] | (firmware[at + 1u] << 8u) | (firmware[at + 2u] << 16u);
+            channels_.index[k] = static_cast<uint8_t>((value >> 18u) & 0x1Fu);
+            channels_.values[ch][k] = value & 0x3FFFFu;
+        }
+    }
+    // A blank table names other registers, and would match every channel.
+    channels_.count = channels_.index[0] == 5u && channels_.index[1] == 6u ? 2u : 0u;
+}
+
+
+uint8_t Wifi::Channel() const noexcept {
+    for (uint32_t ch = 0u; ch < 14u && channels_.count != 0u; ++ch) {
+        bool match = true;
+        for (uint32_t k = 0u; k < channels_.count; ++k) {
+            match = match && (rf_[channels_.index[k]] & 0x3FFFFu) == channels_.values[ch][k];
+        }
+        if (match) {
+            return static_cast<uint8_t>(ch + 1u);
+        }
+    }
+    return 0u; // no table, or between the writes of a channel change
+}
+
+
 MacAddress Wifi::Mac() const noexcept {
     MacAddress mac{};
     for (uint32_t i = 0u; i < 6u; ++i) {
@@ -620,18 +682,22 @@ void Wifi::ExchangeWithLink() {
     link_->Exchange(Mac(), sent_, received, peers_);
     sent_.clear();
     for (const WifiPacket& packet : received) {
-        Accept(packet.frame, packet.rate, packet.aid);
+        Accept(packet.frame, packet.rate, packet.aid, packet.channel);
     }
 }
 
 
 bool Wifi::Receive(const std::vector<uint8_t>& frame, uint16_t rate) {
     Sync();
-    return Accept(frame, rate, 0u);
+    return Accept(frame, rate, 0u, 0u);
 }
 
 
-bool Wifi::Accept(const std::vector<uint8_t>& frame, uint16_t rate, uint8_t aid) {
+bool Wifi::Accept(const std::vector<uint8_t>& frame, uint16_t rate, uint8_t aid, uint8_t channel) {
+    const uint8_t tuned = Channel();
+    if (channel != 0u && tuned != 0u && channel != tuned) {
+        return false; // sent on another channel: not heard here
+    }
     if ((Reg(kRxCnt) & 0x8000u) == 0u || (Reg(kModeRst) & 1u) == 0u || (Reg(kPowerState) & 0x0200u) != 0u ||
         frame.size() < 10u) {
         return false;

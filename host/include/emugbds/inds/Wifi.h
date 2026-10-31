@@ -36,6 +36,11 @@ public:
 
     // The air shared with other consoles (nullptr: alone). The link must outlive this object.
     void set_link(WifiLink* link) noexcept { link_ = link; }
+    // The firmware's per-channel RF chip settings (GBATEK "DS Firmware Wifi Calibration Data").
+    // With them the tuned channel is read back from the RF registers, and frames only reach
+    // consoles on the same channel; without them every console hears every channel.
+    void LoadChannelTable(const std::vector<uint8_t>& firmware);
+    uint8_t Channel() const noexcept; // 1..14, 0 = unknown
 
     void Reset() noexcept;
     // address within 4800000h-480FFFFh, word aligned; mask selects byte lanes.
@@ -99,7 +104,7 @@ private:
     void TxWrite(uint16_t value);
     uint16_t NextRandom() noexcept;
     bool Active() const noexcept; // powered and enabled: taking part in a link
-    bool Accept(const std::vector<uint8_t>& frame, uint16_t rate, uint8_t aid);
+    bool Accept(const std::vector<uint8_t>& frame, uint16_t rate, uint8_t aid, uint8_t channel);
     std::vector<uint8_t> GeneratedFrame(TxSlot slot);
     void FinishCmd(); // the CMD ACK went out: report the outcome
     void ExchangeWithLink();
@@ -109,6 +114,11 @@ private:
     std::array<uint16_t, 0x1000> ram_{};   // 4804000h-4805FFFh
     std::array<uint8_t, 0x100> baseband_{};
     std::array<uint32_t, 0x40> rf_{};      // RF chip registers (18-bit)
+    struct ChannelTable {                  // host setting from the firmware, kept over Reset
+        uint32_t count = 0;                // RF registers that select the channel (0 = no table)
+        std::array<uint8_t, 2> index{};
+        std::array<std::array<uint32_t, 2>, 14> values{}; // per channel 1..14
+    } channels_{};
     uint64_t us_count_ = 0;                // W_US_COUNT
     uint64_t now_us_ = 0;                  // always-running microsecond clock for transmit/power events
     uint64_t cycle_remainder_ = 0;         // ARM7 cycles x 1000000 not yet a whole microsecond

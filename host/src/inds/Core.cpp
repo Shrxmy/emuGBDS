@@ -115,6 +115,7 @@ bool Core::Configure(
     if (nds_firmware_path.has_value() && !bus_.LoadFirmware(*nds_firmware_path, error)) {
         return false;
     }
+    bus_.io().wifi().LoadChannelTable(bus_.firmware_image());
 
     boot_mode_ = boot_mode;
     trace_transition_ = trace_transition;

@@ -17,6 +17,7 @@ struct WifiPacket {
     uint16_t rate = 20;         // 10 = 1 Mbit/s, 20 = 2 Mbit/s
     uint8_t aid = 0;            // a multiplay reply's sender (its W_AID_LOW); the host uses it in
                                 // place of the reply's time slot, which quanta do not keep
+    uint8_t channel = 0;        // 1..14 the sender was tuned to, 0 = unknown (heard on any)
     std::vector<uint8_t> frame; // IEEE header + body, without FCS
 };
 
