@@ -39,6 +39,7 @@ bool InHouseDsCoreAdapter::Configure(const core::BootRequest& request, std::stri
     ds_boot_mode_ = request.ds_boot_mode;
     ds_menu_ = request.ds_menu;
     local_wireless_ = request.local_wireless;
+    save_in_memory_ = request.save_in_memory;
     trace_transition_ = request.trace_transition;
     configured_ = true;
     return true;
@@ -57,6 +58,7 @@ bool InHouseDsCoreAdapter::Initialize(std::string& error) {
     core_ = std::make_unique<inds::Core>();
     core_->set_menu_boot(ds_menu_);
     core_->EnableLocalWireless(local_wireless_);
+    core_->set_save_in_memory(save_in_memory_);
     if (!core_->Configure(
             nds_bios7_path_,
             nds_bios9_path_,

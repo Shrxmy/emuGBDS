@@ -5,6 +5,7 @@
 #include "emugbds/cores/InHouseGbaCoreAdapter.h"
 #include "emugbds/frontend/Settings.h"
 #include "emugbds/input/GbaKeys.h"
+#include "emugbds/core/SaveFile.h"
 #include "emugbds/inds/Backup.h"
 #include "emugbds/inds/Core.h"
 #include "emugbds/inds/GameCard.h"
@@ -3859,6 +3860,33 @@ void TestIndsKeysAndTouch(TestContext& t) {
     t.Expect((arm7.Read16(0x04000136u) & 0x40u) != 0u && convert(0xD1u) == 0u, "lifting the pen reads as up and 0");
 }
 
+// Two windows on one save: the second is refused until the first lets go, and keeps writes in memory.
+void TestSaveOwnership(TestContext& t) {
+    const std::filesystem::path folder = std::filesystem::temp_directory_path() / "emugbds_save_lock_test";
+    std::filesystem::create_directories(folder);
+    const std::filesystem::path lock = folder / "game.sav.lock";
+    emugbds::core::FileLock first;
+    emugbds::core::FileLock second;
+    t.Expect(first.Acquire(lock), "the first window gets the save");
+#ifdef _WIN32
+    t.Expect(!second.Acquire(lock), "the second window does not");
+#endif
+    first.Release();
+    t.Expect(second.Acquire(lock), "it does once the first lets go");
+    second.Release();
+    t.Expect(!std::filesystem::exists(lock), "no lock file stays behind");
+
+    const std::filesystem::path save = folder / "game.sav";
+    std::filesystem::remove(save);
+    emugbds::inds::GameCard card;
+    std::string error;
+    t.Expect(card.LoadSave(save, error), "a card opens its save");
+    card.backup().AssumeFlash(512u * 1024u);
+    card.backup().DetachFile();
+    t.Expect(card.backup().Flush(error) && !std::filesystem::exists(save), "a detached save never writes the file");
+    std::filesystem::remove_all(folder);
+}
+
 // Two consoles on one in-process link: frames reach the other, directed frames get their ACK.
 void TestIndsWifiLink(TestContext& t) {
     using emugbds::inds::MacAddress;
@@ -4575,7 +4603,7 @@ int RunUnitTests() {
         void (*fn)(TestContext&);
     };
 
-    const std::array<NamedTest, 81> tests = {{
+    const std::array<NamedTest, 82> tests = {{
         {"frontend_settings", &TestFrontendSettings},
         {"arm_v5_clz_and_saturation", &TestArmV5ClzAndSaturation},
         {"arm_v5_halfword_multiplies", &TestArmV5HalfwordMultiplies},
@@ -4639,6 +4667,7 @@ int RunUnitTests() {
         {"inds_microphone", &TestIndsMicrophone},
         {"inds_wifi", &TestIndsWifi},
         {"inds_wifi_link", &TestIndsWifiLink},
+        {"save_ownership", &TestSaveOwnership},
         {"inds_backup_memory", &TestIndsBackupMemory},
         {"save_states", &TestSaveStates},
         {"inds_card_infrared", &TestIndsCardInfrared},

@@ -239,6 +239,7 @@ private:
     bool confirm_save_chip_ = false;
     bool about_popup_ = false;
     std::filesystem::path confirm_save_path_; // the file the open "Replace save?" dialog is about
+    core::FileLock save_lock_;                // this window owns the running DS card's save
     std::array<uint8_t, 3> hidden_layers_{}; // GBA, DS engine A, DS engine B
 
     std::string status_;
@@ -509,6 +510,13 @@ void App::Boot(const runtime::BootConfig& config) {
     std::string error;
     runtime::BootConfig boot = config;
     boot.local_wireless = settings_.local_wireless;
+    // shortcut: only the Slot-1 card's save is guarded; Slot-2 and <firmware>.sav still write from any window.
+    save_lock_.Release();
+    if (boot.nds_rom_path.has_value()) {
+        std::filesystem::path lock = *boot.nds_rom_path;
+        lock.replace_extension(".sav.lock");
+        boot.save_in_memory = !save_lock_.Acquire(lock);
+    }
     session_ = Session::Start(boot, error);
     if (!session_) {
         SDL_SetWindowTitle(window_, kTitle);
@@ -516,6 +524,10 @@ void App::Boot(const runtime::BootConfig& config) {
         return;
     }
     paused_ = false;
+    if (boot.save_in_memory) {
+        ShowError("Another window has this game open, so this window's in-game saves will NOT be kept. "
+                  "To link two players, copy the ROM under another name with its own .sav.");
+    }
     const std::string name = GameName();
     SDL_SetWindowTitle(window_, (std::string(kTitle) + " - " + name).c_str());
     for (const auto* rom : {&config.nds_rom_path, &config.gba_rom_path, &config.slot2_rom_path}) {
@@ -732,6 +744,10 @@ void App::RecreateSave(const std::filesystem::path& save, uint32_t size) {
     // The dialog named this file; a ROM dropped while it was open may have started another game.
     if (DsSavePath() != save) {
         ShowError("A different game is running now; no save was replaced.");
+        return;
+    }
+    if (session_->config().save_in_memory) {
+        ShowError("Another window has this game open; no save was replaced.");
         return;
     }
     const runtime::BootConfig config = session_->config();

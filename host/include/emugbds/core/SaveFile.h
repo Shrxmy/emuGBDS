@@ -18,4 +18,19 @@ bool ReadWholeFile(const std::filesystem::path& path, std::vector<uint8_t>& out_
 // file next to `path`, which is flushed, closed, and then renamed over it.
 bool WriteFileReplacing(const std::filesystem::path& path, const std::vector<uint8_t>& bytes, std::string& error);
 
+// Tells emulator windows apart when they open the same save: only one can hold the lock on a path
+// at a time. The OS releases it if the program dies; on other systems it always succeeds.
+class FileLock {
+public:
+    FileLock() = default;
+    ~FileLock() { Release(); }
+    FileLock(const FileLock&) = delete;
+    FileLock& operator=(const FileLock&) = delete;
+    bool Acquire(const std::filesystem::path& path) noexcept; // false: another holder has it
+    void Release() noexcept;
+
+private:
+    void* handle_ = nullptr;
+};
+
 } // namespace emugbds::core

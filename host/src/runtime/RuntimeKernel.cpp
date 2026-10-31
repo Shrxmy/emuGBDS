@@ -264,6 +264,7 @@ core::BootRequest RuntimeKernel::BuildCoreRequest(const BootConfig& config) cons
     request.ds_boot_mode = config.ds_boot_mode;
     request.ds_menu = config.ds_menu;
     request.local_wireless = config.local_wireless;
+    request.save_in_memory = config.save_in_memory;
     request.trace_transition = config.trace_transition;
     return request;
 }

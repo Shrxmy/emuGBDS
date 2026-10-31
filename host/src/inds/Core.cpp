@@ -167,6 +167,9 @@ bool Core::LoadPrimaryRom(const std::filesystem::path& rom_path, std::string& er
         if (!bus_.io().card().LoadSave(save_path, error)) {
             return false;
         }
+        if (save_in_memory_) {
+            bus_.io().card().backup().DetachFile();
+        }
 
         nds_header_ = std::move(header);
         nds_rom_loaded_ = true;

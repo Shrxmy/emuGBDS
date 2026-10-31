@@ -3,6 +3,13 @@
 #include <fstream>
 #include <system_error>
 
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
 namespace emugbds::core {
 
 bool ReadWholeFile(const std::filesystem::path& path, std::vector<uint8_t>& out_bytes, std::string& error,
@@ -53,5 +60,31 @@ bool WriteFileReplacing(const std::filesystem::path& path, const std::vector<uin
     }
     return true;
 }
+
+bool FileLock::Acquire(const std::filesystem::path& path) noexcept {
+    Release();
+#ifdef _WIN32
+    HANDLE file = CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE, 0u, nullptr, CREATE_ALWAYS,
+        FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, nullptr);
+    if (file == INVALID_HANDLE_VALUE) {
+        return GetLastError() != ERROR_SHARING_VIOLATION; // e.g. a read-only folder: nobody else has it either
+    }
+    handle_ = file;
+#else
+    static_cast<void>(path);
+#endif
+    return true;
+}
+
+
+void FileLock::Release() noexcept {
+#ifdef _WIN32
+    if (handle_ != nullptr) {
+        CloseHandle(static_cast<HANDLE>(handle_));
+        handle_ = nullptr;
+    }
+#endif
+}
+
 
 } // namespace emugbds::core
