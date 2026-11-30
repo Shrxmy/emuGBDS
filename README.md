@@ -84,6 +84,8 @@ name (`Game.nds` and `Game 2.nds`), since a save goes with the ROM's name. A sec
 same ROM file can play, but it says so and does not keep its in-game saves. Then use the game's
 wireless features as usual. **Settings > Local wireless between windows (DS)** turns it off.
 
+<img src="docs/images/ds-local-wireless-pokemon-black.png" width="528" alt="Pokémon Black in two windows: one player proposes a battle in the Union Room, the other is asked to accept it">
+
 Tested with Pictochat and Pokémon Black (Union Room, battles, trades); other games may not work
 yet. Two things to know:
 
