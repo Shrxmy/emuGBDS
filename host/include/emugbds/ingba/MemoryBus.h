@@ -58,6 +58,14 @@ public:
     void Write8(uint32_t address, uint8_t value) override;
     void Write16(uint32_t address, uint16_t value) override;
     void Write32(uint32_t address, uint32_t value) override;
+    uint16_t Read16Unaligned(uint32_t address) const override;
+    uint32_t Read32Unaligned(uint32_t address) const override;
+    void Write16Unaligned(uint32_t address, uint16_t value) override;
+    void Write32Unaligned(uint32_t address, uint32_t value) override;
+    uint16_t Fetch16(uint32_t address) const override;
+    uint32_t Fetch32(uint32_t address) const override;
+    void SetCpuInBios(bool in_bios) noexcept { cpu_in_bios_ = in_bios; }
+    void SetBiosLatch(uint32_t value) noexcept { bios_latch_ = value; }
     // GBATEK "GBA Memory Map" cycles and WAITCNT cartridge waitstates.
     uint32_t AccessCycles(uint32_t address, uint32_t width, bool sequential, bool code) const override;
     const arm::AccessTimes* access_times() const override { return &access_times_; }
@@ -104,6 +112,8 @@ private:
     std::array<uint8_t, kOamSize> oam_{};
     std::array<uint8_t, kIoSize> io_{};
     bool bios_loaded_ = false;
+    bool cpu_in_bios_ = true;
+    mutable uint32_t bios_latch_ = 0xE129F000u;
     uint16_t keyinput_state_ = 0x03FFu;
     uint8_t postflg_ = 0x00u;
     uint16_t waitcnt_ = 0x4317u;

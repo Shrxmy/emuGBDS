@@ -18,6 +18,10 @@ bool Core::OnSoftwareInterrupt(uint8_t swi_imm, uint32_t next_pc, bool from_thum
         return true;
     }
 
+    const uint8_t swi = from_thumb
+        ? swi_imm
+        : static_cast<uint8_t>((bus_.Read32(next_pc - 4u) >> 16u) & 0xFFu);
+
     const uint32_t saved_cpsr = cpu_.state().cpsr;
     cpu_.WriteSpsrForMode(arm::kCpuModeSupervisor, saved_cpsr);
     uint32_t svc_cpsr = (saved_cpsr & ~arm::kCpuModeMask) | arm::kCpuModeSupervisor;
@@ -26,7 +30,8 @@ bool Core::OnSoftwareInterrupt(uint8_t swi_imm, uint32_t next_pc, bool from_thum
     cpu_.WriteCpsr(svc_cpsr);
     cpu_.state().r[14] = next_pc | (from_thumb ? 1u : 0u);
 
-    const bool handled = HandleSoftwareInterrupt(swi_imm, error);
+    const bool handled = HandleSoftwareInterrupt(swi, error);
+    bus_.SetBiosLatch(0xE3A02004u);
 
     cpu_.WriteCpsr(saved_cpsr);
     cpu_.SetThumbState(from_thumb);

@@ -402,8 +402,8 @@ uint8_t MemoryBus::Read8(uint32_t address) const {
         return *bytes;
     }
     if (address >= kBiosBase && address < kBiosBase + kBiosSize) {
-        if (!bios_loaded_) {
-            return 0;
+        if (!bios_loaded_ || !cpu_in_bios_) {
+            return static_cast<uint8_t>((bios_latch_ >> ((address & 3u) * 8u)) & 0xFFu);
         }
         return ReadFromSpan(bios_, kBiosBase, address);
     }
@@ -483,7 +483,7 @@ uint8_t MemoryBus::Read8(uint32_t address) const {
         return ReadGpio(address);
     }
     if (address >= kRomBase && address < kSaveBase && !rom_.empty()) {
-        const uint32_t rom_offset = (address - kRomBase) % static_cast<uint32_t>(rom_.size());
+        const uint32_t rom_offset = (address & 0x01FFFFFFu) % static_cast<uint32_t>(rom_.size());
         return rom_[rom_offset];
     }
     return 0;
@@ -521,9 +521,9 @@ const uint8_t* MemoryBus::DirectReadPointer(uint32_t address, uint32_t size) con
     case 0x07u:
         return oam_.data() + ((address - kOamBase) % oam_.size());
     case 0x08u: case 0x09u: case 0x0Au: case 0x0Bu: case 0x0Cu:
-        return mirrored(rom_, kRomBase);
+        return mirrored(rom_, address & ~0x01FFFFFFu);
     case 0x0Du:
-        return InEepromWindow(address) ? nullptr : mirrored(rom_, kRomBase);
+        return InEepromWindow(address) ? nullptr : mirrored(rom_, address & ~0x01FFFFFFu);
     default:
         return nullptr;
     }
@@ -832,6 +832,66 @@ void MemoryBus::Write32(uint32_t address, uint32_t value) {
 }
 
 
+uint16_t MemoryBus::Read16Unaligned(uint32_t address) const {
+    if (address >= kSaveBase && address < kSaveEnd) {
+        return static_cast<uint16_t>(Read8(address) * 0x0101u);
+    }
+    return Read16(address & ~1u);
+}
+
+
+uint32_t MemoryBus::Read32Unaligned(uint32_t address) const {
+    if (address >= kSaveBase && address < kSaveEnd) {
+        return Read8(address) * 0x01010101u;
+    }
+    return Read32(address & ~3u);
+}
+
+
+void MemoryBus::Write16Unaligned(uint32_t address, uint16_t value) {
+    if (address >= kSaveBase && address < kSaveEnd) {
+        Write8(address, static_cast<uint8_t>((value >> ((address & 1u) * 8u)) & 0xFFu));
+        return;
+    }
+    Write16(address & ~1u, value);
+}
+
+
+void MemoryBus::Write32Unaligned(uint32_t address, uint32_t value) {
+    if (address >= kSaveBase && address < kSaveEnd) {
+        Write8(address, static_cast<uint8_t>((value >> ((address & 3u) * 8u)) & 0xFFu));
+        return;
+    }
+    Write32(address & ~3u, value);
+}
+
+
+uint16_t MemoryBus::Fetch16(uint32_t address) const {
+    if (address < kBiosSize && bios_loaded_) {
+        const uint32_t aligned = address & ~3u;
+        bios_latch_ = static_cast<uint32_t>(bios_[aligned]) |
+            (static_cast<uint32_t>(bios_[aligned + 1u]) << 8u) |
+            (static_cast<uint32_t>(bios_[aligned + 2u]) << 16u) |
+            (static_cast<uint32_t>(bios_[aligned + 3u]) << 24u);
+        return static_cast<uint16_t>(bios_[address & ~1u] | (static_cast<uint16_t>(bios_[(address & ~1u) + 1u]) << 8u));
+    }
+    return Read16(address);
+}
+
+
+uint32_t MemoryBus::Fetch32(uint32_t address) const {
+    if (address < kBiosSize && bios_loaded_) {
+        const uint32_t aligned = address & ~3u;
+        bios_latch_ = static_cast<uint32_t>(bios_[aligned]) |
+            (static_cast<uint32_t>(bios_[aligned + 1u]) << 8u) |
+            (static_cast<uint32_t>(bios_[aligned + 2u]) << 16u) |
+            (static_cast<uint32_t>(bios_[aligned + 3u]) << 24u);
+        return bios_latch_;
+    }
+    return Read32(address);
+}
+
+
 
 void MemoryBus::SyncState(core::StateStream& s) {
     s.Tag("GBMB");
@@ -857,6 +917,8 @@ void MemoryBus::SyncState(core::StateStream& s) {
     s.Value(dma_source_);
     s.Value(dma_destination_);
     s.Value(dma_count_);
+    s.Value(cpu_in_bios_);
+    s.Value(bios_latch_);
     apu_.SyncState(s);
     rtc_.SyncState(s);
     backup_.SyncState(s);

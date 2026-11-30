@@ -398,14 +398,14 @@ bool ArmCpu::ExecuteThumbInstruction(uint16_t instruction, uint32_t pc, uint32_t
             if (load) {
                 const uint32_t value = byte_transfer
                     ? bus_.Read8(address)
-                    : Ror(bus_.Read32(address & ~3u), (address & 3u) * 8u);
+                    : Ror(bus_.Read32Unaligned(address), (address & 3u) * 8u);
                 WriteThumbRegister(rd, value);
             } else {
                 const uint32_t value = ReadThumbRegister(rd, fetch_pc);
                 if (byte_transfer) {
                     bus_.Write8(address, static_cast<uint8_t>(value & 0xFFu));
                 } else {
-                    bus_.Write32(address & ~3u, value);
+                    bus_.Write32Unaligned(address, value);
                 }
             }
             cpu_.r[15] = next_pc;
@@ -416,7 +416,7 @@ bool ArmCpu::ExecuteThumbInstruction(uint16_t instruction, uint32_t pc, uint32_t
         switch (op) {
         case 0x0: { // STRH
             const uint16_t value = static_cast<uint16_t>(ReadThumbRegister(rd, fetch_pc) & 0xFFFFu);
-            bus_.Write16(address & ~1u, value);
+            bus_.Write16Unaligned(address, value);
             break;
         }
         case 0x1: { // LDSB
@@ -425,13 +425,19 @@ bool ArmCpu::ExecuteThumbInstruction(uint16_t instruction, uint32_t pc, uint32_t
             break;
         }
         case 0x2: { // LDRH
-            const uint32_t value = bus_.Read16(address & ~1u);
+            uint32_t value = bus_.Read16Unaligned(address);
+            if (!v5_ && (address & 1u) != 0u) {
+                value = Ror(value, 8u);
+            }
             WriteThumbRegister(rd, value);
             break;
         }
         case 0x3: { // LDSH
-            const int16_t value = static_cast<int16_t>(bus_.Read16(address & ~1u));
-            WriteThumbRegister(rd, static_cast<uint32_t>(static_cast<int32_t>(value)));
+            const uint16_t raw = bus_.Read16Unaligned(address);
+            const int32_t value = (!v5_ && (address & 1u) != 0u)
+                ? static_cast<int32_t>(static_cast<int8_t>(raw >> 8u))
+                : static_cast<int32_t>(static_cast<int16_t>(raw));
+            WriteThumbRegister(rd, static_cast<uint32_t>(value));
             break;
         }
         default:
@@ -453,14 +459,14 @@ bool ArmCpu::ExecuteThumbInstruction(uint16_t instruction, uint32_t pc, uint32_t
         if (load) {
             const uint32_t value = byte_transfer
                 ? bus_.Read8(address)
-                : Ror(bus_.Read32(address & ~3u), (address & 3u) * 8u);
+                : Ror(bus_.Read32Unaligned(address), (address & 3u) * 8u);
             WriteThumbRegister(rd, value);
         } else {
             const uint32_t value = ReadThumbRegister(rd, fetch_pc);
             if (byte_transfer) {
                 bus_.Write8(address, static_cast<uint8_t>(value & 0xFFu));
             } else {
-                bus_.Write32(address & ~3u, value);
+                bus_.Write32Unaligned(address, value);
             }
         }
         cpu_.r[15] = next_pc;
@@ -475,11 +481,14 @@ bool ArmCpu::ExecuteThumbInstruction(uint16_t instruction, uint32_t pc, uint32_t
         const uint32_t address = ReadThumbRegister(rn, fetch_pc) + (imm5 << 1u);
 
         if (load) {
-            const uint32_t value = bus_.Read16(address & ~1u);
+            uint32_t value = bus_.Read16Unaligned(address);
+            if (!v5_ && (address & 1u) != 0u) {
+                value = Ror(value, 8u);
+            }
             WriteThumbRegister(rd, value);
         } else {
             const uint16_t value = static_cast<uint16_t>(ReadThumbRegister(rd, fetch_pc) & 0xFFFFu);
-            bus_.Write16(address & ~1u, value);
+            bus_.Write16Unaligned(address, value);
         }
         cpu_.r[15] = next_pc;
         return true;
@@ -491,9 +500,9 @@ bool ArmCpu::ExecuteThumbInstruction(uint16_t instruction, uint32_t pc, uint32_t
         const uint32_t imm8 = instruction & 0xFFu;
         const uint32_t address = cpu_.r[13] + (imm8 << 2u);
         if (load) {
-            WriteThumbRegister(rd, Ror(bus_.Read32(address & ~3u), (address & 3u) * 8u));
+            WriteThumbRegister(rd, Ror(bus_.Read32Unaligned(address), (address & 3u) * 8u));
         } else {
-            bus_.Write32(address & ~3u, ReadThumbRegister(rd, fetch_pc));
+            bus_.Write32Unaligned(address, ReadThumbRegister(rd, fetch_pc));
         }
         cpu_.r[15] = next_pc;
         return true;
@@ -527,7 +536,22 @@ bool ArmCpu::ExecuteThumbInstruction(uint16_t instruction, uint32_t pc, uint32_t
             reg_list |= (1u << 14);
         }
         if (reg_list == 0u) {
-            return HandleUnsupportedArm(UnsupportedArmClass::Thumb, next_pc, error);
+            if (load) {
+                const uint32_t address = cpu_.r[13];
+                cpu_.r[13] += 0x40u;
+                if (!v5_) {
+                    LoadPcInterworking(bus_.Read32(address & ~3u));
+                } else {
+                    cpu_.r[15] = next_pc;
+                }
+            } else {
+                cpu_.r[13] -= 0x40u;
+                if (!v5_) {
+                    bus_.Write32(cpu_.r[13] & ~3u, fetch_pc + 2u);
+                }
+                cpu_.r[15] = next_pc;
+            }
+            return true;
         }
 
         uint32_t count = 0u;
@@ -580,7 +604,17 @@ bool ArmCpu::ExecuteThumbInstruction(uint16_t instruction, uint32_t pc, uint32_t
         const uint32_t rn = (instruction >> 8) & 0x7u;
         const uint32_t reg_list = instruction & 0xFFu;
         if (reg_list == 0u) {
-            return HandleUnsupportedArm(UnsupportedArmClass::Thumb, next_pc, error);
+            const uint32_t address = cpu_.r[rn];
+            cpu_.r[rn] += 0x40u;
+            if (!v5_) {
+                if (load) {
+                    LoadPcInterworking(bus_.Read32(address & ~3u));
+                    return true;
+                }
+                bus_.Write32(address & ~3u, fetch_pc + 2u);
+            }
+            cpu_.r[15] = next_pc;
+            return true;
         }
 
         uint32_t count = 0u;

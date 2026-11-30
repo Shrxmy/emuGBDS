@@ -50,8 +50,8 @@ public:
         uint64_t software_interrupt = 0;
     };
 
-    ArmCpu(IBus& bus, ICpuHost& host, ArmArchitecture architecture) noexcept
-        : bus_(bus), host_(host), v5_(architecture == ArmArchitecture::V5TE) {}
+    ArmCpu(IBus& bus, ICpuHost& host, ArmArchitecture architecture, bool prefetch_pipeline = false) noexcept
+        : bus_(bus), host_(host), v5_(architecture == ArmArchitecture::V5TE), prefetch_pipeline_(prefetch_pipeline) {}
     // Cycles the instructions since the last call took (at least 1 per instruction), and resets the count.
     uint32_t TakeCycles() noexcept { return bus_.TakeCycles(); }
     ArmCpu(const ArmCpu&) = delete;
@@ -162,9 +162,33 @@ private:
         uint8_t Read8(uint32_t address) const { ChargeRead(address, 1u); return bus_.Read8(address); }
         uint16_t Read16(uint32_t address) const { ChargeRead(address, 2u); return bus_.Read16(address); }
         uint32_t Read32(uint32_t address) const { ChargeRead(address, 4u); return bus_.Read32(address); }
+        uint16_t Read16Unaligned(uint32_t address) const {
+            ChargeRead(address & ~1u, 2u);
+            return (address & 1u) == 0u ? bus_.Read16(address) : bus_.Read16Unaligned(address);
+        }
+        uint32_t Read32Unaligned(uint32_t address) const {
+            ChargeRead(address & ~3u, 4u);
+            return (address & 3u) == 0u ? bus_.Read32(address) : bus_.Read32Unaligned(address);
+        }
         void Write8(uint32_t address, uint8_t value) { Charge(address, 1u, false); bus_.Write8(address, value); }
         void Write16(uint32_t address, uint16_t value) { Charge(address, 2u, false); bus_.Write16(address, value); }
         void Write32(uint32_t address, uint32_t value) { Charge(address, 4u, false); bus_.Write32(address, value); }
+        void Write16Unaligned(uint32_t address, uint16_t value) {
+            Charge(address & ~1u, 2u, false);
+            if ((address & 1u) == 0u) {
+                bus_.Write16(address, value);
+            } else {
+                bus_.Write16Unaligned(address, value);
+            }
+        }
+        void Write32Unaligned(uint32_t address, uint32_t value) {
+            Charge(address & ~3u, 4u, false);
+            if ((address & 3u) == 0u) {
+                bus_.Write32(address, value);
+            } else {
+                bus_.Write32Unaligned(address, value);
+            }
+        }
         uint16_t Fetch16(uint32_t address) const {
             loaded_ = false; // a new instruction
             Charge(address, 2u, true);
@@ -175,6 +199,12 @@ private:
             Charge(address, 4u, true);
             return bus_.Read32(address);
         }
+        void ChargeFetch(uint32_t address, uint32_t width) const {
+            loaded_ = false; // a new instruction
+            Charge(address, width, true);
+        }
+        uint16_t CodeFetch16(uint32_t address) const { return bus_.Fetch16(address); }
+        uint32_t CodeFetch32(uint32_t address) const { return bus_.Fetch32(address); }
         // A taken branch refills the pipeline: one more (sequential) opcode fetch at the target.
         void Refill(uint32_t target, uint32_t width) const { cycles_ += Cost(target + width, width, true, true); }
         void AddInternal(uint32_t cycles) const noexcept { cycles_ += cycles; }
@@ -230,8 +260,13 @@ private:
     TimedBus bus_;
     ICpuHost& host_;
     bool v5_ = false;
+    bool prefetch_pipeline_ = false;
     bool load_interworking_ = true;
     CpuState cpu_{};
+    std::array<uint32_t, 2> pipeline_{};
+    uint32_t pipeline_pc_ = 0u;
+    bool pipeline_thumb_ = false;
+    bool pipeline_valid_ = false;
     uint64_t trace_frame_ = 0;
     uint64_t unknown_arm_instruction_count_ = 0;
     UnsupportedArmStats unsupported_arm_stats_{};

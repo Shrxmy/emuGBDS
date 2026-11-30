@@ -25,6 +25,14 @@ public:
     virtual void Write8(uint32_t address, uint8_t value) = 0;
     virtual void Write16(uint32_t address, uint16_t value) = 0;
     virtual void Write32(uint32_t address, uint32_t value) = 0;
+    // Unaligned accesses preserve low address bits for 8-bit buses (GBA SRAM/FLASH); default aligns.
+    virtual uint16_t Read16Unaligned(uint32_t address) const { return Read16(address & ~1u); }
+    virtual uint32_t Read32Unaligned(uint32_t address) const { return Read32(address & ~3u); }
+    virtual void Write16Unaligned(uint32_t address, uint16_t value) { Write16(address & ~1u, value); }
+    virtual void Write32Unaligned(uint32_t address, uint32_t value) { Write32(address & ~3u, value); }
+    // Opcode fetch: buses with BIOS read protection override these to update the BIOS latch.
+    virtual uint16_t Fetch16(uint32_t address) const { return Read16(address); }
+    virtual uint32_t Fetch32(uint32_t address) const { return Read32(address); }
     // CPU clock cycles one access takes (GBATEK "Instruction Cycle Times": 1N or 1S plus the region's
     // waitstates). `width` is 1, 2 or 4 bytes; `sequential` continues the previous access; `code` is an
     // opcode fetch. Buses without a timing model cost 1 cycle per access.

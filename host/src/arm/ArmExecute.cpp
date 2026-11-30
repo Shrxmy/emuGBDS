@@ -12,14 +12,17 @@ bool ArmCpu::ExecuteArmDataProcessing(
     const uint32_t rn = (instruction >> 16) & 0xFu;
     const uint32_t rd = (instruction >> 12) & 0xFu;
 
+    const bool reg_shift = (instruction & 0x02000010u) == 0x00000010u;
+    const uint32_t operand_pc = reg_shift ? (fetch_pc + 4u) : fetch_pc;
+
     uint32_t operand2 = 0;
     bool shifter_carry = (cpu_.cpsr & (1u << 29)) != 0;
-    if (!DecodeArmOperand2(instruction, fetch_pc, operand2, shifter_carry)) {
+    if (!DecodeArmOperand2(instruction, operand_pc, operand2, shifter_carry)) {
         return false;
     }
 
-    const uint32_t operand1 = ReadArmRegister(rn, fetch_pc);
-    if ((instruction & 0x02000010u) == 0x00000010u) {
+    const uint32_t operand1 = ReadArmRegister(rn, operand_pc);
+    if (reg_shift) {
         bus_.AddInternal(1u); // shift by register: +1I
     }
 
@@ -129,7 +132,7 @@ bool ArmCpu::ExecuteArmDataProcessing(
         return false;
     }
 
-    if (set_flags) {
+    if (set_flags && rd != 15u) {
         cpu_.cpsr = (cpu_.cpsr & ~(1u << 31)) | ((result & 0x80000000u) ? (1u << 31) : 0u);
         cpu_.cpsr = (cpu_.cpsr & ~(1u << 30)) | ((result == 0) ? (1u << 30) : 0u);
 
@@ -141,26 +144,30 @@ bool ArmCpu::ExecuteArmDataProcessing(
         }
     }
 
-    if (write_result) {
+    if (rd == 15u && set_flags && ModeHasSpsr(CurrentMode())) {
         const uint32_t old_pc = cpu_.r[15];
-        if (rd == 15u && set_flags && ModeHasSpsr(CurrentMode())) {
-            const uint32_t mode_before_restore = CurrentMode();
-            const uint32_t spsr = ReadCurrentSpsr();
-            const uint32_t exception_lr = cpu_.r[14];
-            const uint32_t restored_pc = (spsr & kCpsrThumbBit) != 0u
+        const uint32_t mode_before_restore = CurrentMode();
+        const uint32_t spsr = ReadCurrentSpsr();
+        const uint32_t exception_lr = cpu_.r[14];
+        WriteCpsr(spsr);
+        if (write_result) {
+            cpu_.r[15] = (spsr & kCpsrThumbBit) != 0u
                 ? (result & ~1u)
                 : (result & ~3u);
-            WriteCpsr(spsr);
-            cpu_.r[15] = restored_pc;
             RecordPcFlowEvent("ARM.DP.PC", old_pc, cpu_.r[15], instruction, cpu_.cpsr, cpu_.r[14], cpu_.r[13], trace_frame_);
 #ifndef NDEBUG
             if (mode_before_restore == kCpuModeIrq) {
                 ReportFirstIrqReturn(trace_frame_, old_pc, instruction, cpu_.r[15], spsr, exception_lr);
             }
 #endif
-            return true;
+        } else {
+            cpu_.r[15] = next_pc;
         }
+        return true;
+    }
 
+    if (write_result) {
+        const uint32_t old_pc = cpu_.r[15];
         WriteArmRegister(rd, result);
         if (rd == 15u) {
             RecordPcFlowEvent("ARM.DP.PC", old_pc, cpu_.r[15], instruction, cpu_.cpsr, cpu_.r[14], cpu_.r[13], trace_frame_);
@@ -194,10 +201,8 @@ bool ArmCpu::ExecuteArmPsrTransfer(
         return true;
     }
 
-    const bool is_msr_reg = (instruction & 0x0DB0F010u) == 0x0120F000u;
-    const bool is_msr_imm =
-        ((instruction & 0x0FB00000u) == 0x03200000u) &&
-        (((instruction >> 12u) & 0xFu) == 0xFu);
+    const bool is_msr_reg = (instruction & 0x0FB0FFF0u) == 0x0120F000u;
+    const bool is_msr_imm = (instruction & 0x0FB0F000u) == 0x0320F000u;
     if (!is_msr_reg && !is_msr_imm) {
         return false;
     }
@@ -226,9 +231,6 @@ bool ArmCpu::ExecuteArmPsrTransfer(
     }
     if ((field_mask & 0x1u) != 0u) {
         byte_mask |= 0x000000FFu;
-    }
-    if (byte_mask == 0u) {
-        byte_mask = 0xF0000000u;
     }
 
     if (!CurrentModeIsPrivileged()) {
@@ -291,7 +293,7 @@ bool ArmCpu::ExecuteArmSingleDataTransfer(
         if (byte_transfer) {
             value = bus_.Read8(address);
         } else {
-            value = Ror(bus_.Read32(address & ~3u), (address & 3u) * 8u); // Misaligned LDR rotates.
+            value = Ror(bus_.Read32Unaligned(address), (address & 3u) * 8u); // Misaligned LDR rotates.
         }
 
         const uint32_t old_pc = cpu_.r[15];
@@ -302,21 +304,21 @@ bool ArmCpu::ExecuteArmSingleDataTransfer(
         }
         if (rd == 15u) {
             RecordPcFlowEvent("ARM.LDR.PC", old_pc, cpu_.r[15], instruction, cpu_.cpsr, cpu_.r[14], cpu_.r[13], trace_frame_);
-            if (!pre_index || write_back) {
+            if ((!pre_index || write_back) && rn != 15u) {
                 WriteArmRegister(rn, updated_base);
             }
             return true;
         }
     } else {
-        uint32_t value = ReadArmRegister(rd, fetch_pc);
+        uint32_t value = ReadArmRegister(rd, fetch_pc + 4u);
         if (byte_transfer) {
             bus_.Write8(address, static_cast<uint8_t>(value & 0xFFu));
         } else {
-            bus_.Write32(address & ~3u, value);
+            bus_.Write32Unaligned(address, value);
         }
     }
 
-    if (!pre_index || write_back) {
+    if ((!pre_index || write_back) && !(load && rd == rn)) {
         WriteArmRegister(rn, updated_base);
     }
 
@@ -373,13 +375,16 @@ bool ArmCpu::ExecuteArmHalfwordTransfer(
         if (op != 0x1u) {
             return false;
         }
-        const uint16_t value = static_cast<uint16_t>(ReadArmRegister(rd, fetch_pc) & 0xFFFFu);
-        bus_.Write16(address & ~1u, value);
+        const uint16_t value = static_cast<uint16_t>(ReadArmRegister(rd, fetch_pc + 4u) & 0xFFFFu);
+        bus_.Write16Unaligned(address, value);
     } else {
         uint32_t value = 0u;
         switch (op) {
         case 0x1u: // LDRH
-            value = bus_.Read16(address & ~1u);
+            value = bus_.Read16Unaligned(address);
+            if (!v5_ && (address & 1u) != 0u) {
+                value = Ror(value, 8u);
+            }
             break;
         case 0x2u: { // LDRSB
             const int8_t signed_byte = static_cast<int8_t>(bus_.Read8(address));
@@ -387,8 +392,11 @@ bool ArmCpu::ExecuteArmHalfwordTransfer(
             break;
         }
         case 0x3u: { // LDRSH
-            const int16_t signed_half = static_cast<int16_t>(bus_.Read16(address & ~1u));
-            value = static_cast<uint32_t>(static_cast<int32_t>(signed_half));
+            const uint16_t raw = bus_.Read16Unaligned(address);
+            const int32_t signed_val = (!v5_ && (address & 1u) != 0u)
+                ? static_cast<int32_t>(static_cast<int8_t>(raw >> 8u))
+                : static_cast<int32_t>(static_cast<int16_t>(raw));
+            value = static_cast<uint32_t>(signed_val);
             break;
         }
         default:
@@ -398,14 +406,14 @@ bool ArmCpu::ExecuteArmHalfwordTransfer(
         WriteArmRegister(rd, value);
         if (rd == 15u) {
             RecordPcFlowEvent("ARM.LDRH.PC", old_pc, cpu_.r[15], instruction, cpu_.cpsr, cpu_.r[14], cpu_.r[13], trace_frame_);
-            if (!pre_index || write_back) {
+            if ((!pre_index || write_back) && rn != 15u) {
                 WriteArmRegister(rn, updated_base);
             }
             return true;
         }
     }
 
-    if (!pre_index || write_back) {
+    if ((!pre_index || write_back) && !(load && rd == rn)) {
         WriteArmRegister(rn, updated_base);
     }
     cpu_.r[15] = next_pc;
@@ -510,8 +518,43 @@ bool ArmCpu::ExecuteArmBlockDataTransfer(
     const bool force_user_registers = psr_and_force_user &&
         CurrentModeIsPrivileged() && (reg_list & (1u << 15u)) == 0u;
 
+    const uint32_t base = ReadArmRegister(rn, fetch_pc);
     if (reg_list == 0u) {
-        return false;
+        // GBATEK: empty Rlist transfers R15 on ARMv4 only, and adjusts Rb by +/-40h on ARMv4-v5.
+        const uint32_t updated_base = add_offset ? (base + 0x40u) : (base - 0x40u);
+        const uint32_t transfer_address = add_offset
+            ? (pre_index ? (base + 4u) : base)
+            : (pre_index ? updated_base : (updated_base + 4u));
+        bool loaded_pc = false;
+        uint32_t loaded_pc_value = 0u;
+        const uint32_t old_pc = cpu_.r[15];
+        if (!v5_) {
+            if (load) {
+                loaded_pc = true;
+                loaded_pc_value = bus_.Read32(transfer_address & ~3u);
+            } else {
+                bus_.Write32(transfer_address & ~3u, fetch_pc + 4u);
+            }
+        }
+        if (write_back) {
+            WriteArmRegister(rn, updated_base);
+        }
+        if (loaded_pc) {
+            if (psr_and_force_user && ModeHasSpsr(CurrentMode())) {
+                const uint32_t restored_cpsr = ReadCurrentSpsr();
+                const uint32_t restored_pc = (restored_cpsr & kCpsrThumbBit) != 0u
+                    ? (loaded_pc_value & ~1u)
+                    : (loaded_pc_value & ~3u);
+                WriteCpsr(restored_cpsr);
+                cpu_.r[15] = restored_pc;
+            } else {
+                LoadPcInterworking(loaded_pc_value);
+            }
+            RecordPcFlowEvent("ARM.LDM.PC", old_pc, cpu_.r[15], instruction, cpu_.cpsr, cpu_.r[14], cpu_.r[13], trace_frame_);
+        } else {
+            cpu_.r[15] = next_pc;
+        }
+        return true;
     }
 
     uint32_t reg_count = 0;
@@ -521,7 +564,6 @@ bool ArmCpu::ExecuteArmBlockDataTransfer(
         }
     }
 
-    const uint32_t base = ReadArmRegister(rn, fetch_pc);
     uint32_t start_address = base;
     uint32_t updated_base = base;
 
@@ -554,8 +596,8 @@ bool ArmCpu::ExecuteArmBlockDataTransfer(
             }
         } else {
             uint32_t value = force_user_registers
-                ? ReadArmUserRegister(reg, fetch_pc)
-                : ReadArmRegister(reg, fetch_pc);
+                ? ReadArmUserRegister(reg, fetch_pc + 4u)
+                : ReadArmRegister(reg, fetch_pc + 4u);
             // ARMv4 stores the written-back base unless the base is the first listed register.
             if (!v5_ && write_back && reg == rn && (reg_list & ((1u << rn) - 1u)) != 0u) {
                 value = updated_base;
@@ -611,8 +653,8 @@ bool ArmCpu::ExecuteArmSwap(uint32_t instruction, uint32_t next_pc) {
         loaded = bus_.Read8(address);
         bus_.Write8(address, static_cast<uint8_t>(source & 0xFFu));
     } else {
-        loaded = Ror(bus_.Read32(address & ~3u), (address & 3u) * 8u);
-        bus_.Write32(address & ~3u, source);
+        loaded = Ror(bus_.Read32Unaligned(address), (address & 3u) * 8u);
+        bus_.Write32Unaligned(address, source);
     }
     WriteArmRegister(rd, loaded);
     cpu_.r[15] = next_pc;

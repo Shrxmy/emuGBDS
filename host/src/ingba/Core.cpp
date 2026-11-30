@@ -71,6 +71,7 @@ bool Core::RunFrame(std::string& error) {
 #endif
             cpu_.state().thumb = (cpu_.state().cpsr & arm::kCpsrThumbBit) != 0u;
             ServicePendingInterrupts();
+            bus_.SetCpuInBios(cpu_.state().r[15] < kBiosSize);
             if (!cpu_.Step(error)) {
                 return false;
             }
@@ -158,9 +159,22 @@ bool Core::FlushSave(std::string& error) {
 bool Core::Reset(std::string& error) {
     (void)error;
     cpu_.Reset();
-    cpu_.state().cpsr = 0x000000D3u;
     cpu_.state().thumb = false;
-    cpu_.state().r[15] = bus_.HasBios() ? kBiosBase : kRomBase;
+    if (bus_.HasBios()) {
+        cpu_.state().cpsr = 0x000000D3u;
+        cpu_.state().r[15] = kBiosBase;
+        bus_.SetCpuInBios(true);
+        bus_.SetBiosLatch(0u);
+    } else {
+        cpu_.state().cpsr = 0x0000001Fu;
+        cpu_.state().r[13] = 0x03007F00u;
+        cpu_.state().banked_r13_r14_usr[0] = 0x03007F00u;
+        cpu_.state().banked_r13_r14_irq[0] = 0x03007FA0u;
+        cpu_.state().banked_r13_r14_svc[0] = 0x03007FE0u;
+        cpu_.state().r[15] = kRomBase;
+        bus_.SetCpuInBios(false);
+        bus_.SetBiosLatch(0xE129F000u);
+    }
     last_unsupported_swi_ = 0u;
     halted_ = false;
     bus_.ConsumeHaltRequest();
@@ -171,7 +185,7 @@ bool Core::Reset(std::string& error) {
     cycle_carry_ = 0;
     bus_.ApplyKeyInputMasks(0u, 0x03FFu);
     bus_.Write16(kWaitCntAddress, 0x4317u);
-    bus_.Write8(kPostFlgAddress, 0x00u);
+    bus_.Write8(kPostFlgAddress, bus_.HasBios() ? 0x00u : 0x01u);
     bus_.SetLcdStatus(0u, false, false, true);
 #ifndef NDEBUG
     arm::ResetPcDebugTrace();

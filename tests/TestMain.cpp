@@ -257,7 +257,7 @@ uint32_t EncodeLdmiaUser(uint32_t rn, uint32_t reg_list) {
 }
 
 uint32_t EncodeSwi(uint8_t imm8) {
-    return 0xEF000000u | static_cast<uint32_t>(imm8);
+    return 0xEF000000u | (static_cast<uint32_t>(imm8) << 16u);
 }
 
 uint32_t EncodeBranchRelativeWords(int32_t relative_words) {
@@ -691,6 +691,34 @@ void TestIngbaCoreRunFrame(TestContext& t) {
     t.Expect(core.IsRunning(), "ingba core remains running after smoke frame");
 }
 
+void TestIngbaDirectBootState(TestContext& t) {
+    const auto dir = MakeTempRoot() / "ingba-direct-boot-state";
+    std::filesystem::create_directories(dir);
+    const auto gba_rom = dir / "stack_boot.gba";
+
+    std::vector<uint8_t> rom = BuildSyntheticGbaRom();
+    WriteWordLe(rom, 0x00u, 0xEB000001u); // BL 0x0800000C
+    WriteWordLe(rom, 0x04u, EncodeMovImm(0u, 0x42u));
+    WriteWordLe(rom, 0x08u, 0xEAFFFFFEu); // B .
+    WriteWordLe(rom, 0x0Cu, 0xE92D4001u); // STMFD SP!, {r0, lr}
+    WriteWordLe(rom, 0x10u, 0xE8BD8001u); // LDMFD SP!, {r0, pc}
+    WriteFile(gba_rom, rom);
+
+    emugbds::ingba::Core core;
+    std::string error;
+    t.Expect(core.Initialize(error), "ingba core initializes for direct boot");
+    t.Expect(core.LoadRom(gba_rom, error), "ingba core loads direct boot ROM");
+    t.Expect(core.cpu().cpsr == 0x0000001Fu, "ingba direct boot enters System mode");
+    t.Expect(core.cpu().r[13] == 0x03007F00u, "ingba direct boot sets SP_usr to 0x03007F00");
+    t.Expect(core.cpu().banked_r13_r14_irq[0] == 0x03007FA0u, "ingba direct boot sets SP_irq to 0x03007FA0");
+    t.Expect(core.cpu().banked_r13_r14_svc[0] == 0x03007FE0u, "ingba direct boot sets SP_svc to 0x03007FE0");
+    t.Expect(core.bus().Read8(0x04000300u) == 0x01u, "ingba direct boot sets POSTFLG");
+
+    t.Expect(core.RunFrame(error), "ingba direct boot runs stack call without runaway");
+    t.Expect(core.cpu().r[15] == kGbaRomBase + 0x08u, "ingba direct boot returns from subroutine via stack");
+    t.Expect(core.cpu().r[0] == 0x42u, "ingba direct boot reaches instruction after BL");
+}
+
 void TestIngbaCpuFiqBanking(TestContext& t) {
     const auto dir = MakeTempRoot() / "ingba-cpu-fiq-banking";
     std::filesystem::create_directories(dir);
@@ -982,7 +1010,8 @@ struct ArmCpuHarness final : emugbds::arm::ICpuHost {
         void Write32(uint32_t a, uint32_t v) override { Write16(a, static_cast<uint16_t>(v)); Write16(a + 2u, static_cast<uint16_t>(v >> 16u)); }
     };
 
-    explicit ArmCpuHarness(emugbds::arm::ArmArchitecture architecture) : cpu(bus, *this, architecture) {
+    explicit ArmCpuHarness(emugbds::arm::ArmArchitecture architecture, bool prefetch_pipeline = false)
+        : cpu(bus, *this, architecture, prefetch_pipeline) {
         cpu.Reset(); // System mode, ARM state, PC = 0.
     }
     bool OnSoftwareInterrupt(uint8_t, uint32_t, bool, std::string&) override { return false; }
@@ -1014,6 +1043,87 @@ struct ArmCpuHarness final : emugbds::arm::ICpuHost {
     uint32_t cp15_read_value = 0x00012000u;
     uint32_t cp15_written = 0u;
 };
+
+void TestArmV4EdgeCasesAndPipeline(TestContext& t) {
+    using namespace emugbds::arm;
+
+    // MSR immediate updates flags instead of misdecoding as MSR register.
+    ArmCpuHarness msr(ArmArchitecture::V4T);
+    msr.s().r[1] = 0u;
+    msr.Arm({
+        0xE328F101u, // MSR CPSR_f, #0x40000000 (Z=1)
+        0xE3A00000u, // MOV r0, #0
+        0xE1A0001Fu, // MOV r0, PC, LSL r0 -> PC+12 (0x14)
+    });
+    msr.Run(3u);
+    t.Expect((msr.s().cpsr & (1u << 30u)) != 0u, "ARM MSR immediate sets Z flag");
+    t.Expect(msr.s().r[0] == 0x14u, "ARM data processing register shift reads PC+12");
+
+    // CMP with Rd=15 and S=1 copies SPSR to CPSR without branching.
+    ArmCpuHarness cmpp(ArmArchitecture::V4T);
+    cmpp.Arm({
+        0xE329F011u, // MSR CPSR_fc, #0x11 (FIQ)
+        0xE369F01Fu, // MSR SPSR_fc, #0x1F (System)
+        0xE15FF000u, // CMPP PC, r0
+        0xE3A00055u, // MOV r0, #0x55
+    });
+    cmpp.Run(4u);
+    t.Expect((cmpp.s().cpsr & 0x1Fu) == 0x1Fu, "ARM CMPP restores mode from SPSR");
+    t.Expect(cmpp.s().r[0] == 0x55u, "ARM CMPP continues sequentially to next instruction");
+
+    // LDR writeback with Rd == Rn keeps the loaded value; ARMv4 misaligned LDRH rotates by 8.
+    ArmCpuHarness mem(ArmArchitecture::V4T);
+    mem.bus.Write32(0x1000u, 0x00000020u);
+    mem.bus.Write16(0x1010u, 0x00FFu);
+    mem.s().r[0] = 0x0FFCu;
+    mem.s().r[1] = 0x1011u;
+    mem.Arm({
+        0xE5B00004u, // LDR r0, [r0, #4]!
+        0xE1D120B0u, // LDRH r2, [r1] (odd address -> ROR 8)
+    });
+    mem.Run(2u);
+    t.Expect(mem.s().r[0] == 0x20u, "ARM LDR writeback with Rd==Rn keeps loaded value");
+    t.Expect(mem.s().r[2] == 0xFF000000u, "ARMv4 misaligned LDRH rotates by 8");
+
+    // Empty Rlist on ARMv4 LDMIA loads PC and increments base by 0x40.
+    ArmCpuHarness ldm(ArmArchitecture::V4T);
+    ldm.bus.Write32(0x1000u, 0x00000020u);
+    ldm.s().r[0] = 0x1000u;
+    ldm.Arm({0xE8B00000u}); // LDMIA r0!, {}
+    ldm.Run(1u);
+    t.Expect(ldm.s().r[0] == 0x1040u && ldm.s().r[15] == 0x20u, "ARMv4 empty LDMIA loads PC and adds 0x40 to base");
+
+    // 3-stage pipeline executes already-fetched instruction after STR overwrites PC+8.
+    ArmCpuHarness pipe(ArmArchitecture::V4T, true);
+    pipe.s().r[0] = 0x08u;
+    pipe.s().r[1] = 0u;
+    pipe.Arm({
+        0xE5801000u, // STR r1, [0x08] (overwrites instruction at PC+8 with 0)
+        0xE1A00000u, // NOP
+        0xE3A02077u, // MOV r2, #0x77 (already prefetched before STR executes)
+    });
+    pipe.Run(3u);
+    t.Expect(pipe.s().r[2] == 0x77u, "ARM 3-stage pipeline executes prefetched instruction at PC+8");
+
+    // GBA bus: Wait State 1/2 mirrors ignore non-power-of-2 ROM size, and unaligned STRH writes the selected SRAM byte.
+    const auto dir = MakeTempRoot() / "ingba-sram-ws-mirror";
+    std::filesystem::create_directories(dir);
+    const auto rom_path = dir / "small.gba";
+    std::vector<uint8_t> rom(300u, 0u);
+    std::memcpy(rom.data() + 0x100u, "SRAM_V113   ", 12u);
+    rom[0x44u] = 0xABu;
+    WriteFile(rom_path, rom);
+    std::filesystem::remove(dir / "small.sav");
+    emugbds::ingba::MemoryBus gba_bus;
+    std::string error;
+    t.Expect(gba_bus.LoadRom(rom_path, error), "small ROM loads for WS mirror and SRAM bus test");
+    t.Expect(gba_bus.Read8(0x0A000044u) == 0xABu && gba_bus.Read8(0x0C000044u) == 0xABu,
+        "ROM Wait State 1 and 2 mirror offset within 32 MiB window");
+    gba_bus.Write16Unaligned(0x0E000001u, 0xAABBu);
+    gba_bus.Write32Unaligned(0x0E000003u, 0x11223344u);
+    t.Expect(gba_bus.Read8(0x0E000001u) == 0xAAu && gba_bus.Read8(0x0E000003u) == 0x11u,
+        "unaligned 16/32-bit SRAM writes select rotated byte");
+}
 
 constexpr uint32_t kQFlag = 1u << 27u;
 
@@ -5244,7 +5354,7 @@ int RunUnitTests() {
         void (*fn)(TestContext&);
     };
 
-    const std::array<NamedTest, 86> tests = {{
+    const std::array<NamedTest, 88> tests = {{
         {"frontend_settings", &TestFrontendSettings},
         {"arm_v5_clz_and_saturation", &TestArmV5ClzAndSaturation},
         {"arm_v5_halfword_multiplies", &TestArmV5HalfwordMultiplies},
@@ -5256,6 +5366,8 @@ int RunUnitTests() {
         {"ingba_backup", &TestIngbaBackup},
         {"ingba_cart_rtc", &TestIngbaCartRtc},
         {"ingba_core_run_frame", &TestIngbaCoreRunFrame},
+        {"ingba_direct_boot_state", &TestIngbaDirectBootState},
+        {"arm_v4_edge_cases_and_pipeline", &TestArmV4EdgeCasesAndPipeline},
         {"ingba_cpu_fiq_banking", &TestIngbaCpuFiqBanking},
         {"ingba_fiq_user_bank_transfers", &TestIngbaFiqUserBankTransfers},
         {"ingba_irq_wakes_halt", &TestIngbaIrqWakesHalt},

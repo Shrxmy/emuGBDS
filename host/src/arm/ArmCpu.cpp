@@ -7,6 +7,10 @@ namespace emugbds::arm {
 
 void ArmCpu::Reset() noexcept {
     cpu_ = {};
+    pipeline_ = {};
+    pipeline_pc_ = 0u;
+    pipeline_thumb_ = false;
+    pipeline_valid_ = false;
     unknown_arm_instruction_count_ = 0;
     unsupported_arm_stats_ = {};
 }
@@ -16,9 +20,11 @@ bool ArmCpu::Step(std::string& error) {
     const uint32_t pc = cpu_.r[15];
     const uint32_t width = (cpu_.cpsr & kCpsrThumbBit) != 0u ? 2u : 4u;
     const bool ok = ExecuteNext(error);
-    if (cpu_.r[15] != pc + width) {
+    const uint32_t next_width = (cpu_.cpsr & kCpsrThumbBit) != 0u ? 2u : 4u;
+    if (cpu_.r[15] != pc + width || (prefetch_pipeline_ && next_width != width)) {
+        pipeline_valid_ = false;
         // Jumps (branches, PC loads, exceptions) refill the pipeline: B/BL/SWI are 2S+1N.
-        bus_.Refill(cpu_.r[15], (cpu_.cpsr & kCpsrThumbBit) != 0u ? 2u : 4u);
+        bus_.Refill(cpu_.r[15], next_width);
     }
     return ok;
 }
@@ -26,18 +32,46 @@ bool ArmCpu::Step(std::string& error) {
 
 bool ArmCpu::ExecuteNext(std::string& error) {
     cpu_.thumb = (cpu_.cpsr & kCpsrThumbBit) != 0u;
+    const uint32_t pc = cpu_.r[15];
 
-    if (cpu_.thumb) {
-        const uint16_t instruction = bus_.Fetch16(cpu_.r[15]);
-        const uint32_t pc = cpu_.r[15];
-        const uint32_t fetch_pc = pc + 4u;
-        return ExecuteThumbInstruction(instruction, pc, fetch_pc, error);
+    uint32_t instruction = 0u;
+    if (!prefetch_pipeline_) {
+        if (cpu_.thumb) {
+            const uint16_t thumb_instruction = bus_.Fetch16(pc);
+            return ExecuteThumbInstruction(thumb_instruction, pc, pc + 4u, error);
+        }
+        instruction = bus_.Fetch32(pc);
+    } else {
+        const uint32_t width = cpu_.thumb ? 2u : 4u;
+        if (!pipeline_valid_ || pipeline_pc_ != pc || pipeline_thumb_ != cpu_.thumb) {
+            if (cpu_.thumb) {
+                pipeline_[0] = bus_.CodeFetch16(pc);
+                pipeline_[1] = bus_.CodeFetch16(pc + 2u);
+            } else {
+                pipeline_[0] = bus_.CodeFetch32(pc);
+                pipeline_[1] = bus_.CodeFetch32(pc + 4u);
+            }
+            pipeline_pc_ = pc;
+            pipeline_thumb_ = cpu_.thumb;
+            pipeline_valid_ = true;
+        }
+
+        instruction = pipeline_[0];
+        bus_.ChargeFetch(pc, width);
+        const uint32_t prefetched = cpu_.thumb
+            ? static_cast<uint32_t>(bus_.CodeFetch16(pc + 4u))
+            : bus_.CodeFetch32(pc + 8u);
+        pipeline_[0] = pipeline_[1];
+        pipeline_[1] = prefetched;
+        pipeline_pc_ = pc + width;
+
+        if (cpu_.thumb) {
+            return ExecuteThumbInstruction(static_cast<uint16_t>(instruction), pc, pc + 4u, error);
+        }
     }
 
-    const uint32_t pc = cpu_.r[15];
-    const uint32_t fetch_pc = pc + 8;
-    const uint32_t instruction = bus_.Fetch32(pc);
-    const uint32_t next_pc = pc + 4;
+    const uint32_t fetch_pc = pc + 8u;
+    const uint32_t next_pc = pc + 4u;
 
     if (v5_ && (instruction >> 28u) == 0xFu) {
         return ExecuteArmUnconditional(instruction, fetch_pc, next_pc, error); // ARMv4 treats cond=1111 as never.
@@ -91,12 +125,9 @@ bool ArmCpu::ExecuteNext(std::string& error) {
         if ((instruction & 0x0FB00FF0u) == 0x01000090u) {
             return ExecuteArmSwap(instruction, next_pc);
         }
-        const bool maybe_msr_imm =
-            ((instruction & 0x0FB00000u) == 0x03200000u) &&
-            (((instruction >> 12u) & 0xFu) == 0xFu);
-        if ((instruction & 0x0F900FF0u) == 0x01000000u || // MRS
-            (instruction & 0x0DB0F000u) == 0x0120F000u || // MSR register
-            maybe_msr_imm) { // MSR immediate
+        if ((instruction & 0x0FBF0FFFu) == 0x010F0000u || // MRS
+            (instruction & 0x0FB0FFF0u) == 0x0120F000u || // MSR register
+            (instruction & 0x0FB0F000u) == 0x0320F000u) { // MSR immediate
             if (ExecuteArmPsrTransfer(instruction, fetch_pc, next_pc, error)) {
                 return true;
             }
@@ -713,6 +744,7 @@ void ArmCpu::EnterException(
     cpu_.r[14] = return_address;
     const uint32_t old_pc = cpu_.r[15];
     cpu_.r[15] = handler_thumb ? (handler_address & ~1u) : (handler_address & ~3u);
+    pipeline_valid_ = false;
 #ifndef NDEBUG
     const char* site = "EXC";
     if (target_mode == kCpuModeIrq) {
@@ -754,6 +786,9 @@ void ArmCpu::SyncState(core::StateStream& s) {
     s.Tag("ARM_");
     s.Value(cpu_);
     s.Require(IsValidCpuMode(cpu_.cpsr & 0x1Fu));
+    if (s.loading()) {
+        pipeline_valid_ = false;
+    }
 }
 
 } // namespace emugbds::arm
