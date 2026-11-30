@@ -1,21 +1,5 @@
 # Changelog
 
-## Unreleased
-
-DS
-- Built-in DS BIOS and firmware for direct boot: DS games opened with File > Open ROM run without
-  `biosnds7.bin`, `biosnds9.bin`, or `dsfirmware.bin` (real dumps are still needed for the DS menu
-  and starting GBA games from it).
-- Second window keeps DS firmware and Slot-2 saves in memory instead of overwriting them.
-
-App
-- Clear error naming the files and folder when the DS menu lacks the DS BIOS or firmware.
-- Dialogs open centered and stay inside the app window.
-
-Project
-- Headless smoke-test script (`tools/smoke-test.py`).
-- GitHub Actions CI building and testing on Windows.
-
 ## 0.4.0
 
 DS wireless
@@ -24,7 +8,8 @@ DS wireless
   PC. Pictochat works, and Pokemon Black's Union Room with battles and trades. Settings > Local
   wireless between windows (DS) turns it off. See the README for how to set up two players.
 - Two windows on the same DS ROM no longer overwrite each other's save: the second one says so
-  and keeps its in-game saves in memory.
+  and keeps its in-game saves in memory. The same goes for the DS firmware save and a Slot-2
+  cartridge used in two windows.
 
 DS graphics and sound
 - 3D: edge marking (cel-shaded outlines), fog, anti-aliasing, and shadow polygons, with no dark
@@ -36,6 +21,9 @@ DS graphics and sound
   microphone (DS) to pass your real microphone through.
 
 DS games
+- Built-in DS BIOS and firmware: games opened with File > Open ROM run without `biosnds7.bin`,
+  `biosnds9.bin` or `dsfirmware.bin` (your own dumps are still needed for the real DS menu and
+  for starting GBA games from it). The DS menu now says which files are missing.
 - Cartridges with an infrared port (Pokemon HeartGold/SoulSilver, Black/White, Black 2/White 2)
   can reach their save; they no longer say the save data could not be accessed.
 - Direct boot (File > Open ROM) sets the post-boot flag as the BIOS does; Pokemon Black/White no
@@ -45,7 +33,11 @@ GBA and DS
 - Save states: Emulation > Save state / Load state, or F5 / F7. One state per game in `states\`
   next to the exe; loading one never rolls back the game's save file.
 - `--load-state <file>` starts a headless run from a state.
-- Release builds use profile-guided optimization: about 15-20% faster in the DS scenes measured.
+- Settings and other dialogs are separate windows you can drag outside the emulator window (the
+  app now draws with OpenGL).
+- Release builds use profile-guided optimization: about 15-25% faster in the scenes measured.
+- `tools/smoke-test.py` boots every game in `roms/` headless (on copies) and checks it draws; CI
+  builds and tests every push on Windows.
 
 ## 0.3.0
 
