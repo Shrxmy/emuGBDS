@@ -147,9 +147,13 @@ bool ArmCpu::HandleUnsupportedArm(UnsupportedArmClass unsupported_class, uint32_
     RecordUnsupportedArm(unsupported_class);
     cpu_.r[15] = next_pc;
     if (unknown_arm_instruction_count_ > 10'000'000u) {
-        error = "In-house GBA core halted due to unsupported instruction volume (top class: " +
-            std::string(DominantUnsupportedClassName()) +
+        const std::string top_class = DominantUnsupportedClassName();
+        error = "CPU halted: too many unsupported instructions (top class: " +
+            top_class +
             ", total=" + std::to_string(unknown_arm_instruction_count_) + ")";
+        if (top_class == "software-interrupt") {
+            error += "; this usually means the BIOS file is missing";
+        }
         return false;
     }
     return true;

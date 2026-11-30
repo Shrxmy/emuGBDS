@@ -515,6 +515,14 @@ void App::ResolvePaths(runtime::BootConfig& config) const {
 
 
 void App::Boot(const runtime::BootConfig& config) {
+    const bool ds_boot = config.mode_hint == core::ModeHint::DS ||
+        (config.mode_hint == core::ModeHint::Auto && config.nds_rom_path.has_value());
+    if (ds_boot && (!config.nds_bios7_path.has_value() || !config.nds_bios9_path.has_value())) {
+        ShowError(
+            "DS games need both DS BIOS files (biosnds7.bin and biosnds9.bin). "
+            "Put them in bios\\nds-bios\\ next to emugbds.exe, or set them in Settings > BIOS & boot.");
+        return;
+    }
     // The old session goes first: it writes its save file before the new one reads it. Its
     // cartridges stay in the slots, so a boot that fails does not lose them.
     if (DsSession()) {
@@ -531,8 +539,6 @@ void App::Boot(const runtime::BootConfig& config) {
     runtime::BootConfig boot = config;
     boot.local_wireless = settings_.local_wireless;
     // shortcut: GBA-mode games opened in two windows are not guarded yet.
-    const bool ds_boot = boot.mode_hint == core::ModeHint::DS ||
-        (boot.mode_hint == core::ModeHint::Auto && boot.nds_rom_path.has_value());
     const auto acquire_lock = [](core::FileLock& lock, std::filesystem::path& held,
                                  const std::optional<std::filesystem::path>& source) {
         std::filesystem::path wanted;
