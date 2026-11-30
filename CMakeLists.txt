@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.20)
 
 # The one place the version lives: shown by --version, the window title, and Help > About.
-project(emuGBDS VERSION 0.3.0 LANGUAGES C CXX)
+project(emuGBDS VERSION 0.4.0 LANGUAGES C CXX)
 
 # Link the C runtime statically so the released exe runs without the VC++ redistributable.
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
@@ -126,6 +126,14 @@ add_executable(emugbds
 
 target_include_directories(emugbds PRIVATE host/include)
 target_compile_definitions(emugbds PRIVATE EMUGBDS_VERSION="${PROJECT_VERSION}")
+# Profile-guided optimization for release builds: tools/build-release.ps1 sets these.
+set(EMUGBDS_PGO "" CACHE STRING "gen = instrument, use = optimize with the profile, empty = off")
+set(EMUGBDS_PGD "" CACHE FILEPATH "The profile database for EMUGBDS_PGO")
+if(MSVC AND EMUGBDS_PGO STREQUAL "gen")
+    target_link_options(emugbds PRIVATE /LTCG "/GENPROFILE:PGD=${EMUGBDS_PGD}")
+elseif(MSVC AND EMUGBDS_PGO STREQUAL "use")
+    target_link_options(emugbds PRIVATE /LTCG "/USEPROFILE:PGD=${EMUGBDS_PGD}")
+endif()
 if(WIN32)
     target_sources(emugbds PRIVATE host/src/app.rc) # application icon
 endif()
@@ -205,6 +213,13 @@ if(BUILD_TESTING)
     set_tests_properties(cli_gba_smoke PROPERTIES
         FIXTURES_REQUIRED EMUGBDS_CLI_FIXTURES
         PASS_REGULAR_EXPRESSION "Completed 3 frame\\(s\\) in mode GBA\\.")
+
+    add_test(
+        NAME cli_load_state_missing
+        COMMAND emugbds "${EMUGBDS_TEST_FIXTURE_DIR}/test.gba" --load-state "${EMUGBDS_TEST_FIXTURE_DIR}/no-such.state" --frames 1)
+    set_tests_properties(cli_load_state_missing PROPERTIES
+        FIXTURES_REQUIRED EMUGBDS_CLI_FIXTURES
+        PASS_REGULAR_EXPRESSION "Could not load the state")
 
     add_test(
         NAME cli_ds_slot2_transition

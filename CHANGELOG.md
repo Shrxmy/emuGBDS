@@ -1,25 +1,35 @@
 # Changelog
 
-## Unreleased
+## 0.4.0
 
-- DS wifi hardware: the MAC registers, interrupts, timers, beacons, transmit/receive buffers and
-  power states are emulated (local wireless step 1). Pictochat can search for rooms and host one;
-  nothing else is on the air yet, so no other console is found.
-- DS 3D: no dark speckles along the seams of anti-aliased models (Pokemon Black/White title).
-- Faster DS 3D: the picture renders on a second thread alongside the CPUs (same result), and
-  hidden pixels skip shading; Pokemon Black's title screen went from ~59 to ~77 fps headless.
-- DS microphone: hold V (or click the left stick) to blow into it, or turn on Settings > Use PC
+DS wireless
+- Local wireless between emulator windows on one PC: the wifi chip is emulated (beacons, transmit
+  and receive, multiplay, radio channels) and frames travel over 127.0.0.1, so nothing leaves the
+  PC. Pictochat works, and Pokemon Black's Union Room with battles and trades. Settings > Local
+  wireless between windows (DS) turns it off. See the README for how to set up two players.
+- Two windows on the same DS ROM no longer overwrite each other's save: the second one says so
+  and keeps its in-game saves in memory.
+
+DS graphics and sound
+- 3D: edge marking (cel-shaded outlines), fog, anti-aliasing, and shadow polygons, with no dark
+  speckles along the seams of anti-aliased models.
+- 3D renders on a second thread alongside the CPUs (same result), and hidden pixels skip shading.
+- 2D: mosaic for BGs and OBJs, and main memory display mode (bitmaps streamed from main RAM by
+  DMA, e.g. for video), also as display capture source B.
+- Microphone: hold V (or click the left stick) to blow into it, or turn on Settings > Use PC
   microphone (DS) to pass your real microphone through.
-- DS 2D: main memory display mode (bitmaps streamed from main RAM by DMA, e.g. for video), also
-  as display capture source B.
-- DS 2D: mosaic for BGs (text and affine) and OBJs.
-- DS: direct boot (File > Open ROM) sets the post-boot flag as the BIOS does; Pokemon Black/White
-  no longer stop on a white screen when opened directly.
-- Save states for GBA and DS games: Emulation > Save state / Load state, or F5 / F7. One state
-  per game in `states\` next to the exe; loading one never rolls back the game's save file.
-- DS 3D: edge marking (cel-shaded outlines), fog, anti-aliasing, and shadow polygons.
-- DS: games whose cartridge has an infrared port (Pokemon HeartGold/SoulSilver, Black/White,
-  Black 2/White 2) can reach their save; they no longer say the save data could not be accessed.
+
+DS games
+- Cartridges with an infrared port (Pokemon HeartGold/SoulSilver, Black/White, Black 2/White 2)
+  can reach their save; they no longer say the save data could not be accessed.
+- Direct boot (File > Open ROM) sets the post-boot flag as the BIOS does; Pokemon Black/White no
+  longer stop on a white screen when opened directly.
+
+GBA and DS
+- Save states: Emulation > Save state / Load state, or F5 / F7. One state per game in `states\`
+  next to the exe; loading one never rolls back the game's save file.
+- `--load-state <file>` starts a headless run from a state.
+- Release builds use profile-guided optimization: about 15-20% faster in the DS scenes measured.
 
 ## 0.3.0
 

@@ -29,6 +29,7 @@ constexpr size_t kMaxFrameBytes = 2400u;   // larger than any 802.11 frame the D
 constexpr size_t kMaxDatagram = 60000u;
 constexpr size_t kMaxQueuedQuanta = 64u;
 constexpr uint32_t kDiscoveryQuanta = 64u; // the whole port range hears from us this often
+constexpr int64_t kSpinUs = 300;           // before sleeping on the socket
 
 void Put16(std::vector<uint8_t>& out, uint32_t value) {
     out.push_back(static_cast<uint8_t>(value));
@@ -233,7 +234,9 @@ void UdpWifiLink::Exchange(const MacAddress& mac, std::vector<WifiPacket>& sent,
     }
     ReadPending(0);
     // Wait (bounded) for one quantum from each console we are keeping in step with.
-    const Clock::time_point deadline = Clock::now() + std::chrono::milliseconds(kWaitMs);
+    const Clock::time_point start = Clock::now();
+    const Clock::time_point deadline = start + std::chrono::milliseconds(kWaitMs);
+    const Clock::time_point spin_until = start + std::chrono::microseconds(kSpinUs);
     for (;;) {
         bool waiting = false;
         for (const Peer& peer : peers_) {
@@ -241,6 +244,12 @@ void UdpWifiLink::Exchange(const MacAddress& mac, std::vector<WifiPacket>& sent,
         }
         if (!waiting) {
             break;
+        }
+        // The other window usually answers within microseconds; sleeping 3900 times per emulated
+        // second would cost far more than the CPU a short spin uses.
+        if (Clock::now() < spin_until) {
+            ReadPending(0);
+            continue;
         }
         const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - Clock::now()).count();
         if (left <= 0) {

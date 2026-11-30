@@ -37,6 +37,8 @@ another emulator's source. See [`CLEAN_ROOM_POLICY.md`](CLEAN_ROOM_POLICY.md).
 - All 16 sound channels with capture; touchscreen; microphone (PC mic or a "blow" key); save chips.
 - Boots the **real DS menu** from your BIOS and firmware, with a card in Slot-1 and a GBA
   cartridge in Slot-2 (it can start either, as on hardware). Games can also boot directly.
+- **Local wireless** between emulator windows on one PC (nothing leaves the PC): Pictochat,
+  and Pokémon Black/White's Union Room with battles and trades.
 
 **App**
 - SDL2 + Dear ImGui window: open a ROM from the menu or drop it on the window.
@@ -45,7 +47,7 @@ another emulator's source. See [`CLEAN_ROOM_POLICY.md`](CLEAN_ROOM_POLICY.md).
 - Save states (`F5` / `F7`), one per game.
 - Debug panels: live CPU/IO state, layer toggles, screenshots, memory dumps.
 
-**Not yet:** DS Wi-Fi and local wireless (stubbed).
+**Not yet:** online play (Nintendo Wi-Fi Connection); wireless between different PCs.
 
 ## Getting started
 
@@ -74,6 +76,24 @@ another emulator's source. See [`CLEAN_ROOM_POLICY.md`](CLEAN_ROOM_POLICY.md).
 **File > Start DS menu** boots the real menu, which can start the DS game or the GBA game.
 A DS game also sees the Slot-2 cartridge and its save, as Pokémon Diamond/Pearl/Platinum
 need for Pal Park.
+
+### Local wireless
+
+Open one window per player, each with **its own ROM file and `.sav`**: copy the ROM under another
+name (`Game.nds` and `Game 2.nds`), since a save goes with the ROM's name. A second window on the
+same ROM file can play, but it says so and does not keep its in-game saves. Then use the game's
+wireless features as usual. **Settings > Local wireless between windows (DS)** turns it off.
+
+Tested with Pictochat and Pokémon Black (Union Room, battles, trades); other games may not work
+yet. Two things to know:
+
+- Use in-game saves and fresh starts when linking, not save states. Loading a state during a
+  session ends it with the game's communication error, and two states made while running alone
+  can share one wifi address, so the windows cannot see each other.
+- Two windows need about twice the CPU, so demanding scenes can drop below 60 fps on a laptop. A
+  window that stops for seconds (paused, or the PC busy) can end the session.
+- The protection for a game's save covers the Slot-1 card only. Don't change firmware settings or
+  use the same Slot-2 cartridge in two windows at once.
 
 ### Where things are saved
 
@@ -122,8 +142,8 @@ emugbds.exe --mode ds --slot2 game.gba --interactive   # DS menu with only the G
 emugbds.exe game.gba --frames 600 --debug-stats        # run headless and print state
 ```
 
-`--frames N` runs headless for N frames (add `--interactive` to keep the window); `--uncapped`
-removes the speed limit. BIOS paths can be given with `--bios-gba`, `--bios-nds7`,
+`--frames N` runs headless for N frames (add `--interactive` to keep the window), and
+`--load-state <file>` starts that run from a save state; `--uncapped` removes the speed limit. BIOS paths can be given with `--bios-gba`, `--bios-nds7`,
 `--bios-nds9` and `--firmware-nds`. Without the DS BIOS and firmware, the DS menu boot is
 simulated and switches straight to the Slot-2 game. `emugbds.exe --help` lists every option.
 

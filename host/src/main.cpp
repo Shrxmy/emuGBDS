@@ -1,3 +1,4 @@
+#include "emugbds/core/SaveFile.h"
 #include "emugbds/boot/BootPolicy.h"
 #include "emugbds/core/HostPerformance.h"
 #include "emugbds/frontend/Session.h"
@@ -27,6 +28,7 @@ struct CliOptions {
 
     emugbds::runtime::BootConfig boot{};
     uint64_t frames = 1;
+    std::optional<std::filesystem::path> load_state;
     bool frames_explicit = false;
     GbaBackend gba_backend = GbaBackend::Auto;
     bool interactive = false;
@@ -39,8 +41,8 @@ void PrintUsage() {
     std::cout
         << "emuGBDS " EMUGBDS_VERSION " - unified DS/GBA host prototype\n"
         << "Usage:\n"
-        << "  emugbds [--mode auto|ds|gba] [--gba-core auto|internal] [--nds <rom.nds>] [--gba <rom.gba>] [--slot2 <rom.gba>] [--bios-gba <bios.bin>] [--no-bios-gba] [--bios-nds7 <biosnds7.bin>] [--bios-nds9 <biosnds9.bin>] [--firmware-nds <firmware.bin>] [--boot-mode auto|ds-firmware|direct] [--ds-menu] [--trace-transition] [--frames N] [--interactive] [--uncapped] [--debug-stats] [--version] [rom.gba|rom.nds]\n"
-        << "Without --frames the window opens (with --frames N it runs N frames headless, unless --interactive).\n";
+        << "  emugbds [--mode auto|ds|gba] [--gba-core auto|internal] [--nds <rom.nds>] [--gba <rom.gba>] [--slot2 <rom.gba>] [--bios-gba <bios.bin>] [--no-bios-gba] [--bios-nds7 <biosnds7.bin>] [--bios-nds9 <biosnds9.bin>] [--firmware-nds <firmware.bin>] [--boot-mode auto|ds-firmware|direct] [--ds-menu] [--trace-transition] [--frames N] [--load-state <file>] [--interactive] [--uncapped] [--debug-stats] [--version] [rom.gba|rom.nds]\n"
+        << "Without --frames the window opens (with --frames N it runs N frames headless, unless --interactive; --load-state starts a headless run from a state).\n";
 }
 
 bool ParseMode(const std::string& text, emugbds::core::ModeHint& out_mode) {
@@ -218,6 +220,14 @@ bool ParseArgs(int argc, char** argv, CliOptions& options, std::string& error) {
             options.debug_stats = true;
             continue;
         }
+        if (arg == "--load-state") {
+            if (i + 1 >= argc) {
+                error = "Missing value for --load-state";
+                return false;
+            }
+            options.load_state = std::filesystem::path(argv[++i]);
+            continue;
+        }
         if (arg == "--frames") {
             if (i + 1 >= argc) {
                 error = "Missing value for --frames";
@@ -341,6 +351,14 @@ int main(int argc, char** argv) {
         if (!session) {
             std::cerr << "Boot failed: " << error << '\n';
             return 1;
+        }
+        if (options.load_state.has_value()) {
+            std::vector<uint8_t> state;
+            emugbds::core::IEmuCore* core = session->kernel().active_core();
+            if (core == nullptr || !emugbds::core::ReadWholeFile(*options.load_state, state, error) || !core->LoadState(state, error)) {
+                std::cerr << "Could not load the state: " << error << '\n';
+                return 1;
+            }
         }
         emugbds::runtime::TickResult tick_result{};
         for (uint64_t frame = 0; frame < options.frames; ++frame) {

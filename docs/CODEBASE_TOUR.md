@@ -117,11 +117,11 @@ Current DS core status:
   and touch, starts the Slot-1 card through its KEY1 stage, and "Start GBA game"
   hands off to the GBA core through HALTCNT. Without a card and without the
   images it simulates the Slot-2 pick.
-- VRAM banking, palettes, OAM, both 2D engines with display capture (no mosaic
-  yet), and the 3D engine (`Gpu3d.cpp` geometry, `Gpu3dRender.cpp` renderer; no
-  fog, edge marking, anti-aliasing, or shadow polygons yet).
+- VRAM banking, palettes, OAM, both 2D engines with display capture, and the
+  3D engine (`Gpu3d.cpp` geometry, `Gpu3dRender.cpp` renderer).
 - Direct-booted cartridges read their ROM through the card bus (B7h), keep saves
-  in `<rom>.sav` next to the ROM, and find a stubbed wifi chip. Fire Emblem:
+  in `<rom>.sav` next to the ROM, and find the wifi chip (`Wifi.cpp`), linked to
+  other windows through `UdpWifiLink.cpp`. Fire Emblem:
   Shadow Dragon plays; Devil Survivor shows its 3D and both screens.
 
 ## 6) Boot Policy (Default BIOS Paths)

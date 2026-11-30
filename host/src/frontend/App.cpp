@@ -26,6 +26,17 @@
 #include <vector>
 
 namespace emugbds::frontend {
+
+namespace {
+
+// This window's claim on the running DS card's save. It lives until the process ends: main() owns the
+// session, whose last save flush comes after App is gone.
+core::FileLock& SaveLock() {
+    static core::FileLock lock;
+    return lock;
+}
+
+} // namespace
 namespace {
 
 using Clock = std::chrono::steady_clock;
@@ -239,7 +250,7 @@ private:
     bool confirm_save_chip_ = false;
     bool about_popup_ = false;
     std::filesystem::path confirm_save_path_; // the file the open "Replace save?" dialog is about
-    core::FileLock save_lock_;                // this window owns the running DS card's save
+    std::filesystem::path save_lock_path_;    // what SaveLock() holds (empty: nothing)
     std::array<uint8_t, 3> hidden_layers_{}; // GBA, DS engine A, DS engine B
 
     std::string status_;
@@ -511,14 +522,23 @@ void App::Boot(const runtime::BootConfig& config) {
     runtime::BootConfig boot = config;
     boot.local_wireless = settings_.local_wireless;
     // shortcut: only the Slot-1 card's save is guarded; Slot-2 and <firmware>.sav still write from any window.
-    save_lock_.Release();
+    std::filesystem::path lock;
     if (boot.nds_rom_path.has_value()) {
-        std::filesystem::path lock = *boot.nds_rom_path;
+        lock = *boot.nds_rom_path;
         lock.replace_extension(".sav.lock");
-        boot.save_in_memory = !save_lock_.Acquire(lock);
     }
+    if (lock != save_lock_path_) { // a restart of the same game keeps it, so no other window slips in
+        SaveLock().Release();
+        save_lock_path_.clear();
+        if (!lock.empty() && SaveLock().Acquire(lock)) {
+            save_lock_path_ = lock;
+        }
+    }
+    boot.save_in_memory = !lock.empty() && lock != save_lock_path_;
     session_ = Session::Start(boot, error);
     if (!session_) {
+        SaveLock().Release();
+        save_lock_path_.clear();
         SDL_SetWindowTitle(window_, kTitle);
         ShowError("Could not start the game: " + error);
         return;

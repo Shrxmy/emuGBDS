@@ -41,7 +41,7 @@ Goal: an in-house DS core that plays commercial games.
    RTC, math unit, VRAM banking, both 2D engines, buttons and touch. Picking
    "Start GBA game" makes the firmware write HALTCNT and the GBA core takes over.
 5. Done: commercial DS games boot to their menus (cartridge reads, save chip
-   with `.sav` files, wifi stub). Shadow Dragon plays its menus and story
+   with `.sav` files). Shadow Dragon plays its menus and story
    scenes.
 6. Done: DS sound (all channel formats, mixer, capture), paced in real time
    through the audio queue.
@@ -49,8 +49,12 @@ Goal: an in-house DS core that plays commercial games.
    (KEY1 card boot, Slot-2 GBA start); display capture; the 3D engine
    (Devil Survivor shows its graphics). Headless: Shadow Dragon about 179 fps,
    Devil Survivor about 116 fps.
-8. Next: the remaining 3D features (fog, edge marking, anti-aliasing, shadow
-   polygons), 2D mosaic and the main-memory display FIFO, and save states.
+8. Done: the remaining 3D features (fog, edge marking, anti-aliasing, shadow
+   polygons), 2D mosaic and the main-memory display FIFO, microphone, and save
+   states.
+9. Done: the wifi chip and local wireless between windows on one PC, with multiplay
+   and radio channels. Pictochat and Pokemon Black's Union Room, battles and trades
+   work. Next: more wireless games (DS Download Play), and CPU speed in 3D scenes.
 
 ## Phase 4: Runtime and Tooling
 
