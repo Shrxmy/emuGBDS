@@ -3,7 +3,7 @@
 
 #include <algorithm>
 
-// Geometry engine. Rendering is in Gpu3dRender.cpp.
+// Geometry engine. Rendering is in Gpu3dRender.cpp. Hardest one to code lol
 
 namespace emugbds::inds {
 namespace {
