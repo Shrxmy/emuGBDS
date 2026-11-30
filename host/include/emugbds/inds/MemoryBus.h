@@ -67,6 +67,7 @@ public:
     bool LoadBios7(const std::filesystem::path& bios_path, std::string& error);
     bool LoadBios9(const std::filesystem::path& bios_path, std::string& error);
     bool LoadFirmware(const std::filesystem::path& firmware_path, std::string& error);
+    void LoadDefaultFirmware();
     bool LoadNdsRom(const std::filesystem::path& rom_path, std::string& error);
     bool LoadSlot2Rom(const std::filesystem::path& rom_path, std::string& error);
     void ClearNdsRom();
@@ -74,7 +75,7 @@ public:
 
     bool HasBios7() const noexcept { return !bios7_.empty(); }
     bool HasBios9() const noexcept { return !bios9_.empty(); }
-    bool HasFirmware() const noexcept { return !firmware_.empty(); }
+    bool HasFirmware() const noexcept { return has_real_firmware_; }
     bool HasNdsRom() const noexcept { return !nds_rom_.empty(); }
     bool HasSlot2Rom() const noexcept { return !slot2_rom_.empty(); }
     const std::vector<uint8_t>& nds_rom() const noexcept { return nds_rom_; }
@@ -214,6 +215,7 @@ private:
     std::vector<uint8_t> bios7_;
     std::vector<uint8_t> bios9_;
     std::vector<uint8_t> firmware_;
+    bool has_real_firmware_ = false;
     std::filesystem::path firmware_save_path_;
     std::vector<uint8_t> main_ram_;
     std::vector<uint8_t> shared_wram_;

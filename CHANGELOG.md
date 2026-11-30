@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+DS
+- Built-in DS BIOS and firmware for direct boot: DS games opened with File > Open ROM run without
+  `biosnds7.bin`, `biosnds9.bin`, or `dsfirmware.bin` (real dumps are still needed for the DS menu
+  and starting GBA games from it).
+- Second window keeps DS firmware and Slot-2 saves in memory instead of overwriting them.
+
+App
+- Clear error naming the files and folder when the DS menu lacks the DS BIOS or firmware.
+- Dialogs open centered and stay inside the app window.
+
+Project
+- Headless smoke-test script (`tools/smoke-test.py`).
+- GitHub Actions CI building and testing on Windows.
+
 ## 0.4.0
 
 DS wireless

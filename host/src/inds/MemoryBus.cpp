@@ -1,5 +1,6 @@
 #include "emugbds/inds/MemoryBus.h"
 #include "emugbds/core/StateStream.h"
+#include "emugbds/inds/DefaultFirmware.h"
 #include "emugbds/inds/HleBios.h"
 
 #include "emugbds/core/SaveFile.h"
@@ -71,24 +72,34 @@ void MemoryBus::RefreshDirectRegions() {
 }
 
 bool MemoryBus::LoadFirmware(const std::filesystem::path& firmware_path, std::string& error) {
-    if (!LoadWholeFile(firmware_path, firmware_, error)) {
+    std::vector<uint8_t> loaded;
+    if (!LoadWholeFile(firmware_path, loaded, error)) {
         return false;
     }
-    firmware_save_path_ = firmware_path;
-    firmware_save_path_.replace_extension(".sav");
+    std::filesystem::path save_path = firmware_path;
+    save_path.replace_extension(".sav");
     std::error_code exists_error;
-    if (std::filesystem::exists(firmware_save_path_, exists_error)) {
+    if (std::filesystem::exists(save_path, exists_error)) {
         std::vector<uint8_t> saved;
-        if (!LoadWholeFile(firmware_save_path_, saved, error)) {
+        if (!LoadWholeFile(save_path, saved, error)) {
             return false;
         }
-        if (saved.size() != firmware_.size()) {
-            error = "Firmware save " + firmware_save_path_.string() + " does not match the size of " + firmware_path.string();
+        if (saved.size() != loaded.size()) {
+            error = "Firmware save " + save_path.string() + " does not match the size of " + firmware_path.string();
             return false; // refusing beats silently dropping the user's settings
         }
-        firmware_ = std::move(saved);
+        loaded = std::move(saved);
     }
+    firmware_ = std::move(loaded);
+    firmware_save_path_ = std::move(save_path);
+    has_real_firmware_ = true;
     return true;
+}
+
+void MemoryBus::LoadDefaultFirmware() {
+    firmware_ = BuildDefaultFirmware();
+    firmware_save_path_.clear();
+    has_real_firmware_ = false;
 }
 
 bool MemoryBus::LoadNdsRom(const std::filesystem::path& rom_path, std::string& error) {

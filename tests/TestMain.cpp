@@ -8,6 +8,7 @@
 #include "emugbds/core/SaveFile.h"
 #include "emugbds/inds/Backup.h"
 #include "emugbds/inds/Core.h"
+#include "emugbds/inds/DefaultFirmware.h"
 #include "emugbds/inds/GameCard.h"
 #include "emugbds/inds/Gpu3d.h"
 #include "emugbds/inds/Key1.h"
@@ -5050,13 +5051,200 @@ void TestFrontendSettings(TestContext& t) {
     std::filesystem::remove_all(dir);
 }
 
+// Built-in DS firmware: valid header/wifi/AP/user-settings CRCs per GBATEK, direct boot
+// copies user settings to 27FFC80h, touch calibration maps pixels 1:1, channel table loads,
+// MAC delta recomputes CRC, and writes never touch disk.
+void TestIndsDefaultFirmware(TestContext& t) {
+    const auto dir = MakeTempRoot() / "inds-default-firmware";
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir);
+
+    const auto read16 = [](const std::vector<uint8_t>& buf, size_t at) -> uint16_t {
+        return static_cast<uint16_t>(buf[at] | (buf[at + 1u] << 8u));
+    };
+    const auto crc16 = [](uint16_t init, const uint8_t* data, size_t len) -> uint16_t {
+        uint32_t crc = init;
+        for (size_t i = 0u; i < len; ++i) {
+            crc ^= data[i];
+            for (int bit = 0; bit < 8; ++bit) {
+                crc = (crc >> 1u) ^ ((crc & 1u) != 0u ? 0xA001u : 0u);
+            }
+        }
+        return static_cast<uint16_t>(crc);
+    };
+
+    const auto nds = dir / "boot.nds";
+    const uint32_t spin = EncodeBranchRelativeWords(-2);
+    WriteFile(nds, BuildDualCpuNdsRom({spin}, {spin}));
+
+    emugbds::inds::Core core;
+    std::string error;
+    t.Expect(core.Configure(std::nullopt, std::nullopt, std::nullopt, emugbds::core::DsBootMode::Direct, false, error) &&
+             core.Initialize(error) && core.LoadPrimaryRom(nds, error),
+        "inds core direct-boots with no BIOS or firmware file");
+
+    const auto& bus = core.memory();
+    const auto& fw = bus.firmware_image();
+    t.Expect(!bus.HasFirmware(), "built-in firmware does not masquerade as a real firmware dump");
+    t.Expect(bus.firmware_save_path().empty(), "built-in firmware has no on-disk save path");
+    t.Expect(fw.size() == emugbds::inds::kDefaultFirmwareSize, "built-in firmware is 256 KiB");
+    t.Expect(static_cast<uint32_t>(read16(fw, 0x20u)) * 8u == 0x3FE00u, "header [020h]*8 points to user settings at 3FE00h");
+
+    // Wifi calibration CRC16 (init 0000h over [02Ch..02Ch+config_length)).
+    const uint16_t cfg_len = read16(fw, 0x2Cu);
+    t.Expect(cfg_len == 0x0138u, "wifi config length is 0138h");
+    t.Expect(read16(fw, 0x2Au) == crc16(0x0000u, &fw[0x2Cu], cfg_len),
+        "wifi calibration CRC16 matches GBATEK (initial 0)");
+    t.Expect(fw[0x40u] == 2u && fw[0x41u] == 0x18u && fw[0x42u] == 0x0Cu,
+        "wifi calibration uses Type2 RF9008 configuration");
+    t.Expect((fw[0x36u] & 1u) == 0u && (fw[0x36u] | fw[0x37u] | fw[0x38u] | fw[0x39u] | fw[0x3Au] | fw[0x3Bu]) != 0u,
+        "wifi calibration has a valid unicast MAC address");
+
+    // Three Wifi AP slots: not configured (E7h=FFh, EFh=00h) with valid CRC16 (init 0000h over 00h..FDh).
+    for (size_t base : {size_t{0x3FA00u}, size_t{0x3FB00u}, size_t{0x3FC00u}}) {
+        t.Expect(fw[base + 0xE7u] == 0xFFu && fw[base + 0xEFu] == 0x00u,
+            "wifi AP slot is marked not configured per GBATEK");
+        t.Expect(read16(fw, base + 0xFEu) == crc16(0x0000u, &fw[base], 0xFEu),
+            "wifi AP slot CRC16 matches GBATEK (initial 0)");
+    }
+
+    // Two User Settings copies: valid CRC16 (init FFFFh over 00h..6Fh), counters 0 and 1,
+    // nickname "emuGBDS", English, valid colour and birthday.
+    for (size_t base : {size_t{0x3FE00u}, size_t{0x3FF00u}}) {
+        t.Expect(read16(fw, base + 0x00u) == 5u, "user settings version is 5");
+        t.Expect(fw[base + 0x02u] <= 15u, "user settings favorite colour is in 0..15");
+        t.Expect(fw[base + 0x03u] >= 1u && fw[base + 0x03u] <= 12u && fw[base + 0x04u] >= 1u && fw[base + 0x04u] <= 31u,
+            "user settings birthday is valid");
+        t.Expect(read16(fw, base + 0x1Au) == 7u, "user settings nickname length is 7");
+        std::string nick;
+        for (size_t i = 0u; i < 7u; ++i) {
+            nick.push_back(static_cast<char>(read16(fw, base + 0x06u + i * 2u)));
+        }
+        t.Expect(nick == "emuGBDS", "user settings nickname is emuGBDS");
+        t.Expect((read16(fw, base + 0x64u) & 7u) == 1u, "user settings language is English");
+        t.Expect(read16(fw, base + 0x72u) == crc16(0xFFFFu, &fw[base], 0x70u),
+            "user settings CRC16 matches GBATEK (initial FFFFh)");
+    }
+    const uint16_t count0 = read16(fw, 0x3FE70u);
+    const uint16_t count1 = read16(fw, 0x3FF70u);
+    t.Expect(((count1 - count0) & 0x7Fu) == 1u, "user settings copy 1 has update counter count0 + 1");
+
+    // Direct boot copies current user settings to 027FFC80h and records flash address at 027FF868h.
+    bool ram_matches = true;
+    for (uint32_t i = 0u; i < 0x70u; ++i) {
+        if (bus.DebugRead8(false, 0x027FFC80u + i) != fw[0x3FF00u + i]) {
+            ram_matches = false;
+            break;
+        }
+    }
+    t.Expect(ram_matches, "direct boot copies built-in user settings to 027FFC80h");
+    const uint32_t ram_user_addr =
+        static_cast<uint32_t>(bus.DebugRead8(true, 0x027FF868u)) |
+        (static_cast<uint32_t>(bus.DebugRead8(true, 0x027FF869u)) << 8u) |
+        (static_cast<uint32_t>(bus.DebugRead8(true, 0x027FF86Au)) << 16u) |
+        (static_cast<uint32_t>(bus.DebugRead8(true, 0x027FF86Bu)) << 24u);
+    t.Expect(ram_user_addr == 0x3FE00u, "direct boot writes user settings flash offset to 027FF868h");
+
+    // Touch calibration maps every pixel 1:1 through SetTouch and stays in valid 12-bit ADC range.
+    auto& arm7 = const_cast<emugbds::inds::MemoryBus&>(bus).arm7();
+    auto read_touch_adc = [&](uint8_t control) -> uint16_t {
+        auto exchange = [&](uint16_t spicnt, uint8_t out) {
+            arm7.Write16(0x040001C0u, spicnt);
+            arm7.Write16(0x040001C2u, out);
+            return static_cast<uint8_t>(arm7.Read16(0x040001C2u));
+        };
+        constexpr uint16_t kTouchHold = 0x8000u | 0x0200u | 0x0800u;
+        exchange(kTouchHold, control);
+        const uint8_t high = exchange(kTouchHold, 0u);
+        const uint8_t low = exchange(0x8000u | 0x0200u, 0u);
+        return static_cast<uint16_t>((high << 5u) | (low >> 3u));
+    };
+    const int32_t adc1_x = read16(fw, 0x3FF58u);
+    const int32_t adc1_y = read16(fw, 0x3FF5Au);
+    const int32_t scr1_x = fw[0x3FF5Cu];
+    const int32_t scr1_y = fw[0x3FF5Du];
+    const int32_t adc2_x = read16(fw, 0x3FF5Eu);
+    const int32_t adc2_y = read16(fw, 0x3FF60u);
+    const int32_t scr2_x = fw[0x3FF62u];
+    const int32_t scr2_y = fw[0x3FF63u];
+    bool touch_ok = true;
+    for (const auto& [px, py] : std::array<std::pair<uint32_t, uint32_t>, 5>{{{0u, 0u}, {32u, 24u}, {128u, 96u}, {224u, 168u}, {255u, 191u}}}) {
+        core.SetTouch(true, px, py);
+        const int32_t ax = read_touch_adc(0xD1u);
+        const int32_t ay = read_touch_adc(0x91u);
+        const int32_t rx = (ax - adc1_x) * (scr2_x - scr1_x) / (adc2_x - adc1_x) + scr1_x;
+        const int32_t ry = (ay - adc1_y) * (scr2_y - scr1_y) / (adc2_y - adc1_y) + scr1_y;
+        if (ax <= 0 || ax >= 4095 || ay <= 0 || ay >= 4095 || rx != static_cast<int32_t>(px) || ry != static_cast<int32_t>(py)) {
+            touch_ok = false;
+        }
+    }
+    t.Expect(touch_ok, "built-in touch calibration maps pixels 1:1 across the screen");
+
+    // Wifi channel table loaded from built-in firmware: tuning RF[5]/RF[6] selects channels 1..14.
+    auto& mutable_bus = const_cast<emugbds::inds::MemoryBus&>(bus);
+    auto& wifi = mutable_bus.io().wifi();
+    wifi.WriteWord(0x04808184u, fw[0x41u] & 0x3Fu, 0xFFFFu); // W_RF_CNT: Type2 24-bit
+    bool channels_ok = true;
+    for (uint32_t ch = 1u; ch <= 14u; ++ch) {
+        const size_t at = 0xF2u + (ch - 1u) * 6u;
+        for (size_t k = 0u; k < 2u; ++k) {
+            const uint32_t v = fw[at + k * 3u] | (fw[at + k * 3u + 1u] << 8u) | (fw[at + k * 3u + 2u] << 16u);
+            wifi.WriteWord(0x0480817Eu, v & 0xFFFFu, 0xFFFFu);
+            wifi.WriteWord(0x0480817Cu, (v >> 16u) & 0xFFu, 0xFFFFu);
+        }
+        if (wifi.Channel() != ch) {
+            channels_ok = false;
+        }
+    }
+    t.Expect(channels_ok, "wifi channel table from built-in firmware tunes all 14 channels");
+
+    // SPI MAC delta patching still recomputes a valid wifi config CRC on the built-in image.
+    mutable_bus.io().spi().set_mac_delta(3u);
+    auto spi_read = [&](uint32_t addr, size_t count) {
+        auto exchange = [&](uint16_t spicnt, uint8_t out) {
+            arm7.Write16(0x040001C0u, spicnt);
+            arm7.Write16(0x040001C2u, out);
+            return static_cast<uint8_t>(arm7.Read16(0x040001C2u));
+        };
+        constexpr uint16_t kHold = 0x8000u | 0x0100u | 0x0800u;
+        constexpr uint16_t kLast = 0x8000u | 0x0100u;
+        exchange(kHold, 0x03u);
+        exchange(kHold, static_cast<uint8_t>(addr >> 16u));
+        exchange(kHold, static_cast<uint8_t>(addr >> 8u));
+        exchange(kHold, static_cast<uint8_t>(addr));
+        std::vector<uint8_t> out(count);
+        for (size_t i = 0u; i < count; ++i) {
+            out[i] = exchange(i + 1u == count ? kLast : kHold, 0u);
+        }
+        return out;
+    };
+    const std::vector<uint8_t> patched = spi_read(0x2Au, 2u + cfg_len);
+    const uint16_t patched_crc = static_cast<uint16_t>(patched[0] | (patched[1] << 8u));
+    t.Expect(patched[2u + (0x3Bu - 0x2Cu)] == static_cast<uint8_t>(fw[0x3Bu] + 3u),
+        "SPI MAC delta offsets the built-in MAC address");
+    t.Expect(patched_crc == crc16(0x0000u, &patched[2], cfg_len),
+        "SPI MAC delta recomputes the built-in wifi config CRC16");
+
+    // Writes to the built-in firmware stay in memory; FlushSave creates no firmware .sav on disk.
+    t.Expect(core.FlushSave(error), "FlushSave succeeds with built-in firmware");
+    bool any_fw_sav = false;
+    for (const auto& entry : std::filesystem::directory_iterator(dir)) {
+        if (entry.path().filename().string().find("firmware") != std::string::npos) {
+            any_fw_sav = true;
+        }
+    }
+    t.Expect(!any_fw_sav, "built-in firmware never writes a firmware .sav to disk");
+
+    std::filesystem::remove_all(dir);
+}
+
 int RunUnitTests() {
     struct NamedTest {
         const char* name;
         void (*fn)(TestContext&);
     };
 
-    const std::array<NamedTest, 85> tests = {{
+    const std::array<NamedTest, 86> tests = {{
         {"frontend_settings", &TestFrontendSettings},
         {"arm_v5_clz_and_saturation", &TestArmV5ClzAndSaturation},
         {"arm_v5_halfword_multiplies", &TestArmV5HalfwordMultiplies},
@@ -5109,6 +5297,7 @@ int RunUnitTests() {
         {"inds_irq_wakes_halted_arm9", &TestIndsIrqWakesHaltedArm9},
         {"inds_hle_bios_swis", &TestIndsHleBiosSwis},
         {"inds_hle_bios_irq_and_intrwait", &TestIndsHleBiosIrqAndIntrWait},
+        {"inds_default_firmware", &TestIndsDefaultFirmware},
         {"inds_empty_card_slot", &TestIndsEmptyCardSlot},
         {"inds_spi_devices", &TestIndsSpiDevices},
         {"inds_vram_banking", &TestIndsVramBanking},

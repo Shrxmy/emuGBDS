@@ -110,8 +110,12 @@ bool Core::Configure(
     if (nds_bios9_path.has_value() && !bus_.LoadBios9(*nds_bios9_path, error)) {
         return false;
     }
-    if (nds_firmware_path.has_value() && !bus_.LoadFirmware(*nds_firmware_path, error)) {
-        return false;
+    if (nds_firmware_path.has_value()) {
+        if (!bus_.LoadFirmware(*nds_firmware_path, error)) {
+            return false;
+        }
+    } else {
+        bus_.LoadDefaultFirmware();
     }
     if (firmware_save_in_memory_) {
         bus_.DetachFirmwareSave();
@@ -365,7 +369,7 @@ void Core::FlushSaveWhenIdle() {
         save_revision_ = revision;
         save_idle_frames_ = 0u;
     } else if ((backup.dirty() || (!slot2_save_in_memory_ && slot2.dirty()) ||
-                (!firmware_save_in_memory_ && firmware != firmware_flushed_revision_)) &&
+                (!firmware_save_in_memory_ && !bus_.firmware_save_path().empty() && firmware != firmware_flushed_revision_)) &&
                ++save_idle_frames_ >= kIdleFrames) {
         std::string error;
         if (!FlushSave(error)) {
@@ -524,6 +528,10 @@ bool Core::DirectBoot(std::string& error) {
     bus_.arm7().Write8(0x04000300u, 1u);
     bus_.arm7().Write16(0x04000504u, 0x200u);  // SOUNDBIAS: the boot menu leaves it at the 200h midpoint
     const std::vector<uint8_t>& firmware = bus_.firmware_image();
+    if (firmware.size() >= 0x22u) {
+        const uint32_t user_flash_address = static_cast<uint32_t>(firmware[0x20u] | (firmware[0x21u] << 8u)) * 8u;
+        bus_.arm9().Write32(0x027FF868u, user_flash_address); // Wifi FLASH user settings address (fmw[20h]*8)
+    }
     if (const size_t user = CurrentUserSettings(firmware)) { // current user settings copy at 27FFC80h
         for (uint32_t i = 0u; i < 0x70u; ++i) {
             bus_.arm7().Write8(0x027FFC80u + i, firmware[user + i]);

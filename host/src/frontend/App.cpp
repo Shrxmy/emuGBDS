@@ -54,6 +54,9 @@ constexpr auto kFrameTarget = std::chrono::duration<double>(1.0 / 59.7275);
 constexpr uint32_t kAudioQueueTargetBytes = 2048u * 2u * sizeof(int16_t);
 constexpr double kStatusSeconds = 4.0;
 constexpr const char* kTitle = "emuGBDS " EMUGBDS_VERSION;
+constexpr const char* kMissingDsFirmwareFilesError =
+    "The DS menu needs both DS BIOS files and the DS firmware (biosnds7.bin, biosnds9.bin, and dsfirmware.bin). "
+    "Put them in bios\\nds-bios\\ next to emugbds.exe, or set them in Settings > BIOS & boot.";
 
 struct MemoryRegion {
     const char* name;
@@ -517,10 +520,11 @@ void App::ResolvePaths(runtime::BootConfig& config) const {
 void App::Boot(const runtime::BootConfig& config) {
     const bool ds_boot = config.mode_hint == core::ModeHint::DS ||
         (config.mode_hint == core::ModeHint::Auto && config.nds_rom_path.has_value());
-    if (ds_boot && (!config.nds_bios7_path.has_value() || !config.nds_bios9_path.has_value())) {
-        ShowError(
-            "DS games need both DS BIOS files (biosnds7.bin and biosnds9.bin). "
-            "Put them in bios\\nds-bios\\ next to emugbds.exe, or set them in Settings > BIOS & boot.");
+    const bool needs_real_ds_firmware = ds_boot &&
+        (config.ds_menu || config.ds_boot_mode == core::DsBootMode::DsFirmware);
+    if (needs_real_ds_firmware &&
+        (!config.nds_bios7_path.has_value() || !config.nds_bios9_path.has_value() || !config.nds_firmware_path.has_value())) {
+        ShowError(kMissingDsFirmwareFilesError);
         return;
     }
     // The old session goes first: it writes its save file before the new one reads it. Its
@@ -741,7 +745,7 @@ void App::SetSlot(int slot, const std::optional<std::filesystem::path>& rom) {
         config.ds_menu = true;
         config.ds_boot_mode = core::DsBootMode::DsFirmware;
         if (!config.nds_bios7_path.has_value() || !config.nds_bios9_path.has_value() || !config.nds_firmware_path.has_value()) {
-            ShowError("The DS menu needs both DS BIOS files and the firmware (Settings > BIOS & boot)");
+            ShowError(kMissingDsFirmwareFilesError);
             return;
         }
     }
@@ -763,7 +767,7 @@ void App::StartDsMenu() {
     config.ds_menu = true;
     ResolvePaths(config);
     if (!config.nds_bios7_path.has_value() || !config.nds_bios9_path.has_value() || !config.nds_firmware_path.has_value()) {
-        ShowError("The DS menu needs both DS BIOS files and the firmware (Settings > BIOS & boot)");
+        ShowError(kMissingDsFirmwareFilesError);
         return;
     }
     Boot(config);

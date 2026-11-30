@@ -54,16 +54,18 @@ another emulator's source. See [`CLEAN_ROOM_POLICY.md`](CLEAN_ROOM_POLICY.md).
 1. Download `emuGBDS-<version>-windows-x64.zip` from
    [Releases](https://github.com/Shrxmy/emuGBDS/releases) and unzip it anywhere. No
    installer or Visual C++ runtime is needed.
-2. Add your own BIOS and firmware dumps (none are included). Either set them in
-   **Settings > BIOS & boot**, or place them next to `emugbds.exe`:
+2. Optional for DS games started with **File > Open ROM**: emuGBDS includes built-in DS BIOS
+   and firmware replacements (slightly less accurate than real dumps). Your own dumps are still
+   needed for the real DS menu and starting GBA games from it (none are included). Either set
+   them in **Settings > BIOS & boot**, or place them next to `emugbds.exe`:
 
    ```
    emugbds.exe
    bios\
      gb-bios\gba_bios.bin        GBA BIOS
-     nds-bios\biosnds7.bin       DS ARM7 BIOS
-     nds-bios\biosnds9.bin       DS ARM9 BIOS
-     nds-bios\dsfirmware.bin     DS firmware (needed for the DS menu)
+     nds-bios\biosnds7.bin       DS ARM7 BIOS (optional for direct boot; needed for the DS menu)
+     nds-bios\biosnds9.bin       DS ARM9 BIOS (optional for direct boot; needed for the DS menu)
+     nds-bios\dsfirmware.bin     DS firmware (optional for direct boot; needed for the DS menu)
    ```
 
    The `bios\` folder is also found in the working folder or up to two folders above the exe.
