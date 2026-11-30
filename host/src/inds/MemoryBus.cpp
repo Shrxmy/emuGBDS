@@ -1,5 +1,6 @@
 #include "emugbds/inds/MemoryBus.h"
 #include "emugbds/core/StateStream.h"
+#include "emugbds/inds/HleBios.h"
 
 #include "emugbds/core/SaveFile.h"
 
@@ -59,12 +60,13 @@ void MemoryBus::RefreshDirectRegions() {
         cpu[0x02u] = {main_ram_.data(), kMainRamBase, 0x01000000u, kMainRamSize - 1u, true};
     }
     direct_[1][0x03u] = {arm7_wram_.data(), 0x03800000u, 0x00800000u, kArm7WramSize - 1u, true};
-    if (!bios7_.empty()) {
-        direct_[1][0x00u] = {bios7_.data(), 0u, static_cast<uint32_t>(bios7_.size()), 0xFFFFFFFFu, false};
-    }
-    const size_t bios9_size = bios9_.size();
+    const uint8_t* bios7_ptr = bios7_.empty() ? HleBios::Arm7Image() : bios7_.data();
+    const uint32_t bios7_size = bios7_.empty() ? HleBios::kArm7ImageSize : static_cast<uint32_t>(bios7_.size());
+    direct_[1][0x00u] = {const_cast<uint8_t*>(bios7_ptr), 0u, bios7_size, 0xFFFFFFFFu, false};
+    const uint8_t* bios9_ptr = bios9_.empty() ? HleBios::Arm9Image() : bios9_.data();
+    const size_t bios9_size = bios9_.empty() ? HleBios::kArm9ImageSize : bios9_.size();
     if (bios9_size != 0u && (bios9_size & (bios9_size - 1u)) == 0u) { // mirrors by masking
-        direct_[0][0xFFu] = {bios9_.data(), kArm9BiosBase, kArm9BiosRegionSize, static_cast<uint32_t>(bios9_size - 1u), false};
+        direct_[0][0xFFu] = {const_cast<uint8_t*>(bios9_ptr), kArm9BiosBase, kArm9BiosRegionSize, static_cast<uint32_t>(bios9_size - 1u), false};
     }
 }
 
@@ -165,10 +167,14 @@ uint8_t* MemoryBus::Arm9Pointer(uint32_t address, bool write, bool use_tcm) {
     case 0x08u:
     case 0x09u:
         return !write && !slot2_rom_.empty() && io_.Slot2Owner() == 0 ? &slot2_rom_[(address - kSlot2Base) % slot2_rom_.size()] : nullptr;
-    case 0xFFu: // The 32 KiB BIOS region is not mirrored beyond itself.
-        return !write && address - kArm9BiosBase < kArm9BiosRegionSize && !bios9_.empty()
-            ? &bios9_[(address - kArm9BiosBase) % bios9_.size()]
-            : nullptr;
+    case 0xFFu: { // The 32 KiB BIOS region is not mirrored beyond itself.
+        if (write || address - kArm9BiosBase >= kArm9BiosRegionSize) {
+            return nullptr;
+        }
+        const uint8_t* base = bios9_.empty() ? HleBios::Arm9Image() : bios9_.data();
+        const size_t size = bios9_.empty() ? HleBios::kArm9ImageSize : bios9_.size();
+        return const_cast<uint8_t*>(&base[(address - kArm9BiosBase) % size]);
+    }
     default:
         return nullptr;
     }
@@ -177,8 +183,14 @@ uint8_t* MemoryBus::Arm9Pointer(uint32_t address, bool write, bool use_tcm) {
 
 uint8_t* MemoryBus::Arm7Pointer(uint32_t address, bool write) {
     switch (address >> 24u) {
-    case 0x00u:
-        return !write && address < bios7_.size() ? &bios7_[address] : nullptr;
+    case 0x00u: {
+        if (write) {
+            return nullptr;
+        }
+        const uint8_t* base = bios7_.empty() ? HleBios::Arm7Image() : bios7_.data();
+        const size_t size = bios7_.empty() ? HleBios::kArm7ImageSize : bios7_.size();
+        return address < size ? const_cast<uint8_t*>(&base[address]) : nullptr;
+    }
     case 0x02u:
         return &main_ram_[address & (kMainRamSize - 1u)];
     case 0x03u:

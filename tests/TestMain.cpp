@@ -3559,6 +3559,356 @@ void TestIndsIrqWakesHaltedArm9(TestContext& t) {
     t.Expect((core.arm9().cpsr & 0x1Fu) == 0x1Fu, "the handler returns to System mode");
 }
 
+void TestIndsHleBiosSwis(TestContext& t) {
+    const auto dir = MakeTempRoot() / "inds-hle-bios-swis";
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir);
+    const auto nds = dir / "hle_swis.nds";
+    const uint32_t spin = EncodeBranchRelativeWords(-2);
+    const auto encode_nds_swi = [](uint8_t imm) { return 0xEF000000u | (static_cast<uint32_t>(imm) << 16u); };
+
+    // ARM9: exercises Div, Sqrt, CpuSet, CpuFastSet, LZ77 (normal + callback), GetCRC16, IsDebugger.
+    std::vector<uint32_t> arm9(0x80u, 0u);
+    auto a9 = [&](uint32_t offset, uint32_t word) { arm9[offset / 4u] = word; };
+    const uint32_t kArm9Base = 0x02000000u;
+    const uint32_t kOut = 0x02010000u;
+
+    // Pool layout inside ARM9 binary (offsets 0x100..0x17F):
+    // 0x100: out base (0x02010000)
+    // 0x104: -1234 (0xFFFFFB2E)
+    // 0x108: 0x80000000 (2 << 30 for Sqrt)
+    // 0x10C: src for CpuSet / CpuFastSet = kArm9Base + 0x140
+    // 0x110: CpuSet 32-bit copy 2 words control = (1<<26) | 2
+    // 0x114: CpuSet 16-bit fill 2 halfwords control = (1<<24) | 2
+    // 0x118: LZ77 compressed data address = kArm9Base + 0x154
+    // 0x11C: LZ77 callback struct address = kArm9Base + 0x160
+    // 0x120: CRC16 input data address = kArm9Base + 0x174
+    // 0x124: CRC16 initial value (0xFFFF)
+    // 0x128: src for 16-bit fill halfword = kArm9Base + 0x150
+    // 0x130: open_cb: LDR r0, [r0]; BX lr
+    // 0x138: get8_cb: LDRB r0, [r0]; BX lr
+    // 0x140..0x14B: 3 words for CpuSet / CpuFastSet: {0x11223344, 0x55667788, 0x99AABBCC}
+    // 0x150: fill halfword 0x0000ABCD
+    // 0x154..0x15F: LZ77("ABABABAB", size=8): header 0x00000810, flags 0x20 (0b00100000), 'A','B', hi=0x30 (len=6), lo=0x01 (disp=2)
+    // 0x160..0x173: callback struct {open_cb, 0, get8_cb, 0, 0}
+    // 0x174: CRC16 bytes {0x12, 0x34, 0x56, 0x78}
+    uint32_t pc = 0u;
+    const auto emit9 = [&](uint32_t w) { a9(pc, w); pc += 4u; };
+    emit9(EncodeLdrLiteralAt(4u, pc, 0x100u));    // r4 = kOut (0x02010000)
+    // Div(-1234, 10) -> r0=-123, r1=-4, r3=+123
+    emit9(EncodeLdrLiteralAt(0u, pc, 0x104u));
+    emit9(EncodeMovImm(1u, 10u));
+    emit9(encode_nds_swi(0x09u));
+    emit9(EncodeStrReg(0u, 4u, 0x00u));
+    emit9(EncodeStrReg(1u, 4u, 0x04u));
+    emit9(EncodeStrReg(3u, 4u, 0x08u));
+    // Sqrt(2 << 30) -> 46340 (0xB504)
+    emit9(EncodeLdrLiteralAt(0u, pc, 0x108u));
+    emit9(encode_nds_swi(0x0Du));
+    emit9(EncodeStrReg(0u, 4u, 0x0Cu));
+    // CpuSet 32-bit copy (2 words -> kOut + 0x10)
+    emit9(EncodeLdrLiteralAt(0u, pc, 0x10Cu));
+    emit9(0xE2841010u);                           // ADD r1, r4, #0x10
+    emit9(EncodeLdrLiteralAt(2u, pc, 0x110u));
+    emit9(encode_nds_swi(0x0Bu));
+    // CpuSet 16-bit fill (2 halfwords of 0xABCD -> kOut + 0x18)
+    emit9(EncodeLdrLiteralAt(0u, pc, 0x128u));
+    emit9(0xE2841018u);                           // ADD r1, r4, #0x18
+    emit9(EncodeLdrLiteralAt(2u, pc, 0x114u));
+    emit9(encode_nds_swi(0x0Bu));
+    // CpuFastSet 3-word copy (non-multiple of 8 on NDS -> kOut + 0x20)
+    emit9(EncodeLdrLiteralAt(0u, pc, 0x10Cu));
+    emit9(0xE2841020u);                           // ADD r1, r4, #0x20
+    emit9(EncodeMovImm(2u, 3u));
+    emit9(encode_nds_swi(0x0Cu));
+    // LZ77UnCompReadNormalWrite8bit -> kOut + 0x30
+    emit9(EncodeLdrLiteralAt(0u, pc, 0x118u));
+    emit9(0xE2841030u);                           // ADD r1, r4, #0x30
+    emit9(encode_nds_swi(0x11u));
+    // LZ77UnCompReadByCallbackWrite16bit -> kOut + 0x40, length in r0 -> kOut + 0x48
+    emit9(EncodeLdrLiteralAt(0u, pc, 0x118u));
+    emit9(0xE2841040u);                           // ADD r1, r4, #0x40
+    emit9(EncodeMovImm(2u, 0u));
+    emit9(EncodeLdrLiteralAt(3u, pc, 0x11Cu));
+    emit9(encode_nds_swi(0x12u));
+    emit9(EncodeStrReg(0u, 4u, 0x48u));
+    // GetCRC16(0xFFFF, data, 4) -> r0 -> kOut + 0x50, r3 -> kOut + 0x54
+    emit9(EncodeLdrLiteralAt(0u, pc, 0x124u));
+    emit9(EncodeLdrLiteralAt(1u, pc, 0x120u));
+    emit9(EncodeMovImm(2u, 4u));
+    emit9(encode_nds_swi(0x0Eu));
+    emit9(EncodeStrReg(0u, 4u, 0x50u));
+    emit9(EncodeStrReg(3u, 4u, 0x54u));
+    // IsDebugger -> r0 -> kOut + 0x58
+    emit9(encode_nds_swi(0x0Fu));
+    emit9(EncodeStrReg(0u, 4u, 0x58u));
+    // Done marker -> kOut + 0x5C
+    emit9(EncodeMovImm(0u, 0xA5u));
+    emit9(EncodeStrReg(0u, 4u, 0x5Cu));
+    emit9(spin);
+
+    a9(0x100u, kOut);
+    a9(0x104u, static_cast<uint32_t>(-1234));
+    a9(0x108u, 0x80000000u);
+    a9(0x10Cu, kArm9Base + 0x140u);
+    a9(0x110u, (1u << 26u) | 2u);
+    a9(0x114u, (1u << 24u) | 2u);
+    a9(0x118u, kArm9Base + 0x154u);
+    a9(0x11Cu, kArm9Base + 0x160u);
+    a9(0x120u, kArm9Base + 0x174u);
+    a9(0x124u, 0x0000FFFFu);
+    a9(0x128u, kArm9Base + 0x150u);
+    // Callbacks:
+    a9(0x130u, EncodeLdrReg(0u, 0u, 0u));         // LDR r0, [r0]
+    a9(0x134u, EncodeArmBx(14u));                 // BX lr
+    a9(0x138u, 0xE5D00000u);                      // LDRB r0, [r0]
+    a9(0x13Cu, EncodeArmBx(14u));                 // BX lr
+    // Data:
+    a9(0x140u, 0x11223344u);
+    a9(0x144u, 0x55667788u);
+    a9(0x148u, 0x99AABBCCu);
+    a9(0x150u, 0x0000ABCDu);
+    a9(0x154u, 0x00000810u);                      // LZ77 header: type=1, size=8
+    a9(0x158u, 0x30424120u);                      // flags=0x20, 'A', 'B', hi=0x30 (len=3+3=6)
+    a9(0x15Cu, 0x00000001u);                      // lo=0x01 (disp=1+1=2)
+    a9(0x160u, kArm9Base + 0x130u);               // open_cb
+    a9(0x164u, 0u);                               // close_cb = none
+    a9(0x168u, kArm9Base + 0x138u);               // get8_cb
+    a9(0x16Cu, 0u);
+    a9(0x170u, 0u);
+    a9(0x174u, 0x78563412u);                      // {0x12, 0x34, 0x56, 0x78}
+
+    // ARM7: exercises GetSineTable, GetPitchTable, GetVolumeTable, SoundBias, and an unsupported SWI.
+    std::vector<uint32_t> arm7(0x40u, 0u);
+    auto a7 = [&](uint32_t offset, uint32_t word) { arm7[offset / 4u] = word; };
+    uint32_t pc7 = 0u;
+    const auto emit7 = [&](uint32_t w) { a7(pc7, w); pc7 += 4u; };
+    emit7(EncodeLdrLiteralAt(4u, pc7, 0x80u));    // r4 = 0x02010100
+    emit7(EncodeLdrLiteralAt(5u, pc7, 0x84u));    // r5 = 0x04000504 (SOUNDBIAS)
+    emit7(EncodeMovImm(0u, 0x3Fu));
+    emit7(encode_nds_swi(0x1Au));                 // GetSineTable(0x3F) -> 0x7FF5
+    emit7(EncodeStrReg(0u, 4u, 0x00u));
+    emit7(EncodeLdrLiteralAt(0u, pc7, 0x88u));    // r0 = 0x2FF
+    emit7(encode_nds_swi(0x1Bu));                 // GetPitchTable(0x2FF) -> 0xFF8A
+    emit7(EncodeStrReg(0u, 4u, 0x04u));
+    emit7(EncodeLdrLiteralAt(0u, pc7, 0x8Cu));    // r0 = 0x2D3
+    emit7(encode_nds_swi(0x1Cu));                 // GetVolumeTable(0x2D3) -> 0x7F
+    emit7(EncodeStrReg(0u, 4u, 0x08u));
+    emit7(EncodeMovImm(0u, 0u));
+    emit7(encode_nds_swi(0x08u));                 // SoundBias(0) -> 0x000
+    emit7(EncodeLdrhImm(0u, 5u, 0u));
+    emit7(EncodeStrReg(0u, 4u, 0x0Cu));
+    emit7(EncodeMovImm(0u, 1u));
+    emit7(encode_nds_swi(0x08u));                 // SoundBias(1) -> 0x200
+    emit7(EncodeLdrhImm(0u, 5u, 0u));
+    emit7(EncodeStrReg(0u, 4u, 0x10u));
+    emit7(encode_nds_swi(0x01u));                 // Invalid NDS7 SWI: must count as unsupported
+    emit7(spin);
+
+    a7(0x80u, 0x02010100u);
+    a7(0x84u, 0x04000504u);
+    a7(0x88u, 0x000002FFu);
+    a7(0x8Cu, 0x000002D3u);
+
+    WriteFile(nds, BuildDualCpuNdsRom(arm9, arm7));
+    emugbds::inds::Core core;
+    if (!BootSyntheticDs(t, core, nds)) {
+        return;
+    }
+    std::string error;
+    t.Expect(core.RunFrame(error), "HLE BIOS SWI synthetic ROM runs a frame");
+
+    auto read32 = [&](uint32_t addr) {
+        return static_cast<uint32_t>(core.memory().DebugRead8(true, addr)) |
+            (static_cast<uint32_t>(core.memory().DebugRead8(true, addr + 1u)) << 8u) |
+            (static_cast<uint32_t>(core.memory().DebugRead8(true, addr + 2u)) << 16u) |
+            (static_cast<uint32_t>(core.memory().DebugRead8(true, addr + 3u)) << 24u);
+    };
+
+    t.Expect(read32(kOut + 0x5Cu) == 0xA5u, "ARM9 completed all HLE BIOS SWIs");
+    t.Expect(static_cast<int32_t>(read32(kOut + 0x00u)) == -123 &&
+             static_cast<int32_t>(read32(kOut + 0x04u)) == -4 &&
+             read32(kOut + 0x08u) == 123u,
+             "ARM9 SWI 09h Div matches GBATEK (-1234 / 10 -> -123, -4, +123)");
+    t.Expect(read32(kOut + 0x0Cu) == 0xB504u, "ARM9 SWI 0Dh Sqrt(2<<30) == 46340");
+    t.Expect(read32(kOut + 0x10u) == 0x11223344u && read32(kOut + 0x14u) == 0x55667788u,
+             "ARM9 SWI 0Bh CpuSet 32-bit copy works");
+    t.Expect(read32(kOut + 0x18u) == 0xABCDABCDu, "ARM9 SWI 0Bh CpuSet 16-bit fill works");
+    t.Expect(read32(kOut + 0x20u) == 0x11223344u && read32(kOut + 0x24u) == 0x55667788u && read32(kOut + 0x28u) == 0x99AABBCCu,
+             "ARM9 SWI 0Ch CpuFastSet copies exact NDS wordcount");
+    t.Expect(read32(kOut + 0x30u) == 0x42414241u && read32(kOut + 0x34u) == 0x42414241u,
+             "ARM9 SWI 11h LZ77 8-bit decompresses ABABABAB");
+    t.Expect(read32(kOut + 0x40u) == 0x42414241u && read32(kOut + 0x44u) == 0x42414241u && read32(kOut + 0x48u) == 8u,
+             "ARM9 SWI 12h LZ77 callback 16-bit decompresses ABABABAB and returns length 8");
+    // Expected CRC16-MODBUS of {0x12, 0x34, 0x56, 0x78} with init 0xFFFF.
+    uint16_t expected_crc = 0xFFFFu;
+    for (uint8_t b : {uint8_t{0x12}, uint8_t{0x34}, uint8_t{0x56}, uint8_t{0x78}}) {
+        expected_crc ^= b;
+        for (int bit = 0; bit < 8; ++bit) {
+            expected_crc = (expected_crc & 1u) != 0u ? static_cast<uint16_t>((expected_crc >> 1u) ^ 0xA001u)
+                                                     : static_cast<uint16_t>(expected_crc >> 1u);
+        }
+    }
+    t.Expect(read32(kOut + 0x50u) == expected_crc && read32(kOut + 0x54u) == 0x7856u,
+             "ARM9 SWI 0Eh GetCRC16 returns CRC in r0 and last halfword in r3");
+    t.Expect(read32(kOut + 0x58u) == 0u, "ARM9 SWI 0Fh IsDebugger reports retail 4 MiB");
+    t.Expect(core.arm9_cpu().unsupported_arm_stats().software_interrupt == 0u, "ARM9 had zero unsupported SWIs");
+
+    t.Expect(read32(0x02010100u) == 0x7FF5u, "ARM7 SWI 1Ah GetSineTable(3Fh) == 7FF5h");
+    t.Expect(read32(0x02010104u) == 0xFF8Au, "ARM7 SWI 1Bh GetPitchTable(2FFh) == FF8Ah");
+    t.Expect(read32(0x02010108u) == 0x7Fu, "ARM7 SWI 1Ch GetVolumeTable(2D3h) == 7Fh");
+    t.Expect(read32(0x0201010Cu) == 0x000u && read32(0x02010110u) == 0x200u,
+             "ARM7 SWI 08h SoundBias updates SOUNDBIAS");
+    t.Expect(core.arm7_cpu().unsupported_arm_stats().software_interrupt == 1u,
+             "unimplemented SWI still takes the unsupported path");
+    std::filesystem::remove_all(dir);
+}
+
+void TestIndsHleBiosIrqAndIntrWait(TestContext& t) {
+    const auto dir = MakeTempRoot() / "inds-hle-bios-irq";
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir);
+    const auto nds = dir / "hle_irq.nds";
+    const uint32_t spin = EncodeBranchRelativeWords(-2);
+    const auto encode_nds_swi = [](uint8_t imm) { return 0xEF000000u | (static_cast<uint32_t>(imm) << 16u); };
+
+    // ARM9: uses default high vectors (FFFF0018h), installs handler at [DTCM+3FFCh] (027C3FFCh),
+    // receives a normal VBlank IRQ returning to interrupted code, then tests VBlankIntrWait (SWI 05h)
+    // and IntrWait(0, mask) (SWI 04h) clearing [DTCM+3FF8h].
+    std::vector<uint32_t> arm9(0x80u, 0u);
+    auto a9 = [&](uint32_t offset, uint32_t word) { arm9[offset / 4u] = word; };
+    uint32_t pc9 = 0u;
+    const auto emit9 = [&](uint32_t w) { a9(pc9, w); pc9 += 4u; };
+    emit9(EncodeLdrLiteralAt(4u, pc9, 0x100u));   // r4 = 0x027C3FF8 (DTCM + 3FF8h)
+    emit9(EncodeLdrLiteralAt(5u, pc9, 0x104u));   // r5 = 0x02020000 (results base)
+    emit9(EncodeLdrLiteralAt(0u, pc9, 0x108u));   // r0 = handler addr (0x020000B0)
+    emit9(EncodeStrReg(0u, 4u, 4u));              // [DTCM+3FFCh] = handler
+    emit9(EncodeLdrLiteralAt(6u, pc9, 0x10Cu));   // r6 = 0x04000000 (I/O base)
+    emit9(EncodeMovImm(0u, 8u));
+    emit9(EncodeStrhImm(0u, 6u, 4u));             // DISPSTAT VBlank IRQ enable
+    emit9(EncodeMovImm(0u, 1u));
+    emit9(EncodeStrReg(0u, 6u, 0x208u));          // IME = 1
+    emit9(EncodeStrReg(0u, 6u, 0x210u));          // IE = VBlank (bit 0)
+    emit9(0xE321F01Fu);                           // MSR CPSR_c, #1Fh (System, IRQs on)
+    // Wait in normal code for the first VBlank IRQ to hit the handler and return here:
+    const uint32_t wait_first9 = pc9;
+    emit9(EncodeLdrReg(0u, 5u, 0u));              // r0 = counter
+    emit9(0xE3500000u);                           // CMP r0, #0
+    emit9(0x0A000000u | (static_cast<uint32_t>((static_cast<int32_t>(wait_first9) - static_cast<int32_t>(pc9 + 8u)) / 4) & 0x00FFFFFFu)); // BEQ wait_first9
+    // Now [DTCM+3FF8h] already has bit 0 set: VBlankIntrWait must discard it, wait for a 2nd VBlank, and clear it!
+    emit9(encode_nds_swi(0x05u));                 // VBlankIntrWait
+    emit9(EncodeLdrReg(0u, 4u, 0u));              // r0 = [DTCM+3FF8h] after VBlankIntrWait
+    emit9(EncodeStrReg(0u, 5u, 4u));              // store check bits (expect 0)
+    emit9(EncodeLdrReg(0u, 5u, 0u));              // r0 = counter (expect >= 2)
+    emit9(EncodeStrReg(0u, 5u, 8u));
+    // Test IntrWait(0, 0x10) with bit 4 pre-set in [DTCM+3FF8h]: must return immediately and clear bit 4.
+    emit9(EncodeMovImm(1u, 0x10u));
+    emit9(EncodeStrReg(1u, 4u, 0u));              // [DTCM+3FF8h] = 0x10
+    emit9(EncodeMovImm(0u, 0u));                  // r0 = 0 (no discard)
+    emit9(encode_nds_swi(0x04u));                 // IntrWait(0, 0x10)
+    emit9(EncodeLdrReg(0u, 4u, 0u));              // r0 = [DTCM+3FF8h] (expect 0)
+    emit9(EncodeStrReg(0u, 5u, 0x0Cu));
+    emit9(EncodeMovImm(0u, 0x99u));
+    emit9(EncodeStrReg(0u, 5u, 0x10u));           // done marker
+    emit9(spin);
+
+    // ARM9 IRQ handler at 0x020000B0 (r0 = 0x04000000 on entry from built-in BIOS):
+    uint32_t h9 = 0xB0u;
+    const auto emit_h9 = [&](uint32_t w) { a9(h9, w); h9 += 4u; };
+    emit_h9(EncodeLdrReg(1u, 0u, 0x214u));        // r1 = IF
+    emit_h9(EncodeStrReg(1u, 0u, 0x214u));        // acknowledge IF
+    emit_h9(EncodeLdrLiteralAt(2u, h9, 0x100u));  // r2 = DTCM + 3FF8h
+    emit_h9(EncodeLdrReg(3u, 2u, 0u));            // r3 = [DTCM+3FF8h]
+    emit_h9(0xE1833001u);                         // ORR r3, r3, r1
+    emit_h9(EncodeStrReg(3u, 2u, 0u));            // [DTCM+3FF8h] |= IF
+    emit_h9(EncodeLdrLiteralAt(2u, h9, 0x104u));  // r2 = 0x02020000
+    emit_h9(EncodeLdrReg(3u, 2u, 0u));
+    emit_h9(0xE2833001u);                         // ADD r3, r3, #1
+    emit_h9(EncodeStrReg(3u, 2u, 0u));
+    emit_h9(EncodeArmBx(14u));                    // BX lr
+
+    a9(0x100u, 0x027C3FF8u);
+    a9(0x104u, 0x02020000u);
+    a9(0x108u, 0x020000B0u);
+    a9(0x10Cu, 0x04000000u);
+
+    // ARM7: uses vector 00000018h, installs handler at [0380FFFCh], verifies IRQ return and VBlankIntrWait.
+    std::vector<uint32_t> arm7(0x80u, 0u);
+    auto a7 = [&](uint32_t offset, uint32_t word) { arm7[offset / 4u] = word; };
+    uint32_t pc7 = 0u;
+    const auto emit7 = [&](uint32_t w) { a7(pc7, w); pc7 += 4u; };
+    emit7(EncodeLdrLiteralAt(4u, pc7, 0x100u));   // r4 = 0x0380FFF8
+    emit7(EncodeLdrLiteralAt(5u, pc7, 0x104u));   // r5 = 0x02020100 (results base)
+    emit7(EncodeLdrLiteralAt(0u, pc7, 0x108u));   // r0 = handler addr (0x023800B0)
+    emit7(EncodeStrReg(0u, 4u, 4u));              // [0380FFFCh] = handler
+    emit7(EncodeLdrLiteralAt(6u, pc7, 0x10Cu));   // r6 = 0x04000000
+    emit7(EncodeMovImm(0u, 8u));
+    emit7(EncodeStrhImm(0u, 6u, 4u));             // DISPSTAT VBlank IRQ enable
+    emit7(EncodeMovImm(0u, 1u));
+    emit7(EncodeStrReg(0u, 6u, 0x208u));          // IME = 1
+    emit7(EncodeStrReg(0u, 6u, 0x210u));          // IE = VBlank
+    emit7(0xE321F01Fu);                           // MSR CPSR_c, #1Fh (System, IRQs on)
+    const uint32_t wait_first7 = pc7;
+    emit7(EncodeLdrReg(0u, 5u, 0u));
+    emit7(0xE3500000u);
+    emit7(0x0A000000u | (static_cast<uint32_t>((static_cast<int32_t>(wait_first7) - static_cast<int32_t>(pc7 + 8u)) / 4) & 0x00FFFFFFu));
+    emit7(encode_nds_swi(0x05u));                 // VBlankIntrWait
+    emit7(EncodeLdrReg(0u, 4u, 0u));              // [0380FFF8h] after VBlankIntrWait (expect 0)
+    emit7(EncodeStrReg(0u, 5u, 4u));
+    emit7(EncodeLdrReg(0u, 5u, 0u));              // counter (expect >= 2)
+    emit7(EncodeStrReg(0u, 5u, 8u));
+    emit7(EncodeMovImm(0u, 0x77u));
+    emit7(EncodeStrReg(0u, 5u, 0x0Cu));           // done marker
+    emit7(spin);
+
+    // ARM7 IRQ handler at 0x023800B0:
+    uint32_t h7 = 0xB0u;
+    const auto emit_h7 = [&](uint32_t w) { a7(h7, w); h7 += 4u; };
+    emit_h7(EncodeLdrReg(1u, 0u, 0x214u));
+    emit_h7(EncodeStrReg(1u, 0u, 0x214u));
+    emit_h7(EncodeLdrLiteralAt(2u, h7, 0x100u));  // r2 = 0x0380FFF8
+    emit_h7(EncodeLdrReg(3u, 2u, 0u));
+    emit_h7(0xE1833001u);                         // ORR r3, r3, r1
+    emit_h7(EncodeStrReg(3u, 2u, 0u));
+    emit_h7(EncodeLdrLiteralAt(2u, h7, 0x104u));  // r2 = 0x02020100
+    emit_h7(EncodeLdrReg(3u, 2u, 0u));
+    emit_h7(0xE2833001u);                         // ADD r3, r3, #1
+    emit_h7(EncodeStrReg(3u, 2u, 0u));
+    emit_h7(EncodeArmBx(14u));                    // BX lr
+
+    a7(0x100u, 0x0380FFF8u);
+    a7(0x104u, 0x02020100u);
+    a7(0x108u, 0x023800B0u);
+    a7(0x10Cu, 0x04000000u);
+
+    WriteFile(nds, BuildDualCpuNdsRom(arm9, arm7));
+    emugbds::inds::Core core;
+    if (!BootSyntheticDs(t, core, nds)) {
+        return;
+    }
+    std::string error;
+    for (int i = 0; i < 4; ++i) {
+        t.Expect(core.RunFrame(error), "HLE BIOS IRQ/IntrWait ROM runs frame");
+    }
+
+    auto read32 = [&](uint32_t addr) {
+        return static_cast<uint32_t>(core.memory().DebugRead8(true, addr)) |
+            (static_cast<uint32_t>(core.memory().DebugRead8(true, addr + 1u)) << 8u) |
+            (static_cast<uint32_t>(core.memory().DebugRead8(true, addr + 2u)) << 16u) |
+            (static_cast<uint32_t>(core.memory().DebugRead8(true, addr + 3u)) << 24u);
+    };
+
+    t.Expect(read32(0x02020010u) == 0x99u, "ARM9 completed IRQ + VBlankIntrWait + IntrWait without BIOS files");
+    t.Expect(read32(0x02020004u) == 0u, "ARM9 VBlankIntrWait cleared [DTCM+3FF8h] check bit");
+    t.Expect(read32(0x02020008u) >= 2u, "ARM9 VBlankIntrWait discarded old flag and waited for a new VBlank");
+    t.Expect(read32(0x0202000Cu) == 0u, "ARM9 IntrWait(0, mask) cleared pre-set check bit and returned");
+
+    t.Expect(read32(0x0202010Cu) == 0x77u, "ARM7 completed IRQ + VBlankIntrWait without BIOS files");
+    t.Expect(read32(0x02020104u) == 0u, "ARM7 VBlankIntrWait cleared [0380FFF8h] check bit");
+    t.Expect(read32(0x02020108u) >= 2u, "ARM7 VBlankIntrWait discarded old flag and waited for a new VBlank");
+    std::filesystem::remove_all(dir);
+}
+
 void TestSaveStates(TestContext& t) {
     const auto dir = MakeTempRoot() / "save-states";
     std::filesystem::create_directories(dir);
@@ -4706,7 +5056,7 @@ int RunUnitTests() {
         void (*fn)(TestContext&);
     };
 
-    const std::array<NamedTest, 83> tests = {{
+    const std::array<NamedTest, 85> tests = {{
         {"frontend_settings", &TestFrontendSettings},
         {"arm_v5_clz_and_saturation", &TestArmV5ClzAndSaturation},
         {"arm_v5_halfword_multiplies", &TestArmV5HalfwordMultiplies},
@@ -4757,6 +5107,8 @@ int RunUnitTests() {
         {"inds_ipc", &TestIndsIpc},
         {"inds_io_interrupts_and_dma", &TestIndsIoInterruptsAndDma},
         {"inds_irq_wakes_halted_arm9", &TestIndsIrqWakesHaltedArm9},
+        {"inds_hle_bios_swis", &TestIndsHleBiosSwis},
+        {"inds_hle_bios_irq_and_intrwait", &TestIndsHleBiosIrqAndIntrWait},
         {"inds_empty_card_slot", &TestIndsEmptyCardSlot},
         {"inds_spi_devices", &TestIndsSpiDevices},
         {"inds_vram_banking", &TestIndsVramBanking},

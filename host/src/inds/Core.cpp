@@ -1,5 +1,6 @@
 #include "emugbds/inds/Core.h"
 #include "emugbds/core/StateStream.h"
+#include "emugbds/inds/HleBios.h"
 
 #include "emugbds/core/SaveFile.h"
 
@@ -66,16 +67,13 @@ void StartCpu(arm::ArmCpu& cpu, uint32_t entry, const BootStacks& stacks) {
 } // namespace
 
 bool Core::CpuHost::OnSoftwareInterrupt(uint8_t swi_imm, uint32_t next_pc, bool from_thumb, std::string& error) {
-    (void)swi_imm;
-    (void)from_thumb;
-    (void)error;
+    arm::ArmCpu& cpu = arm9_ ? core_.arm9_ : core_.arm7_;
     if (arm9_ ? !core_.bus_.HasBios9() : !core_.bus_.HasBios7()) {
-        return false; // No BIOS emulation yet: SWIs need the BIOS images.
+        return HleBios::HandleSwi(arm9_, cpu, core_.bus_, swi_imm, next_pc, from_thumb, error);
     }
     // A Thumb SWI leaves LR at the next instruction; the BIOS reads the SWI number from [LR-2].
     const uint32_t vector_base = arm9_ ? core_.bus_.cp15().exception_base() : 0u;
-    (arm9_ ? core_.arm9_ : core_.arm7_)
-        .EnterException(arm::kCpuModeSupervisor, vector_base + arm::kSwiVectorAddress, false, next_pc, true);
+    cpu.EnterException(arm::kCpuModeSupervisor, vector_base + arm::kSwiVectorAddress, false, next_pc, true);
     return true;
 }
 
