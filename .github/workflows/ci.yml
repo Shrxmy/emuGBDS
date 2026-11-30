@@ -1,0 +1,33 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2022
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up SDL2
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -Uri "https://github.com/libsdl-org/SDL/releases/download/release-2.32.10/SDL2-devel-2.32.10-VC.zip" -OutFile "sdl2.zip"
+          Expand-Archive -Path "sdl2.zip" -DestinationPath "sdl_extracted"
+          New-Item -ItemType Directory -Force -Path "sdl/lib/x64"
+          Copy-Item -Path "sdl_extracted/SDL2-2.32.10/lib/x64/*" -Destination "sdl/lib/x64" -Recurse
+          Copy-Item -Path "sdl_extracted/SDL2-2.32.10/lib/x64/SDL2.dll" -Destination "sdl/SDL2.dll"
+
+      - name: Configure CMake
+        run: cmake --preset msvc-release
+
+      - name: Build
+        run: cmake --build --preset build-msvc-release
+
+      - name: Run tests
+        run: ctest --test-dir build -C Release --output-on-failure
