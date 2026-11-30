@@ -1,7 +1,6 @@
 #include "FileBrowser.h"
 
 #include "imgui.h"
-#include "imgui_internal.h"
 
 #include <algorithm>
 #include <cctype>
@@ -65,29 +64,11 @@ void FileBrowser::ChangeDirectory(const std::filesystem::path& directory) {
 }
 
 
-void PrepareDialogWindow(const char* name, const ImVec2& default_size) {
+void PrepareDialogWindow(const ImVec2& default_size) {
     const ImGuiViewport* viewport = ImGui::GetMainViewport();
-    const ImVec2 work_pos = viewport->WorkPos;
-    const ImVec2 work_size = viewport->WorkSize;
-
     ImGui::SetNextWindowPos(viewport->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
     if (default_size.x > 0.0f || default_size.y > 0.0f) {
         ImGui::SetNextWindowSize(default_size, ImGuiCond_Appearing);
-    }
-    ImGui::SetNextWindowSizeConstraints(ImVec2(0.0f, 0.0f), work_size);
-
-    if (name) {
-        if (ImGuiWindow* window = ImGui::FindWindowByName(name)) {
-            if (window->WasActive) {
-                const ImVec2 max_pos(work_pos.x + std::max(0.0f, work_size.x - window->Size.x),
-                                     work_pos.y + std::max(0.0f, work_size.y - window->Size.y));
-                const ImVec2 clamped(std::clamp(window->Pos.x, work_pos.x, max_pos.x),
-                                     std::clamp(window->Pos.y, work_pos.y, max_pos.y));
-                if (clamped.x != window->Pos.x || clamped.y != window->Pos.y) {
-                    ImGui::SetNextWindowPos(clamped, ImGuiCond_Always);
-                }
-            }
-        }
     }
 }
 
@@ -101,7 +82,7 @@ bool FileBrowser::Draw(std::filesystem::path& chosen) {
     if (!open_) {
         return false;
     }
-    PrepareDialogWindow(title_.c_str(), ImVec2(560.0f, 420.0f));
+    PrepareDialogWindow(ImVec2(560.0f, 420.0f));
     if (!ImGui::BeginPopupModal(title_.c_str(), &open_)) {
         open_ = false;
         return false;

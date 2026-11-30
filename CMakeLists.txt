@@ -152,7 +152,7 @@ if(SDL2_FOUND)
         ${EMUGBDS_IMGUI_DIR}/imgui_tables.cpp
         ${EMUGBDS_IMGUI_DIR}/imgui_widgets.cpp
         ${EMUGBDS_IMGUI_DIR}/backends/imgui_impl_sdl2.cpp
-        ${EMUGBDS_IMGUI_DIR}/backends/imgui_impl_sdlrenderer2.cpp
+        ${EMUGBDS_IMGUI_DIR}/backends/imgui_impl_opengl3.cpp
     )
     target_include_directories(emugbds_imgui PUBLIC "${EMUGBDS_IMGUI_DIR}" "${EMUGBDS_IMGUI_DIR}/backends")
     target_link_libraries(emugbds_imgui PUBLIC ${EMUGBDS_SDL2_TARGET})
@@ -163,6 +163,9 @@ if(SDL2_FOUND)
     )
     target_compile_definitions(emugbds PRIVATE EMUGBDS_HAS_SDL2=1)
     target_link_libraries(emugbds PRIVATE emugbds_imgui ${EMUGBDS_SDL2_TARGET})
+    if(WIN32)
+        target_link_libraries(emugbds PRIVATE opengl32)
+    endif()
     if(WIN32 AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/sdl/SDL2.dll")
         add_custom_command(TARGET emugbds POST_BUILD
             COMMAND ${CMAKE_COMMAND} -E copy_if_different

@@ -7,11 +7,12 @@
 #include "emugbds/input/GbaKeys.h"
 
 #include "imgui.h"
+#include "imgui_impl_opengl3.h"
 #include "imgui_impl_sdl2.h"
-#include "imgui_impl_sdlrenderer2.h"
 
 #define SDL_MAIN_HANDLED
 #include <SDL.h>
+#include <SDL_opengl.h>
 
 #include <algorithm>
 #include <array>
@@ -213,8 +214,8 @@ private:
     std::array<std::optional<std::filesystem::path>, 2> idle_slots_{}; // Slot-1, Slot-2 with no DS session
 
     SDL_Window* window_ = nullptr;
-    SDL_Renderer* renderer_ = nullptr;
-    SDL_Texture* texture_ = nullptr;
+    SDL_GLContext gl_context_ = nullptr;
+    GLuint texture_ = 0u;
     SDL_AudioDeviceID audio_device_ = 0;
     SDL_AudioDeviceID mic_device_ = 0; // PC microphone, open while a DS game runs (not paused) and it is enabled
     bool mic_failed_ = false;          // opening it failed: not retried until the setting is toggled
@@ -298,7 +299,7 @@ bool App::Run(uint64_t& executed_frames, std::string& error) {
             break;
         }
 
-        ImGui_ImplSDLRenderer2_NewFrame();
+        ImGui_ImplOpenGL3_NewFrame();
         ImGui_ImplSDL2_NewFrame();
         ImGui::NewFrame();
         menu_height_ = static_cast<int>(ImGui::GetFrameHeight());
@@ -331,22 +332,35 @@ bool App::InitSdl(std::string& error) {
         error = std::string("SDL_Init failed: ") + SDL_GetError();
         return false;
     }
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_FLAGS, 0);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
+    SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
+
     window_ = SDL_CreateWindow(kTitle, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, 240 * 3,
-        160 * 3 + menu_height_, SDL_WINDOW_SHOWN | SDL_WINDOW_RESIZABLE);
+        160 * 3 + menu_height_, SDL_WINDOW_OPENGL | SDL_WINDOW_SHOWN | SDL_WINDOW_RESIZABLE);
     if (!window_) {
         error = std::string("SDL_CreateWindow failed: ") + SDL_GetError();
         return false;
     }
-    renderer_ = SDL_CreateRenderer(window_, -1, SDL_RENDERER_ACCELERATED);
-    if (!renderer_) {
-        error = std::string("SDL_CreateRenderer failed: ") + SDL_GetError();
+    gl_context_ = SDL_GL_CreateContext(window_);
+    if (!gl_context_) {
+        error = std::string("SDL_GL_CreateContext failed: ") + SDL_GetError();
         return false;
     }
-    texture_ = SDL_CreateTexture(renderer_, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_STREAMING, 240, 160);
-    if (!texture_) {
-        error = std::string("SDL_CreateTexture failed: ") + SDL_GetError();
-        return false;
-    }
+    SDL_GL_MakeCurrent(window_, gl_context_);
+    SDL_GL_SetSwapInterval(0);
+
+    glGenTextures(1, &texture_);
+    glBindTexture(GL_TEXTURE_2D, texture_);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, static_cast<GLsizei>(texture_width_), static_cast<GLsizei>(texture_height_),
+        0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+    glBindTexture(GL_TEXTURE_2D, 0);
 
     // Audio is optional: without a device the loop falls back to the frame timer.
     if (SDL_InitSubSystem(SDL_INIT_AUDIO) == 0) {
@@ -370,10 +384,24 @@ bool App::InitSdl(std::string& error) {
 
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
-    ImGui::GetIO().IniFilename = nullptr; // window positions are not worth a second file
+    ImGuiIO& io = ImGui::GetIO();
+    io.ConfigFlags |= ImGuiConfigFlags_ViewportsEnable;
+    io.IniFilename = nullptr; // window positions are not worth a second file
     ImGui::StyleColorsDark();
-    ImGui_ImplSDL2_InitForSDLRenderer(window_, renderer_);
-    ImGui_ImplSDLRenderer2_Init(renderer_);
+    ImGuiStyle& style = ImGui::GetStyle();
+    style.WindowRounding = 0.0f;
+    style.Colors[ImGuiCol_WindowBg].w = 1.0f;
+    if (!ImGui_ImplSDL2_InitForOpenGL(window_, gl_context_)) {
+        ImGui::DestroyContext();
+        error = "ImGui_ImplSDL2_InitForOpenGL failed";
+        return false;
+    }
+    if (!ImGui_ImplOpenGL3_Init("#version 130")) {
+        ImGui_ImplSDL2_Shutdown();
+        ImGui::DestroyContext();
+        error = "ImGui_ImplOpenGL3_Init failed";
+        return false;
+    }
     imgui_ready_ = true;
     return true;
 }
@@ -381,7 +409,7 @@ bool App::InitSdl(std::string& error) {
 
 void App::ShutdownSdl() {
     if (imgui_ready_) {
-        ImGui_ImplSDLRenderer2_Shutdown();
+        ImGui_ImplOpenGL3_Shutdown();
         ImGui_ImplSDL2_Shutdown();
         ImGui::DestroyContext();
         imgui_ready_ = false;
@@ -397,14 +425,18 @@ void App::ShutdownSdl() {
         SDL_GameControllerClose(pad_);
         pad_ = nullptr;
     }
-    if (texture_) {
-        SDL_DestroyTexture(texture_);
+    if (texture_ != 0u && gl_context_) {
+        SDL_GL_MakeCurrent(window_, gl_context_);
+        glDeleteTextures(1, &texture_);
+        texture_ = 0u;
     }
-    if (renderer_) {
-        SDL_DestroyRenderer(renderer_);
+    if (gl_context_) {
+        SDL_GL_DeleteContext(gl_context_);
+        gl_context_ = nullptr;
     }
     if (window_) {
         SDL_DestroyWindow(window_);
+        window_ = nullptr;
     }
     SDL_Quit();
 }
@@ -892,7 +924,12 @@ void App::HandleEvent(const SDL_Event& event) {
         SDL_free(event.drop.file);
         break;
     case SDL_WINDOWEVENT:
-        if (event.window.event == SDL_WINDOWEVENT_FOCUS_LOST) {
+        if (event.window.windowID != SDL_GetWindowID(window_)) {
+            break;
+        }
+        if (event.window.event == SDL_WINDOWEVENT_CLOSE) {
+            quit_ = true;
+        } else if (event.window.event == SDL_WINDOWEVENT_FOCUS_LOST) {
             held_mask_ = 0u; // keys released while unfocused never send KEYUP
             pad_mask_ = 0u;
             stick_mask_ = 0u;
@@ -990,7 +1027,8 @@ void App::HandleEvent(const SDL_Event& event) {
         }
         break;
     case SDL_MOUSEBUTTONDOWN:
-        if (event.button.button == SDL_BUTTON_LEFT && !io.WantCaptureMouse) {
+        if (event.button.windowID == SDL_GetWindowID(window_) &&
+            event.button.button == SDL_BUTTON_LEFT && !io.WantCaptureMouse) {
             mouse_down_ = true;
             mouse_x_ = event.button.x;
             mouse_y_ = event.button.y;
@@ -1002,8 +1040,10 @@ void App::HandleEvent(const SDL_Event& event) {
         }
         break;
     case SDL_MOUSEMOTION:
-        mouse_x_ = event.motion.x;
-        mouse_y_ = event.motion.y;
+        if (event.motion.windowID == SDL_GetWindowID(window_)) {
+            mouse_x_ = event.motion.x;
+            mouse_y_ = event.motion.y;
+        }
         break;
     default:
         break;
@@ -1227,39 +1267,64 @@ void App::UpdateTexture() {
         return;
     }
     const runtime::VideoFrame& frame = *output.video;
+    glBindTexture(GL_TEXTURE_2D, texture_);
+    glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
     if (frame.width != texture_width_ || frame.height != texture_height_) {
-        SDL_Texture* resized = SDL_CreateTexture(renderer_, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_STREAMING,
-            static_cast<int>(frame.width), static_cast<int>(frame.height));
-        if (!resized) {
-            ShowError(std::string("SDL_CreateTexture failed: ") + SDL_GetError());
-            CloseGame();
-            return;
-        }
-        SDL_DestroyTexture(texture_);
-        texture_ = resized;
         texture_width_ = frame.width;
         texture_height_ = frame.height;
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, static_cast<GLsizei>(texture_width_), static_cast<GLsizei>(texture_height_),
+            0, GL_RGBA, GL_UNSIGNED_BYTE, frame.pixels);
         ResizeWindow();
+    } else {
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, static_cast<GLsizei>(texture_width_), static_cast<GLsizei>(texture_height_),
+            GL_RGBA, GL_UNSIGNED_BYTE, frame.pixels);
     }
-    SDL_UpdateTexture(texture_, nullptr, frame.pixels, static_cast<int>(frame.width * sizeof(uint32_t)));
+    glBindTexture(GL_TEXTURE_2D, 0);
     have_frame_ = true;
 }
 
 
 void App::Render() {
-    SDL_SetRenderDrawColor(renderer_, 0, 0, 0, 255);
-    SDL_RenderClear(renderer_);
     if (session_ && have_frame_) {
         std::array<SDL_Rect, 2> src{};
         std::array<SDL_Rect, 2> dst{};
         const int count = Screens(src, dst);
+        ImGuiViewport* viewport = ImGui::GetMainViewport();
+        ImDrawList* draw_list = ImGui::GetBackgroundDrawList(viewport);
+        const ImTextureID tex_id = static_cast<ImTextureID>(static_cast<intptr_t>(texture_));
+        const float inv_w = 1.0f / static_cast<float>(texture_width_);
+        const float inv_h = 1.0f / static_cast<float>(texture_height_);
         for (int i = 0; i < count; ++i) {
-            SDL_RenderCopy(renderer_, texture_, &src[static_cast<size_t>(i)], &dst[static_cast<size_t>(i)]);
+            const SDL_Rect& s = src[static_cast<size_t>(i)];
+            const SDL_Rect& d = dst[static_cast<size_t>(i)];
+            const ImVec2 p_min(viewport->Pos.x + static_cast<float>(d.x),
+                               viewport->Pos.y + static_cast<float>(d.y));
+            const ImVec2 p_max(p_min.x + static_cast<float>(d.w),
+                               p_min.y + static_cast<float>(d.h));
+            const ImVec2 uv0(static_cast<float>(s.x) * inv_w,
+                             static_cast<float>(s.y) * inv_h);
+            const ImVec2 uv1(static_cast<float>(s.x + s.w) * inv_w,
+                             static_cast<float>(s.y + s.h) * inv_h);
+            draw_list->AddImage(tex_id, p_min, p_max, uv0, uv1);
         }
     }
     ImGui::Render();
-    ImGui_ImplSDLRenderer2_RenderDrawData(ImGui::GetDrawData(), renderer_);
-    SDL_RenderPresent(renderer_);
+    const ImGuiIO& io = ImGui::GetIO();
+    glViewport(0, 0, static_cast<GLsizei>(io.DisplaySize.x * io.DisplayFramebufferScale.x),
+        static_cast<GLsizei>(io.DisplaySize.y * io.DisplayFramebufferScale.y));
+    glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+
+    if (io.ConfigFlags & ImGuiConfigFlags_ViewportsEnable) {
+        SDL_Window* backup_current_window = SDL_GL_GetCurrentWindow();
+        SDL_GLContext backup_current_context = SDL_GL_GetCurrentContext();
+        ImGui::UpdatePlatformWindows();
+        ImGui::RenderPlatformWindowsDefault();
+        SDL_GL_MakeCurrent(backup_current_window, backup_current_context);
+    }
+
+    SDL_GL_SwapWindow(window_);
 
     const auto now = Clock::now();
     const double elapsed = std::chrono::duration<double>(now - fps_time_).count();
@@ -1370,10 +1435,10 @@ void App::DrawUi() {
     DrawPopups();
     if (!session_) {
         const char* hint = "Drop a .gba or .nds file here, or use File > Open ROM (Ctrl+O)";
-        const ImGuiViewport* viewport = ImGui::GetMainViewport();
+        ImGuiViewport* viewport = ImGui::GetMainViewport();
         const ImVec2 size = ImGui::CalcTextSize(hint);
         const ImVec2 center = viewport->GetCenter();
-        ImGui::GetBackgroundDrawList()->AddText(ImVec2(center.x - size.x * 0.5f, center.y - size.y * 0.5f),
+        ImGui::GetBackgroundDrawList(viewport)->AddText(ImVec2(center.x - size.x * 0.5f, center.y - size.y * 0.5f),
             IM_COL32(200, 200, 200, 255), hint);
     }
 }
@@ -1626,7 +1691,7 @@ void App::DrawSettingsWindow() {
     if (!show_settings_) {
         return;
     }
-    PrepareDialogWindow("BIOS & boot", ImVec2(560.0f, 0.0f));
+    PrepareDialogWindow(ImVec2(560.0f, 0.0f));
     if (ImGui::Begin("BIOS & boot", &show_settings_)) {
         ImGui::TextWrapped("Leave a path empty to use the file under bios/ in the working folder or next to the app. "
                            "Changes apply the next time a game starts.");
@@ -1663,7 +1728,7 @@ void App::DrawControlsWindow() {
     if (!show_controls_) {
         return;
     }
-    PrepareDialogWindow("Controls", ImVec2(480.0f, 0.0f));
+    PrepareDialogWindow(ImVec2(480.0f, 0.0f));
     if (ImGui::Begin("Controls", &show_controls_)) {
         ImGui::TextWrapped("Click a key or gamepad button, then press the new one (Esc cancels).");
         ImGui::TextDisabled("%s", pad_ ? SDL_GameControllerName(pad_) : "No gamepad connected");
@@ -1719,7 +1784,7 @@ void App::DrawSaveChipWindow() {
         show_save_chip_ = false;
         return;
     }
-    PrepareDialogWindow("DS save chip", ImVec2(460.0f, 0.0f));
+    PrepareDialogWindow(ImVec2(460.0f, 0.0f));
     if (ImGui::Begin("DS save chip", &show_save_chip_)) {
         ImGui::TextWrapped("Save file: %s", save->u8string().c_str());
         std::error_code error;
@@ -1761,7 +1826,7 @@ void App::DrawDebugWindow() {
     if (!show_debug_) {
         return;
     }
-    PrepareDialogWindow("CPU / IO", ImVec2(430.0f, 520.0f));
+    PrepareDialogWindow(ImVec2(430.0f, 520.0f));
     if (!ImGui::Begin("CPU / IO", &show_debug_)) {
         ImGui::End();
         return;
@@ -1827,7 +1892,7 @@ void App::DrawPopups() {
         ImGui::OpenPopup("About emuGBDS");
         about_popup_ = false;
     }
-    PrepareDialogWindow("About emuGBDS", ImVec2(0.0f, 0.0f));
+    PrepareDialogWindow(ImVec2(0.0f, 0.0f));
     if (ImGui::BeginPopupModal("About emuGBDS", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings)) {
         SDL_version sdl{};
         SDL_GetVersion(&sdl);
@@ -1845,7 +1910,7 @@ void App::DrawPopups() {
         ImGui::OpenPopup("Error");
         error_popup_ = false;
     }
-    PrepareDialogWindow("Error", ImVec2(440.0f, 0.0f));
+    PrepareDialogWindow(ImVec2(440.0f, 0.0f));
     if (ImGui::BeginPopupModal("Error", nullptr, ImGuiWindowFlags_NoSavedSettings)) {
         ImGui::TextWrapped("%s", error_.c_str());
         if (ImGui::Button("OK", ImVec2(120.0f, 0.0f))) {
@@ -1858,7 +1923,7 @@ void App::DrawPopups() {
         ImGui::OpenPopup("Replace save?");
         confirm_save_chip_ = false;
     }
-    PrepareDialogWindow("Replace save?", ImVec2(440.0f, 0.0f));
+    PrepareDialogWindow(ImVec2(440.0f, 0.0f));
     if (ImGui::BeginPopupModal("Replace save?", nullptr, ImGuiWindowFlags_NoSavedSettings)) {
         const SaveChip& chip = kSaveChips[static_cast<size_t>(save_chip_choice_)];
         ImGui::TextWrapped("The game restarts with a blank %s. An existing save file is kept as .sav.bak "
