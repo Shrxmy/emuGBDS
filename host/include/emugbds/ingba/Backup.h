@@ -43,6 +43,8 @@ public:
 
     // Writes the save file when the contents changed; returns false (with error) on failure.
     bool Flush(std::string& error);
+    // From now on writes stay in memory; the file is left as it is.
+    void DetachFile() noexcept { path_.clear(); }
     bool dirty() const noexcept { return dirty_; }
     // Increments on every change, so callers can wait for writes to settle before flushing.
     uint64_t revision() const noexcept { return revision_; }

@@ -29,11 +29,17 @@ namespace emugbds::frontend {
 
 namespace {
 
-// This window's claim on the running DS card's save. It lives until the process ends: main() owns the
-// session, whose last save flush comes after App is gone.
-core::FileLock& SaveLock() {
-    static core::FileLock lock;
-    return lock;
+// This window's claims on the running DS session's saves (Slot-1 card, Slot-2 cartridge, firmware).
+// They live until the process ends: main() owns the session, whose last save flush comes after App is gone.
+struct SaveLocks {
+    core::FileLock slot1;
+    core::FileLock slot2;
+    core::FileLock firmware;
+};
+
+SaveLocks& SessionSaveLocks() {
+    static SaveLocks locks;
+    return locks;
 }
 
 } // namespace
@@ -153,6 +159,7 @@ private:
     void StartDsMenu();
     static std::string AbsoluteKey(const std::filesystem::path& path);
     void CloseGame();
+    void ReleaseSaveLocks();
     std::string GameName() const;
     std::optional<std::filesystem::path> DsSavePath() const;
     void RecreateSave(const std::filesystem::path& save, uint32_t size);
@@ -250,7 +257,9 @@ private:
     bool confirm_save_chip_ = false;
     bool about_popup_ = false;
     std::filesystem::path confirm_save_path_; // the file the open "Replace save?" dialog is about
-    std::filesystem::path save_lock_path_;    // what SaveLock() holds (empty: nothing)
+    std::filesystem::path save_lock_path_;          // what SessionSaveLocks().slot1 holds (empty: nothing)
+    std::filesystem::path slot2_save_lock_path_;    // what SessionSaveLocks().slot2 holds
+    std::filesystem::path firmware_save_lock_path_; // what SessionSaveLocks().firmware holds
     std::array<uint8_t, 3> hidden_layers_{}; // GBA, DS engine A, DS engine B
 
     std::string status_;
@@ -521,32 +530,64 @@ void App::Boot(const runtime::BootConfig& config) {
     std::string error;
     runtime::BootConfig boot = config;
     boot.local_wireless = settings_.local_wireless;
-    // shortcut: only the Slot-1 card's save is guarded; Slot-2 and <firmware>.sav still write from any window.
-    std::filesystem::path lock;
-    if (boot.nds_rom_path.has_value()) {
-        lock = *boot.nds_rom_path;
-        lock.replace_extension(".sav.lock");
-    }
-    if (lock != save_lock_path_) { // a restart of the same game keeps it, so no other window slips in
-        SaveLock().Release();
-        save_lock_path_.clear();
-        if (!lock.empty() && SaveLock().Acquire(lock)) {
-            save_lock_path_ = lock;
+    // shortcut: GBA-mode games opened in two windows are not guarded yet.
+    const bool ds_boot = boot.mode_hint == core::ModeHint::DS ||
+        (boot.mode_hint == core::ModeHint::Auto && boot.nds_rom_path.has_value());
+    const auto acquire_lock = [](core::FileLock& lock, std::filesystem::path& held,
+                                 const std::optional<std::filesystem::path>& source) {
+        std::filesystem::path wanted;
+        if (source.has_value()) {
+            wanted = *source;
+            wanted.replace_extension(".sav.lock");
         }
-    }
-    boot.save_in_memory = !lock.empty() && lock != save_lock_path_;
+        if (wanted != held) { // a restart of the same file keeps it, so no other window slips in
+            lock.Release();
+            held.clear();
+            if (!wanted.empty() && lock.Acquire(wanted)) {
+                held = wanted;
+            }
+        }
+        return !wanted.empty() && wanted != held;
+    };
+    const std::optional<std::filesystem::path> none;
+    boot.save_in_memory = acquire_lock(SessionSaveLocks().slot1, save_lock_path_,
+        ds_boot ? boot.nds_rom_path : none);
+    boot.slot2_save_in_memory = acquire_lock(SessionSaveLocks().slot2, slot2_save_lock_path_,
+        ds_boot ? boot.slot2_rom_path : none);
+    boot.firmware_save_in_memory = acquire_lock(SessionSaveLocks().firmware, firmware_save_lock_path_,
+        ds_boot ? boot.nds_firmware_path : none);
     session_ = Session::Start(boot, error);
     if (!session_) {
-        SaveLock().Release();
-        save_lock_path_.clear();
+        ReleaseSaveLocks();
         SDL_SetWindowTitle(window_, kTitle);
         ShowError("Could not start the game: " + error);
         return;
     }
     paused_ = false;
+    std::vector<const char*> unkept;
     if (boot.save_in_memory) {
-        ShowError("Another window has this game open, so this window's in-game saves will NOT be kept. "
-                  "To link two players, copy the ROM under another name with its own .sav.");
+        unkept.push_back("the DS game's save");
+    }
+    if (boot.slot2_save_in_memory) {
+        unkept.push_back("the Slot-2 cartridge's save");
+    }
+    if (boot.firmware_save_in_memory) {
+        unkept.push_back("the DS firmware save");
+    }
+    if (!unkept.empty()) {
+        std::string names;
+        for (size_t i = 0; i < unkept.size(); ++i) {
+            if (i != 0) {
+                names += i + 1 == unkept.size() ? " and " : ", ";
+            }
+            names += unkept[i];
+        }
+        std::string warning = "Another window is using " + names + ", so changes to " +
+            (unkept.size() == 1 ? "it" : "them") + " will NOT be kept in this window.";
+        if (boot.save_in_memory) {
+            warning += " To link two players, copy the ROM under another name with its own .sav.";
+        }
+        ShowError(std::move(warning));
     }
     const std::string name = GameName();
     SDL_SetWindowTitle(window_, (std::string(kTitle) + " - " + name).c_str());
@@ -723,11 +764,22 @@ void App::StartDsMenu() {
 }
 
 
+void App::ReleaseSaveLocks() {
+    SessionSaveLocks().slot1.Release();
+    SessionSaveLocks().slot2.Release();
+    SessionSaveLocks().firmware.Release();
+    save_lock_path_.clear();
+    slot2_save_lock_path_.clear();
+    firmware_save_lock_path_.clear();
+}
+
+
 void App::CloseGame() {
     if (DsSession()) { // its cartridges stay in the slots for Start DS menu
         idle_slots_ = {session_->config().nds_rom_path, session_->config().slot2_rom_path};
     }
     session_.reset();
+    ReleaseSaveLocks();
     have_frame_ = false;
     SDL_SetWindowTitle(window_, kTitle);
 }

@@ -92,8 +92,9 @@ yet. Two things to know:
   can share one wifi address, so the windows cannot see each other.
 - Two windows need about twice the CPU, so demanding scenes can drop below 60 fps on a laptop. A
   window that stops for seconds (paused, or the PC busy) can end the session.
-- The protection for a game's save covers the Slot-1 card only. Don't change firmware settings or
-  use the same Slot-2 cartridge in two windows at once.
+- Save protection covers the Slot-1 card, the Slot-2 cartridge and the DS firmware save
+  (`dsfirmware.sav`): a second window still loads them, says which ones are in memory, and never
+  writes them. (Standalone GBA-mode games opened in two windows are not guarded yet.)
 
 ### Where things are saved
 

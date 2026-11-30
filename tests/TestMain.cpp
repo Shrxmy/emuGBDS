@@ -3887,6 +3887,109 @@ void TestSaveOwnership(TestContext& t) {
     std::filesystem::remove_all(folder);
 }
 
+// A second window with firmware and Slot-2 saves in memory loads existing saves and never creates or changes them.
+void TestFirmwareAndSlot2SaveInMemory(TestContext& t) {
+    const std::filesystem::path dir = MakeTempRoot() / "save-in-memory";
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir);
+
+    const auto firmware = dir / "firmware.bin";
+    const auto firmware_sav = dir / "firmware.sav";
+    const auto slot2 = dir / "slot2.gba";
+    const auto slot2_sav = dir / "slot2.sav";
+    const auto nds = dir / "writer.nds";
+
+    std::vector<uint8_t> fw_image(0x40000u, 0u);
+    WriteFile(firmware, fw_image);
+    std::vector<uint8_t> gba_rom = BuildSyntheticGbaRom();
+    std::memcpy(gba_rom.data() + 0x400u, "SRAM_V113", 9u);
+    WriteFile(slot2, gba_rom);
+
+    // ARM9 writes 42h to Slot-2 SRAM 0A000010h; ARM7 writes 5Ah to firmware offset 000100h over SPI.
+    const uint32_t spin = EncodeBranchRelativeWords(-2);
+    const std::vector<uint32_t> arm9 = {
+        EncodeLdrLiteralAt(0u, 0x00u, 0x10u), // r0 = 0x0A000010
+        EncodeMovImm(1u, 0x42u),
+        0xE5C01000u,                          // STRB r1, [r0]
+        spin,
+        0x0A000010u,
+    };
+    std::vector<uint32_t> arm7(3u, 0u);
+    const auto emit_spi = [&](uint32_t cnt_reg, uint8_t byte) {
+        arm7.push_back(EncodeStrhImm(cnt_reg, 0u, 0u)); // SPICNT
+        arm7.push_back(EncodeMovImm(3u, byte));
+        arm7.push_back(EncodeStrhImm(3u, 0u, 2u));      // SPIDATA
+    };
+    emit_spi(2u, 0x06u); // WREN
+    emit_spi(1u, 0x0Au); // PW at 000100h
+    emit_spi(1u, 0x00u);
+    emit_spi(1u, 0x01u);
+    emit_spi(1u, 0x00u);
+    emit_spi(2u, 0x5Au);
+    arm7.push_back(spin);
+    const uint32_t pool = static_cast<uint32_t>(arm7.size() * 4u);
+    arm7[0] = EncodeLdrLiteralAt(0u, 0x00u, pool + 0u);
+    arm7[1] = EncodeLdrLiteralAt(1u, 0x04u, pool + 4u);
+    arm7[2] = EncodeLdrLiteralAt(2u, 0x08u, pool + 8u);
+    arm7.push_back(0x040001C0u);
+    arm7.push_back(0x8900u); // enable, firmware, hold
+    arm7.push_back(0x8100u); // enable, firmware, release
+    WriteFile(nds, BuildDualCpuNdsRom(arm9, arm7));
+
+    auto boot_core = [&](emugbds::inds::Core& core, bool in_memory, std::string& error) {
+        core.set_firmware_save_in_memory(in_memory);
+        core.set_slot2_save_in_memory(in_memory);
+        return core.Configure(std::nullopt, std::nullopt, firmware, emugbds::core::DsBootMode::Direct, false, error) &&
+            core.Initialize(error) && core.LoadSlot2Rom(slot2, error) && core.LoadPrimaryRom(nds, error);
+    };
+
+    std::string error;
+    {
+        // No save files yet: in-memory mode still updates RAM, but FlushSave creates neither file.
+        emugbds::inds::Core core;
+        t.Expect(boot_core(core, true, error) && core.RunFrame(error), "in-memory core runs with no existing saves");
+        t.Expect(core.memory().firmware_image()[0x100u] == 0x5Au && core.memory().slot2_backup().data()[0x10u] == 0x42u,
+            "firmware and Slot-2 writes still take effect in memory");
+        t.Expect(core.FlushSave(error) && !std::filesystem::exists(firmware_sav) && !std::filesystem::exists(slot2_sav),
+            "FlushSave creates neither firmware.sav nor slot2.sav when kept in memory");
+    }
+    {
+        // Existing save files: in-memory mode loads them, but FlushSave leaves both files unchanged.
+        std::vector<uint8_t> existing_fw = fw_image;
+        existing_fw[0x100u] = 0x77u;
+        WriteFile(firmware_sav, existing_fw);
+        std::vector<uint8_t> existing_slot2(0x8000u, 0xFFu);
+        existing_slot2[0x10u] = 0x33u;
+        WriteFile(slot2_sav, existing_slot2);
+
+        emugbds::inds::Core core;
+        t.Expect(boot_core(core, true, error), "in-memory core loads existing saves");
+        t.Expect(core.memory().firmware_image()[0x100u] == 0x77u && core.memory().slot2_backup().data()[0x10u] == 0x33u,
+            "existing firmware.sav and slot2.sav still load in memory-only mode");
+        t.Expect(core.RunFrame(error) && core.FlushSave(error), "in-memory core runs and flushes cleanly");
+
+        std::vector<uint8_t> fw_disk;
+        std::vector<uint8_t> slot2_disk;
+        t.Expect(emugbds::core::ReadWholeFile(firmware_sav, fw_disk, error) && fw_disk[0x100u] == 0x77u,
+            "FlushSave leaves existing firmware.sav unchanged when kept in memory");
+        t.Expect(emugbds::core::ReadWholeFile(slot2_sav, slot2_disk, error) && slot2_disk[0x10u] == 0x33u,
+            "FlushSave leaves existing slot2.sav unchanged when kept in memory");
+    }
+    {
+        // Owner window (in-memory false): FlushSave writes both save files as usual.
+        emugbds::inds::Core core;
+        t.Expect(boot_core(core, false, error) && core.RunFrame(error) && core.FlushSave(error),
+            "owner core runs and flushes both saves");
+        std::vector<uint8_t> fw_disk;
+        std::vector<uint8_t> slot2_disk;
+        t.Expect(emugbds::core::ReadWholeFile(firmware_sav, fw_disk, error) && fw_disk[0x100u] == 0x5Au,
+            "owner FlushSave writes firmware.sav");
+        t.Expect(emugbds::core::ReadWholeFile(slot2_sav, slot2_disk, error) && slot2_disk[0x10u] == 0x42u,
+            "owner FlushSave writes slot2.sav");
+    }
+    std::filesystem::remove_all(dir);
+}
+
 // Two consoles on one in-process link: frames reach the other, directed frames get their ACK.
 void TestIndsWifiLink(TestContext& t) {
     using emugbds::inds::MacAddress;
@@ -4603,7 +4706,7 @@ int RunUnitTests() {
         void (*fn)(TestContext&);
     };
 
-    const std::array<NamedTest, 82> tests = {{
+    const std::array<NamedTest, 83> tests = {{
         {"frontend_settings", &TestFrontendSettings},
         {"arm_v5_clz_and_saturation", &TestArmV5ClzAndSaturation},
         {"arm_v5_halfword_multiplies", &TestArmV5HalfwordMultiplies},
@@ -4668,6 +4771,7 @@ int RunUnitTests() {
         {"inds_wifi", &TestIndsWifi},
         {"inds_wifi_link", &TestIndsWifiLink},
         {"save_ownership", &TestSaveOwnership},
+        {"firmware_and_slot2_save_in_memory", &TestFirmwareAndSlot2SaveInMemory},
         {"inds_backup_memory", &TestIndsBackupMemory},
         {"save_states", &TestSaveStates},
         {"inds_card_infrared", &TestIndsCardInfrared},

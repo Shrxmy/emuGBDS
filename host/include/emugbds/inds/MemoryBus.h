@@ -85,7 +85,10 @@ public:
     // saves (user name, birthday, language, touch calibration...) persist in <firmware>.sav, which
     // LoadFirmware prefers over the dump when it exists.
     std::vector<uint8_t>& firmware_image() noexcept { return firmware_; }
+    const std::vector<uint8_t>& firmware_image() const noexcept { return firmware_; }
     const std::filesystem::path& firmware_save_path() const noexcept { return firmware_save_path_; }
+    // From now on firmware writes stay in memory; <firmware>.sav is left as it is.
+    void DetachFirmwareSave() noexcept { firmware_save_path_.clear(); }
 
     // Clears RAM and TCM and restores power-on I/O, WRAMCNT, and CP15; loaded images stay.
     void ResetMemory();

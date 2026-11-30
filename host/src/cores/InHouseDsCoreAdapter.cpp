@@ -40,6 +40,8 @@ bool InHouseDsCoreAdapter::Configure(const core::BootRequest& request, std::stri
     ds_menu_ = request.ds_menu;
     local_wireless_ = request.local_wireless;
     save_in_memory_ = request.save_in_memory;
+    firmware_save_in_memory_ = request.firmware_save_in_memory;
+    slot2_save_in_memory_ = request.slot2_save_in_memory;
     trace_transition_ = request.trace_transition;
     configured_ = true;
     return true;
@@ -59,6 +61,8 @@ bool InHouseDsCoreAdapter::Initialize(std::string& error) {
     core_->set_menu_boot(ds_menu_);
     core_->EnableLocalWireless(local_wireless_);
     core_->set_save_in_memory(save_in_memory_);
+    core_->set_firmware_save_in_memory(firmware_save_in_memory_);
+    core_->set_slot2_save_in_memory(slot2_save_in_memory_);
     if (!core_->Configure(
             nds_bios7_path_,
             nds_bios9_path_,
@@ -133,6 +137,9 @@ void InHouseDsCoreAdapter::Shutdown() noexcept {
     slot2_rom_path_.reset();
     ds_boot_mode_ = core::DsBootMode::Auto;
     ds_menu_ = false;
+    save_in_memory_ = false;
+    firmware_save_in_memory_ = false;
+    slot2_save_in_memory_ = false;
     trace_transition_ = false;
 }
 

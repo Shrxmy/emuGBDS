@@ -39,6 +39,8 @@ struct BootConfig {
     bool ds_menu = false; // see core::BootRequest::ds_menu
     bool local_wireless = false; // see core::BootRequest::local_wireless
     bool save_in_memory = false; // see core::BootRequest::save_in_memory
+    bool firmware_save_in_memory = false;
+    bool slot2_save_in_memory = false;
     bool trace_transition = false;
 };
 

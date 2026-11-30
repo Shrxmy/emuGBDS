@@ -115,6 +115,9 @@ bool Core::Configure(
     if (nds_firmware_path.has_value() && !bus_.LoadFirmware(*nds_firmware_path, error)) {
         return false;
     }
+    if (firmware_save_in_memory_) {
+        bus_.DetachFirmwareSave();
+    }
     bus_.io().wifi().LoadChannelTable(bus_.firmware_image());
 
     boot_mode_ = boot_mode;
@@ -193,6 +196,9 @@ bool Core::LoadSlot2Rom(const std::filesystem::path& rom_path, std::string& erro
     }
     if (!bus_.LoadSlot2Rom(rom_path, error)) {
         return false;
+    }
+    if (slot2_save_in_memory_) {
+        bus_.slot2_backup().DetachFile();
     }
 
     slot2_header_ = std::move(header);
@@ -360,7 +366,8 @@ void Core::FlushSaveWhenIdle() {
     if (revision != save_revision_) {
         save_revision_ = revision;
         save_idle_frames_ = 0u;
-    } else if ((backup.dirty() || slot2.dirty() || firmware != firmware_flushed_revision_) &&
+    } else if ((backup.dirty() || (!slot2_save_in_memory_ && slot2.dirty()) ||
+                (!firmware_save_in_memory_ && firmware != firmware_flushed_revision_)) &&
                ++save_idle_frames_ >= kIdleFrames) {
         std::string error;
         if (!FlushSave(error)) {
@@ -372,14 +379,14 @@ void Core::FlushSaveWhenIdle() {
 
 
 bool Core::FlushSave(std::string& error) {
-    // Both saves are attempted; the first error is reported.
+    // All three saves are attempted; the first error is reported.
     std::string slot2_error;
     std::string firmware_error;
     const bool card = bus_.io().card().backup().Flush(error);
-    const bool slot2 = bus_.slot2_backup().Flush(slot2_error);
+    const bool slot2 = slot2_save_in_memory_ || bus_.slot2_backup().Flush(slot2_error);
     bool firmware = true;
     const uint64_t firmware_revision = bus_.io().firmware_revision();
-    if (firmware_revision != firmware_flushed_revision_ && !bus_.firmware_save_path().empty()) {
+    if (!firmware_save_in_memory_ && firmware_revision != firmware_flushed_revision_ && !bus_.firmware_save_path().empty()) {
         firmware = core::WriteFileReplacing(bus_.firmware_save_path(), bus_.firmware_image(), firmware_error);
         if (firmware) {
             firmware_flushed_revision_ = firmware_revision;

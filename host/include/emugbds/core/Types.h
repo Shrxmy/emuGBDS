@@ -36,8 +36,10 @@ struct BootRequest {
     bool ds_menu = false;
     // DS wifi talks to other emulator windows on this PC (UDP on 127.0.0.1).
     bool local_wireless = false;
-    // Another window owns this card's save: play on, but never write the file.
+    // Another window owns the save (Slot-1 card, firmware, or Slot-2 cartridge): load it, never write it.
     bool save_in_memory = false;
+    bool firmware_save_in_memory = false;
+    bool slot2_save_in_memory = false;
     bool trace_transition = false;
 };
 

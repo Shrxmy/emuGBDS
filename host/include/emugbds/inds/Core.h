@@ -77,6 +77,19 @@ public:
     void EnableLocalWireless(bool enabled);
     // The Slot-1 card's save stays in memory and is never written; set before loading the ROM.
     void set_save_in_memory(bool enabled) noexcept { save_in_memory_ = enabled; }
+    // The firmware / Slot-2 saves stay in memory and are never written; set before Configure / LoadSlot2Rom.
+    void set_firmware_save_in_memory(bool enabled) noexcept {
+        firmware_save_in_memory_ = enabled;
+        if (enabled) {
+            bus_.DetachFirmwareSave();
+        }
+    }
+    void set_slot2_save_in_memory(bool enabled) noexcept {
+        slot2_save_in_memory_ = enabled;
+        if (enabled) {
+            bus_.slot2_backup().DetachFile();
+        }
+    }
     // Writes the cartridge save file now if it changed (also done after writes settle).
     bool FlushSave(std::string& error);
     // Debug: layers engine 0 (A) or 1 (B) leaves out; see Engine2d::set_hidden_layers.
@@ -138,6 +151,8 @@ private:
     std::array<int64_t, 2> cycle_balance_{}; // ARM9/ARM7 cycles left in (or overdrawn from) the slice
     uint64_t save_revision_ = 0;
     bool save_in_memory_ = false;
+    bool firmware_save_in_memory_ = false;
+    bool slot2_save_in_memory_ = false;
     uint64_t firmware_flushed_revision_ = 0; // SPI firmware revision last written to <firmware>.sav
     uint32_t save_idle_frames_ = 0;
     std::vector<uint32_t> frame_ = std::vector<uint32_t>(kScreenWidth * kScreenHeight * 2u, 0xFF000000u);

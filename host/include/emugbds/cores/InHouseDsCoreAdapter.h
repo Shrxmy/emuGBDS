@@ -52,6 +52,8 @@ private:
     bool ds_menu_ = false;
     bool local_wireless_ = false;
     bool save_in_memory_ = false;
+    bool firmware_save_in_memory_ = false;
+    bool slot2_save_in_memory_ = false;
     bool trace_transition_ = false;
     uint32_t held_keys_ = 0;
 };
