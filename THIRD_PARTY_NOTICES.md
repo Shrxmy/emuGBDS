@@ -15,7 +15,7 @@ This repository contains third-party source trees. Their original licenses and n
 - Upstream: https://github.com/libsdl-org/SDL
 - License: zlib (see distributed SDL license files)
 
-2. Dear ImGui (v1.91.9b, core files and the SDL2 / SDL_Renderer2 backends)
+2. Dear ImGui (v1.91.9b-docking, core files and the SDL2 / SDL_Renderer2 / OpenGL3 backends)
 - Path: `host/third_party/imgui/`
 - Upstream: https://github.com/ocornut/imgui
 - License: MIT (see `host/third_party/imgui/LICENSE.txt`)
