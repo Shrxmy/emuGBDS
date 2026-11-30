@@ -7,7 +7,13 @@
 #include <string>
 #include <vector>
 
+struct ImVec2;
+
 namespace emugbds::frontend {
+
+// Centers a dialog window/popup on the main viewport on appearance, constrains its max size
+// to the viewport's work size, and pulls it back inside if the window shrank around it.
+void PrepareDialogWindow(const char* name, const ImVec2& default_size);
 
 class FileBrowser {
 public:

@@ -1622,7 +1622,7 @@ void App::DrawSettingsWindow() {
     if (!show_settings_) {
         return;
     }
-    ImGui::SetNextWindowSize(ImVec2(560.0f, 0.0f), ImGuiCond_Appearing);
+    PrepareDialogWindow("BIOS & boot", ImVec2(560.0f, 0.0f));
     if (ImGui::Begin("BIOS & boot", &show_settings_)) {
         ImGui::TextWrapped("Leave a path empty to use the file under bios/ in the working folder or next to the app. "
                            "Changes apply the next time a game starts.");
@@ -1659,7 +1659,7 @@ void App::DrawControlsWindow() {
     if (!show_controls_) {
         return;
     }
-    ImGui::SetNextWindowSize(ImVec2(480.0f, 0.0f), ImGuiCond_Appearing);
+    PrepareDialogWindow("Controls", ImVec2(480.0f, 0.0f));
     if (ImGui::Begin("Controls", &show_controls_)) {
         ImGui::TextWrapped("Click a key or gamepad button, then press the new one (Esc cancels).");
         ImGui::TextDisabled("%s", pad_ ? SDL_GameControllerName(pad_) : "No gamepad connected");
@@ -1715,7 +1715,7 @@ void App::DrawSaveChipWindow() {
         show_save_chip_ = false;
         return;
     }
-    ImGui::SetNextWindowSize(ImVec2(460.0f, 0.0f), ImGuiCond_Appearing);
+    PrepareDialogWindow("DS save chip", ImVec2(460.0f, 0.0f));
     if (ImGui::Begin("DS save chip", &show_save_chip_)) {
         ImGui::TextWrapped("Save file: %s", save->u8string().c_str());
         std::error_code error;
@@ -1757,7 +1757,7 @@ void App::DrawDebugWindow() {
     if (!show_debug_) {
         return;
     }
-    ImGui::SetNextWindowSize(ImVec2(430.0f, 520.0f), ImGuiCond_FirstUseEver);
+    PrepareDialogWindow("CPU / IO", ImVec2(430.0f, 520.0f));
     if (!ImGui::Begin("CPU / IO", &show_debug_)) {
         ImGui::End();
         return;
@@ -1823,6 +1823,7 @@ void App::DrawPopups() {
         ImGui::OpenPopup("About emuGBDS");
         about_popup_ = false;
     }
+    PrepareDialogWindow("About emuGBDS", ImVec2(0.0f, 0.0f));
     if (ImGui::BeginPopupModal("About emuGBDS", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings)) {
         SDL_version sdl{};
         SDL_GetVersion(&sdl);
@@ -1840,7 +1841,7 @@ void App::DrawPopups() {
         ImGui::OpenPopup("Error");
         error_popup_ = false;
     }
-    ImGui::SetNextWindowSize(ImVec2(440.0f, 0.0f), ImGuiCond_Appearing);
+    PrepareDialogWindow("Error", ImVec2(440.0f, 0.0f));
     if (ImGui::BeginPopupModal("Error", nullptr, ImGuiWindowFlags_NoSavedSettings)) {
         ImGui::TextWrapped("%s", error_.c_str());
         if (ImGui::Button("OK", ImVec2(120.0f, 0.0f))) {
@@ -1853,7 +1854,7 @@ void App::DrawPopups() {
         ImGui::OpenPopup("Replace save?");
         confirm_save_chip_ = false;
     }
-    ImGui::SetNextWindowSize(ImVec2(440.0f, 0.0f), ImGuiCond_Appearing);
+    PrepareDialogWindow("Replace save?", ImVec2(440.0f, 0.0f));
     if (ImGui::BeginPopupModal("Replace save?", nullptr, ImGuiWindowFlags_NoSavedSettings)) {
         const SaveChip& chip = kSaveChips[static_cast<size_t>(save_chip_choice_)];
         ImGui::TextWrapped("The game restarts with a blank %s. An existing save file is kept as .sav.bak "
