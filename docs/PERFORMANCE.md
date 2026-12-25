@@ -49,7 +49,43 @@ build-sampleprof\Release\sampleprof.exe profile.txt -- build-prof\Release\emugbd
 
 ---
 
-## Baseline Benchmark Table (Frames 600–1800, Median of 3 Runs)
+## 0.4.0 Results (Frames 600–1800, Median of 3 Runs)
+
+Before is commit `beddf3c`, after is the 0.4.0 code; both are plain Release builds (no PGO) measured back to back on the host above. Compare columns within this table only: the host ran faster that day than for the baseline further down, and single runs vary by up to about 10%.
+
+| ROM | All cores: before | after | | `--cores 2`: before | after | | Est. 2010s PC (2 cores, ÷2.5–3) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `Fire_Emblem.gba` | 260.5 | 864.9 | 3.3x | 233.2 | 673.9 | 2.9x | ~225–270 |
+| `Pokemon_Emerald.gba` | 207.5 | 749.3 | 3.6x | 162.2 | 706.4 | 4.4x | ~235–283 |
+| `Fire_Emblem_Shadow_Dragon.nds` | 257.9 | 466.7 | 1.8x | 235.9 | 414.3 | 1.8x | ~138–166 |
+| `Shin_Megami_Tensei_Devil_Survivor.nds` | 182.2 | 445.4 | 2.4x | 153.0 | 356.6 | 2.3x | ~119–143 |
+| `Pokemon_Black_Version.nds` | 146.9 | 255.9 | 1.7x | 140.4 | 245.4 | 1.7x | ~82–98 |
+| `Pokemon Black Version.nds` | 146.6 | 260.8 | 1.8x | 135.0 | 247.1 | 1.8x | ~82–99 |
+
+Every ROM measured is above the 150–180 FPS target. The last column is an estimate; no 2010s PC has been measured.
+
+What changed:
+- **CPU and memory**: decode tables for ARM and Thumb, and 16 KiB page tables so most reads and writes skip the bus. GBA timers and sound advance in batches up to the next overflow or register access.
+- **2D**: tile rows are decoded once per tile, layers are composed a line at a time, and the GBA screen no longer allocates frame-sized buffers.
+- **3D**: per-polygon setup and texture format are resolved before the pixel loop. With 4 or more logical CPUs a helper thread draws every other 16-row strip.
+
+### Where the time goes now (main thread, 1800 frames)
+
+| ROM | Top functions |
+| --- | --- |
+| `Pokemon_Black_Version.nds` | `RunNoPrefetch` ARM9 35.5%, ARM7 8.2%, `RenderAffineBg` 5.2%, `ExecuteArmBlockDataTransfer` 5.2%, `Timers::Advance` 4.2% |
+| `Shin_Megami_Tensei_Devil_Survivor.nds` | `RunNoPrefetch` ARM9 28.9%, waiting for the 3D threads 10.7% (was 33.6%), `ComposeLine` 8.6%, `Timers::Advance` 6.6% |
+| `Pokemon_Emerald.gba` | `StepPrefetchFast` 41.3%, `RunFrame` 15.1%, `ExecuteThumbInstruction` 14.4%, `UpdateVideoFrame` 8.9% |
+
+In Devil Survivor each 3D thread is idle about 80% of the time, so the ARM9 interpreter is now the limit in every DS game measured.
+
+### Checking that a speed change keeps the picture
+
+The frame hashes in `tests/accuracy-expected.txt` cover the test ROMs. For the games, compare frames against a build of the starting commit. Games do not reach every path: two differences in this round (a 3D span clipped to one column, and MASTER_BRIGHT FFFFh on the first line) only showed up when random scenes were run through the old and new code side by side. Both are fixed and have unit tests.
+
+---
+
+## Baseline Benchmark Table (Before the 0.4.0 Speed Work; Frames 600–1800, Median of 3 Runs)
 
 | ROM | System | All Cores (FPS) | `--cores 2` (FPS) | Est. 2010s PC (÷2.5–3) |
 | --- | --- | ---: | ---: | ---: |
@@ -64,7 +100,7 @@ Both `Pokemon_Black_Version.nds` and `Shin_Megami_Tensei_Devil_Survivor.nds` are
 
 ---
 
-## Hotspot Reports (1800 Frames, Self Samples)
+## Baseline Hotspot Reports (Before the 0.4.0 Speed Work; 1800 Frames, Self Samples)
 
 Windows OS thread-pool threads (`NtWaitForWorkViaWorkerFactory`, `ZwWaitForMultipleObjects`, 100% idle) are omitted below; only active emulator threads (main thread and, on DS, the `Gpu3d` worker thread) are shown. Percentages are of that thread's samples.
 

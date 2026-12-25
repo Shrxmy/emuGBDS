@@ -15,6 +15,21 @@ struct AccessTimes {
     uint8_t tcm_cost = 1;
 };
 
+// Direct 16 KiB page tables for [0, 0x10000000), so the CPU can read/write plain memory
+// without a virtual bus call. Non-null pages are valid for naturally aligned accesses.
+struct FastMemory {
+    static constexpr uint32_t kPageShift = 14u;
+    static constexpr uint32_t kPageSize = 1u << kPageShift;
+    static constexpr uint32_t kPageMask = kPageSize - 1u;
+    static constexpr uint32_t kPageCount = 1u << (28u - kPageShift);
+
+    const uint8_t* const* read_pages = nullptr;
+    uint8_t* const* write_pages = nullptr;
+    uint32_t read_hole_start = 0u;
+    uint32_t read_hole_size = 0u;
+    uint32_t revision = 0u;
+};
+
 class IBus {
 public:
     virtual ~IBus() = default;
@@ -45,6 +60,8 @@ public:
     }
     // The same costs as a table the CPU reads directly, or nullptr to call AccessCycles instead.
     virtual const AccessTimes* access_times() const { return nullptr; }
+    // Direct backing pages for plain RAM/ROM/TCM regions, or nullptr to use virtual Read/Write.
+    virtual const FastMemory* fast_memory() const { return nullptr; }
 };
 
 } // namespace emugbds::arm

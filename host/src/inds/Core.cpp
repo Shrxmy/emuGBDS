@@ -224,14 +224,16 @@ bool Core::RunFrame(std::string& error) {
         arm7_.set_trace_frame(frame_counter_);
         Io& io = bus_.io();
         io.StartLine(0u);
+        uint32_t next_lcd_event = kHBlankStartCycle;
         // Both CPUs at the fixed 2:1 clock ratio, interleaved in short slices of ARM7 cycles.
         for (uint32_t done = 0u; done < kArm7CyclesPerFrame; done += kSliceCycles) {
             const uint32_t slice = std::min(kSliceCycles, kArm7CyclesPerFrame - done);
-            if (!RunCpu(arm9_, 0, slice * 2u, error) ||
-                (!io.gba_mode_requested() && !RunCpu(arm7_, 1, slice, error))) {
+            if (!RunCpu<0>(arm9_, slice * 2u, error) ||
+                (!io.gba_mode_requested() && !RunCpu<1>(arm7_, slice, error))) {
                 return false;
             }
-            if (io.ConsumeGbaModeRequest()) {
+            if (io.gba_mode_requested()) {
+                io.ConsumeGbaModeRequest();
                 // The ARM7 asked the hardware to restart as a GBA (HALTCNT power-down mode 1).
                 core::TransitionEvent event;
                 event.from_mode = core::EmuMode::DS;
@@ -255,7 +257,13 @@ bool Core::RunFrame(std::string& error) {
             // stopping one mid-slice is off by up to kSliceCycles; sync on timer access if a game needs it.
             io.AdvanceTimers(slice);
             io.sound().Advance(slice);
-            AdvanceLcd(done, done + slice);
+            const uint32_t next_done = done + slice;
+            if (next_done >= next_lcd_event) {
+                AdvanceLcd(done, next_done);
+                const uint32_t line_base = (next_done / kCyclesPerLine) * kCyclesPerLine;
+                const uint32_t hblank = line_base + kHBlankStartCycle;
+                next_lcd_event = next_done < hblank ? hblank : (line_base + kCyclesPerLine);
+            }
         }
     }
 
@@ -282,35 +290,69 @@ bool Core::RunFrame(std::string& error) {
     return true;
 }
 
-bool Core::RunCpu(arm::ArmCpu& cpu, int index, uint32_t cycles, std::string& error) {
+template <int Index>
+bool Core::RunCpu(arm::ArmCpu& cpu, uint32_t cycles, std::string& error) {
     Io& io = bus_.io();
-    bool& halted = index == 0 ? arm9_halted_ : arm7_halted_;
-    // Instructions take their real cycle counts; an instruction that runs past the slice is paid
-    // for out of the next one.
-    int64_t& balance = cycle_balance_[static_cast<size_t>(index)];
-    balance += cycles;
-    while (balance > 0) {
-        if (halted) {
-            if (!io.WakeRequested(index)) {
-                balance = 0;
-                return true; // Stays halted for the rest of this slice.
+    bool& halted = Index == 0 ? arm9_halted_ : arm7_halted_;
+    int64_t balance = cycle_balance_[static_cast<size_t>(Index)] + static_cast<int64_t>(cycles);
+    if (balance <= 0) {
+        cycle_balance_[static_cast<size_t>(Index)] = balance;
+        return true;
+    }
+    if (halted) {
+        if (!io.WakeRequested(Index)) {
+            cycle_balance_[static_cast<size_t>(Index)] = 0;
+            return true; // Stays halted for the rest of this slice.
+        }
+        halted = false;
+    }
+
+    arm::CpuState& state = cpu.state();
+    Cp15& cp15 = bus_.cp15();
+    const bool ok = cpu.RunNoPrefetch<Index == 0>(
+        balance,
+        [&]() {
+            if ((state.cpsr & arm::kCpsrIrqDisableBit) == 0u && io.IrqAsserted(Index)) {
+                const uint32_t vector_base = Index == 0 ? cp15.exception_base() : 0u;
+                cpu.EnterException(arm::kCpuModeIrq, vector_base + kIrqVectorOffset, false, state.r[15] + 4u, true);
             }
-            halted = false;
-        }
-        arm::CpuState& state = cpu.state();
-        if ((state.cpsr & arm::kCpsrIrqDisableBit) == 0u && io.IrqAsserted(index)) {
-            // The IRQ is taken before the instruction at r15; the BIOS returns with SUBS PC, LR, #4.
-            const uint32_t vector_base = index == 0 ? bus_.cp15().exception_base() : 0u;
-            cpu.EnterException(arm::kCpuModeIrq, vector_base + kIrqVectorOffset, false, state.r[15] + 4u, true);
-        }
-        if (!cpu.Step(error)) {
+        },
+        [&](int64_t& cur_balance) -> bool {
+            if constexpr (Index == 0) {
+                if (cp15.ConsumeHaltRequest()) {
+                    if (cur_balance <= 0) {
+                        halted = true;
+                        return true;
+                    }
+                    if (!io.WakeRequested(0)) {
+                        halted = true;
+                        cur_balance = 0;
+                        return true;
+                    }
+                }
+            } else {
+                if (io.gba_mode_requested()) {
+                    halted = io.ConsumeArm7HaltRequest();
+                    return true;
+                }
+                if (io.ConsumeArm7HaltRequest()) {
+                    if (cur_balance <= 0) {
+                        halted = true;
+                        return true;
+                    }
+                    if (!io.WakeRequested(1)) {
+                        halted = true;
+                        cur_balance = 0;
+                        return true;
+                    }
+                }
+            }
             return false;
-        }
-        balance -= cpu.TakeCycles();
-        halted = index == 0 ? bus_.cp15().ConsumeHaltRequest() : io.ConsumeArm7HaltRequest();
-        if (io.gba_mode_requested()) {
-            return true; // The DS stops at the instruction that requested GBA mode.
-        }
+        });
+    cycle_balance_[static_cast<size_t>(Index)] = balance;
+    if (!ok) {
+        error = cpu.last_error();
+        return false;
     }
     return true;
 }
@@ -502,6 +544,7 @@ bool Core::DirectBoot(std::string& error) {
     cp15.Write(0u, 9u, 1u, 1u, 0x00000020u);             // ITCM: 32 MiB virtual size from 0
     cp15.Write(0u, 9u, 1u, 0u, kBootDtcmBase | 0x0Au);   // DTCM: 16 KiB, outside the ITCM window
     cp15.Write(0u, 1u, 0u, 0u, cp15.control() | (1u << 16) | (1u << 18));
+    bus_.RefreshCpuMaps();
 
     if (!copy(bus_.arm9(), 0u, kHeaderCopyAddress, std::min<uint32_t>(kHeaderCopySize, static_cast<uint32_t>(rom.size())), "header") ||
         !copy(bus_.arm9(), header.arm9_rom_offset, header.arm9_ram_address, header.arm9_size, "ARM9") ||

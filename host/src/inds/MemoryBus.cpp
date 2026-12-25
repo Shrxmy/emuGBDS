@@ -33,10 +33,18 @@ MemoryBus::MemoryBus()
       shared_wram_(kSharedWramSize, 0u),
       arm7_wram_(kArm7WramSize, 0u),
       itcm_(Cp15::kItcmPhysicalSize, 0u),
-      dtcm_(Cp15::kDtcmPhysicalSize, 0u) {
+      dtcm_(Cp15::kDtcmPhysicalSize, 0u),
+      arm9_read_pages_(arm::FastMemory::kPageCount, nullptr),
+      arm9_write_pages_(arm::FastMemory::kPageCount, nullptr),
+      arm7_read_pages_(arm::FastMemory::kPageCount, nullptr),
+      arm7_write_pages_(arm::FastMemory::kPageCount, nullptr) {
+    arm9_fast_.read_pages = arm9_read_pages_.data();
+    arm9_fast_.write_pages = arm9_write_pages_.data();
+    arm7_fast_.read_pages = arm7_read_pages_.data();
+    arm7_fast_.write_pages = arm7_write_pages_.data();
     cp15_.Reset();
-    RefreshCpuMaps();
     RefreshDirectRegions();
+    RefreshCpuMaps();
     io_.card().AttachRom(&nds_rom_);
     io_.card().AttachKeyTable(&bios7_);
     io_.Reset();
@@ -69,6 +77,153 @@ void MemoryBus::RefreshDirectRegions() {
     if (bios9_size != 0u && (bios9_size & (bios9_size - 1u)) == 0u) { // mirrors by masking
         direct_[0][0xFFu] = {const_cast<uint8_t*>(bios9_ptr), kArm9BiosBase, kArm9BiosRegionSize, static_cast<uint32_t>(bios9_size - 1u), false};
     }
+    RefreshArm7Pages();
+}
+
+
+void MemoryBus::RefreshArm9Pages() {
+    constexpr uint32_t kShift = arm::FastMemory::kPageShift;
+    constexpr uint32_t kSize = arm::FastMemory::kPageSize;
+    constexpr uint32_t kMask = arm::FastMemory::kPageMask;
+    constexpr uint32_t kCount = arm::FastMemory::kPageCount;
+
+    std::fill(arm9_read_pages_.begin(), arm9_read_pages_.end(), nullptr);
+    std::fill(arm9_write_pages_.begin(), arm9_write_pages_.end(), nullptr);
+
+    // Main RAM: 0x02000000..0x02FFFFFF (4 MiB mirrored across 16 MiB).
+    for (uint32_t p = 0x02000000u >> kShift; p < (0x03000000u >> kShift); ++p) {
+        uint8_t* ptr = main_ram_.data() + ((p & 0xFFu) << kShift);
+        arm9_read_pages_[p] = ptr;
+        arm9_write_pages_[p] = ptr;
+    }
+
+    // Shared WRAM: 0x03000000..0x03FFFFFF.
+    if (wramcnt_ != 3u) {
+        for (uint32_t p = 0x03000000u >> kShift; p < (0x04000000u >> kShift); ++p) {
+            uint8_t* ptr = nullptr;
+            if (wramcnt_ == 0u) {
+                ptr = shared_wram_.data() + ((p & 1u) << kShift);
+            } else if (wramcnt_ == 1u) {
+                ptr = shared_wram_.data() + 0x4000u;
+            } else {
+                ptr = shared_wram_.data();
+            }
+            arm9_read_pages_[p] = ptr;
+            arm9_write_pages_[p] = ptr;
+        }
+    }
+
+    // DTCM overlays RAM/WRAM underneath; ITCM has priority over DTCM.
+    if (cp15_.dtcm_enabled()) {
+        const uint32_t base = cp15_.dtcm_base();
+        const uint64_t size = cp15_.dtcm_size();
+        const bool load_mode = cp15_.dtcm_load_mode();
+        const bool wraps = static_cast<uint64_t>(base) + size > 0x100000000ull;
+        if (!wraps && (base & kMask) == 0u && size >= kSize && (size & kMask) == 0u) {
+            if (base < 0x10000000u) {
+                const uint32_t start_p = base >> kShift;
+                const uint32_t end_p = static_cast<uint32_t>(std::min<uint64_t>(static_cast<uint64_t>(base) + size, 0x10000000ull) >> kShift);
+                for (uint32_t p = start_p; p < end_p; ++p) {
+                    arm9_write_pages_[p] = dtcm_.data();
+                    if (!load_mode) {
+                        arm9_read_pages_[p] = dtcm_.data();
+                    }
+                }
+            }
+        } else if (wraps) {
+            std::fill(arm9_read_pages_.begin(), arm9_read_pages_.end(), nullptr);
+            std::fill(arm9_write_pages_.begin(), arm9_write_pages_.end(), nullptr);
+        } else if (base < 0x10000000u && size > 0u) {
+            const uint32_t start_p = base >> kShift;
+            const uint32_t end_p = static_cast<uint32_t>(std::min<uint64_t>((static_cast<uint64_t>(base) + size + kMask) >> kShift, kCount));
+            for (uint32_t p = start_p; p < end_p; ++p) {
+                arm9_read_pages_[p] = nullptr;
+                arm9_write_pages_[p] = nullptr;
+            }
+        }
+    }
+
+    if (cp15_.itcm_enabled()) {
+        const uint64_t size = cp15_.itcm_size();
+        const bool load_mode = cp15_.itcm_load_mode();
+        if (size >= kSize) {
+            const uint32_t end_p = static_cast<uint32_t>(std::min<uint64_t>(size, 0x10000000ull) >> kShift);
+            for (uint32_t p = 0u; p < end_p; ++p) {
+                uint8_t* ptr = itcm_.data() + ((p & 1u) << kShift);
+                arm9_write_pages_[p] = ptr;
+                if (!load_mode) {
+                    arm9_read_pages_[p] = ptr;
+                }
+            }
+        } else if (size > 0u) {
+            arm9_read_pages_[0] = nullptr;
+            arm9_write_pages_[0] = nullptr;
+        }
+    }
+    ++arm9_fast_.revision;
+}
+
+
+void MemoryBus::RefreshArm7Pages() {
+    constexpr uint32_t kShift = arm::FastMemory::kPageShift;
+    constexpr uint32_t kSize = arm::FastMemory::kPageSize;
+
+    std::fill(arm7_read_pages_.begin(), arm7_read_pages_.end(), nullptr);
+    std::fill(arm7_write_pages_.begin(), arm7_write_pages_.end(), nullptr);
+
+    // BIOS7: 0x00000000..size (read-only).
+    const uint8_t* bios7_ptr = bios7_.empty() ? HleBios::Arm7Image() : bios7_.data();
+    const size_t bios7_size = bios7_.empty() ? HleBios::kArm7ImageSize : bios7_.size();
+    const uint32_t bios7_pages = static_cast<uint32_t>(std::min<size_t>(bios7_size / kSize, 0x01000000u >> kShift));
+    for (uint32_t p = 0u; p < bios7_pages; ++p) {
+        arm7_read_pages_[p] = bios7_ptr + (p << kShift);
+    }
+
+    // Main RAM: 0x02000000..0x02FFFFFF.
+    for (uint32_t p = 0x02000000u >> kShift; p < (0x03000000u >> kShift); ++p) {
+        uint8_t* ptr = main_ram_.data() + ((p & 0xFFu) << kShift);
+        arm7_read_pages_[p] = ptr;
+        arm7_write_pages_[p] = ptr;
+    }
+
+    // ARM7 WRAM upper half: 0x03800000..0x03FFFFFF (64 KiB mirrored).
+    for (uint32_t p = 0x03800000u >> kShift; p < (0x04000000u >> kShift); ++p) {
+        uint8_t* ptr = arm7_wram_.data() + ((p & 3u) << kShift);
+        arm7_read_pages_[p] = ptr;
+        arm7_write_pages_[p] = ptr;
+    }
+
+    // ARM7 WRAM lower half: 0x03000000..0x037FFFFF depends on WRAMCNT.
+    for (uint32_t p = 0x03000000u >> kShift; p < (0x03800000u >> kShift); ++p) {
+        uint8_t* ptr = nullptr;
+        switch (wramcnt_) {
+        case 0u: ptr = arm7_wram_.data() + ((p & 3u) << kShift); break;
+        case 1u: ptr = shared_wram_.data(); break;
+        case 2u: ptr = shared_wram_.data() + 0x4000u; break;
+        default: ptr = shared_wram_.data() + ((p & 1u) << kShift); break;
+        }
+        arm7_read_pages_[p] = ptr;
+        arm7_write_pages_[p] = ptr;
+    }
+    ++arm7_fast_.revision;
+}
+
+
+void MemoryBus::RefreshWramPages() {
+    RefreshArm9Pages();
+    constexpr uint32_t kShift = arm::FastMemory::kPageShift;
+    for (uint32_t p = 0x03000000u >> kShift; p < (0x03800000u >> kShift); ++p) {
+        uint8_t* ptr = nullptr;
+        switch (wramcnt_) {
+        case 0u: ptr = arm7_wram_.data() + ((p & 3u) << kShift); break;
+        case 1u: ptr = shared_wram_.data(); break;
+        case 2u: ptr = shared_wram_.data() + 0x4000u; break;
+        default: ptr = shared_wram_.data() + ((p & 1u) << kShift); break;
+        }
+        arm7_read_pages_[p] = ptr;
+        arm7_write_pages_[p] = ptr;
+    }
+    ++arm7_fast_.revision;
 }
 
 bool MemoryBus::LoadFirmware(const std::filesystem::path& firmware_path, std::string& error) {
@@ -139,6 +294,7 @@ void MemoryBus::ResetMemory() {
     }
     wramcnt_ = 3u; // Power-on: all shared WRAM belongs to the ARM7.
     cp15_.Reset();
+    RefreshArm7Pages();
     RefreshCpuMaps();
     video_.Reset();
     gpu3d_.Reset();
@@ -262,6 +418,8 @@ void MemoryBus::RefreshCpuMaps() {
     tcm_.dtcm_write_size = cp15_.dtcm_enabled() ? cp15_.dtcm_size() : 0u;
     tcm_.dtcm_read_size = cp15_.dtcm_load_mode() ? 0u : tcm_.dtcm_write_size;
     tcm_.revision = cp15_.map_revision();
+    RefreshArm9Pages();
+    ++arm7_fast_.revision;
 }
 
 

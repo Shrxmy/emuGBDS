@@ -4,6 +4,7 @@
 #include "emugbds/ingba/VideoConstants.h"
 
 #include <algorithm>
+#include <cstring>
 #include <limits>
 
 namespace emugbds::ingba {
@@ -40,6 +41,7 @@ bool MemoryBus::LoadBios(const std::filesystem::path& bios_path, std::string& er
     if (iwram_.empty()) {
         iwram_.assign(kIwramSize, 0);
     }
+    RefreshFastPages();
     return true;
 }
 
@@ -63,12 +65,15 @@ bool MemoryBus::LoadRom(const std::filesystem::path& rom_path, std::string& erro
     gpio_direction_ = 0u;
     gpio_control_ = 0u;
     apu_.Reset();
+    pending_timer_cycles_ = 0u;
+    RefreshTimerOverflow();
     if (ewram_.empty()) {
         ewram_.assign(kEwramSize, 0);
     }
     if (iwram_.empty()) {
         iwram_.assign(kIwramSize, 0);
     }
+    RefreshFastPages();
     return true;
 }
 
@@ -103,17 +108,6 @@ void MemoryBus::SetLcdStatus(uint16_t vcount, bool vblank, bool hblank, bool vco
     io_[dispstat_hi] = static_cast<uint8_t>((dispstat >> 8u) & 0xFFu);
     io_[vcount_lo] = static_cast<uint8_t>(vcount & 0xFFu);
     io_[vcount_hi] = static_cast<uint8_t>((vcount >> 8u) & 0xFFu);
-}
-
-
-// IE & IF when IME allows delivery. The CPU polls this every step, so it reads the
-// plain IO storage that Read8 would return for these registers.
-uint16_t MemoryBus::PendingInterrupts() const noexcept {
-    if ((io_[kInterruptMasterEnableAddress - kIoBase] & 0x01u) == 0u) {
-        return 0u;
-    }
-    return static_cast<uint16_t>(
-        ReadIo16Direct(kInterruptEnableAddress) & ReadIo16Direct(kInterruptFlagAddress));
 }
 
 
@@ -209,11 +203,23 @@ void MemoryBus::IncrementTimer(uint32_t timer, uint32_t increments) noexcept {
     }
 }
 
-void MemoryBus::AdvanceTimers(uint32_t cycles) {
-    if (cycles == 0u) {
-        return;
+void MemoryBus::FlushTimersImpl() {
+    const uint32_t cycles = pending_timer_cycles_;
+    pending_timer_cycles_ = 0u;
+    if (cycles != 0u) {
+        AdvanceTimersNow(cycles);
     }
+}
 
+void MemoryBus::AdvanceTimers(uint32_t cycles) {
+    const uint32_t total = pending_timer_cycles_ + cycles;
+    pending_timer_cycles_ = 0u;
+    if (total != 0u) {
+        AdvanceTimersNow(total);
+    }
+}
+
+void MemoryBus::AdvanceTimersNow(uint32_t cycles) {
     // Sample before the timers move: callers never step past a timer overflow,
     // so FIFO output levels are constant across these cycles.
     apu_.Advance(cycles, ReadIo16Direct(kSoundCntLAddress), ReadIo16Direct(kSoundCntHAddress),
@@ -230,11 +236,12 @@ void MemoryBus::AdvanceTimers(uint32_t cycles) {
         timer_prescaler_phase_[timer] = static_cast<uint32_t>(accumulated & ((1u << shift) - 1u));
         IncrementTimer(timer, increments);
     }
+    RefreshTimerOverflow();
 }
 
 // Cascaded timers only tick when a lower timer overflows, so the earliest
 // prescaled overflow bounds every timer event, IRQ or not.
-uint32_t MemoryBus::CyclesUntilTimerOverflow() const noexcept {
+uint32_t MemoryBus::ComputeCyclesUntilTimerOverflow() const noexcept {
     uint32_t earliest = std::numeric_limits<uint32_t>::max();
     for (uint32_t timer = 0u; timer < timer_counters_.size(); ++timer) {
         const uint16_t control = timer_control_[timer];
@@ -246,6 +253,11 @@ uint32_t MemoryBus::CyclesUntilTimerOverflow() const noexcept {
         earliest = std::min(earliest, cycles);
     }
     return earliest;
+}
+
+uint32_t MemoryBus::CyclesUntilTimerOverflow() const noexcept {
+    FlushTimers();
+    return cycles_to_next_timer_overflow_;
 }
 
 void MemoryBus::TryStartImmediateDma(uint32_t control_high_address, uint8_t previous_control_high) {
@@ -398,135 +410,190 @@ void MemoryBus::ExecuteDmaTransfer(uint32_t channel, bool timed_trigger) {
 
 
 uint8_t MemoryBus::Read8(uint32_t address) const {
-    if (const uint8_t* bytes = DirectReadPointer(address, 1u)) {
-        return *bytes;
-    }
-    if (address >= kBiosBase && address < kBiosBase + kBiosSize) {
-        if (!bios_loaded_ || !cpu_in_bios_) {
-            return static_cast<uint8_t>((bios_latch_ >> ((address & 3u) * 8u)) & 0xFFu);
+    if ((address >> 28u) == 0u) {
+        if (const uint8_t* page = read_pages_[address >> arm::FastMemory::kPageShift]) {
+            if ((gpio_control_ & 1u) == 0u || static_cast<uint32_t>(address - 0x080000C0u) >= 0x10u) {
+                return page[address & arm::FastMemory::kPageMask];
+            }
         }
-        return ReadFromSpan(bios_, kBiosBase, address);
+        const uint32_t region = address >> 24u;
+        if (region == 0x05u) {
+            return palette_[address & (kPaletteSize - 1u)];
+        }
+        if (region == 0x07u) {
+            return oam_[address & (kOamSize - 1u)];
+        }
     }
-    // EWRAM and IWRAM are mirrored throughout their respective 16 MiB
-    // address windows. The BIOS IRQ vector accesses the IWRAM callback slot
-    // through the 0x03FFFFFC mirror, not only through 0x03007FFC.
-    if (address >= kEwramBase && address < kEwramBase + 0x01000000u) {
+    return Read8Slow(address);
+}
+
+
+uint8_t MemoryBus::Read8Slow(uint32_t address) const {
+    switch (address >> 24u) {
+    case 0x00u:
+        if (address < kBiosSize) {
+            if (!bios_loaded_ || !cpu_in_bios_) {
+                return static_cast<uint8_t>((bios_latch_ >> ((address & 3u) * 8u)) & 0xFFu);
+            }
+            return bios_[address];
+        }
+        return 0u;
+    case 0x02u:
         return ReadFromMirroredSpan(ewram_, kEwramBase, address);
-    }
-    if (address >= kIwramBase && address < kIwramBase + 0x01000000u) {
+    case 0x03u:
         return ReadFromMirroredSpan(iwram_, kIwramBase, address);
-    }
-    if (address >= kIoBase && address < kIoBase + kIoSize) {
-        uint32_t timer = 0u;
-        bool high_byte = false;
-        if (DecodeTimerCountAddress(address, timer, high_byte)) {
-            const uint32_t byte_in_register = (address - (kIoBase + 0x100u)) & 0x3u;
-            if (!high_byte) {
-                const uint16_t counter = timer_counters_[timer];
-                return static_cast<uint8_t>((counter >> (byte_in_register * 8u)) & 0xFFu);
+    case 0x04u: {
+        if (address >= kIoBase + kIoSize) {
+            return 0u;
+        }
+        const uint32_t offset = address - kIoBase;
+        if (offset >= 0x100u && offset < 0x110u) {
+            FlushTimers();
+            const uint32_t timer = (offset - 0x100u) >> 2u;
+            const uint32_t byte_in_register = offset & 0x3u;
+            if (byte_in_register < 2u) {
+                return static_cast<uint8_t>((timer_counters_[timer] >> (byte_in_register * 8u)) & 0xFFu);
             }
             return byte_in_register == 2u
                 ? static_cast<uint8_t>(timer_control_[timer] & 0x00FFu)
                 : 0u;
         }
-        if (address == kKeyInputAddress) {
+        if (offset == 0x130u) {
             return static_cast<uint8_t>(keyinput_state_ & 0xFFu);
         }
-        if (address == kKeyInputAddress + 1u) {
+        if (offset == 0x131u) {
             return static_cast<uint8_t>((keyinput_state_ >> 8u) & 0xFFu);
         }
-        if (address == kPostFlgAddress) {
+        if (offset == 0x300u) {
             return postflg_;
         }
-        if (address == kPostFlgAddress + 1u) {
+        if (offset == 0x301u) {
             return 0u;
         }
-        if (address == kWaitCntAddress) {
+        if (offset == 0x204u) {
             return static_cast<uint8_t>(waitcnt_ & 0xFFu);
         }
-        if (address == kWaitCntAddress + 1u) {
+        if (offset == 0x205u) {
             return static_cast<uint8_t>((waitcnt_ >> 8u) & 0xFFu);
         }
         if (address >= kPsgFirstAddress && address <= kPsgLastAddress) {
-            return static_cast<uint8_t>(io_[address - kIoBase] & kPsgReadMask[address - kPsgFirstAddress]);
+            return static_cast<uint8_t>(io_[offset] & kPsgReadMask[address - kPsgFirstAddress]);
         }
         if (address == kSoundCntXAddress) {
-            return static_cast<uint8_t>((io_[address - kIoBase] & 0x80u) | apu_.active_channels());
+            FlushTimers();
+            return static_cast<uint8_t>((io_[offset] & 0x80u) | apu_.active_channels());
         }
         if (address >= kWaveRamAddress && address < kWaveRamAddress + 16u) {
+            FlushTimers();
             return apu_.ReadWave(address - kWaveRamAddress);
         }
-        return io_[address - kIoBase];
+        return io_[offset];
     }
-    if (address >= kPaletteBase && address < kPaletteBase + 0x01000000u) {
-        return ReadFromMirroredArray(palette_, kPaletteBase, address);
-    }
-    if (address >= kVramBase && address < kVramBase + 0x01000000u) {
+    case 0x05u:
+        return palette_[address & (kPaletteSize - 1u)];
+    case 0x06u:
         return vram_[NormalizeVramOffset(address)];
-    }
-    if (address >= kOamBase && address < kOamBase + 0x01000000u) {
-        return ReadFromMirroredArray(oam_, kOamBase, address);
-    }
-    if (address == kKeyInputAddress) {
-        return static_cast<uint8_t>(keyinput_state_ & 0xFFu);
-    }
-    if (address == kKeyInputAddress + 1u) {
-        return static_cast<uint8_t>((keyinput_state_ >> 8u) & 0xFFu);
-    }
-    if (address >= kSaveBase && address < kSaveEnd) {
+    case 0x07u:
+        return oam_[address & (kOamSize - 1u)];
+    case 0x08u: case 0x09u: case 0x0Au: case 0x0Bu: case 0x0Cu: case 0x0Du:
+        if (InEepromWindow(address)) {
+            return static_cast<uint8_t>(backup_.ReadEepromBit());
+        }
+        if (InGpio(address) && (gpio_control_ & 1u) != 0u) {
+            return ReadGpio(address);
+        }
+        return ReadRom(address);
+    case 0x0Eu:
+    case 0x0Fu:
         return backup_.Read8(address - kSaveBase);
+    default:
+        return 0u;
     }
-    if (InEepromWindow(address)) {
-        return static_cast<uint8_t>(backup_.ReadEepromBit());
-    }
-    if (InGpio(address) && (gpio_control_ & 1u) != 0u) {
-        return ReadGpio(address);
-    }
-    if (address >= kRomBase && address < kSaveBase && !rom_.empty()) {
-        const uint32_t rom_offset = (address & 0x01FFFFFFu) % static_cast<uint32_t>(rom_.size());
-        return rom_[rom_offset];
-    }
-    return 0;
 }
 
 
-// Side-effect-free regions are read in one go; the mirroring matches the byte-wise
-// path in Read8. BIOS, IO and save memory return nullptr and take that path.
-const uint8_t* MemoryBus::DirectReadPointer(uint32_t address, uint32_t size) const noexcept {
-    if ((address & (size - 1u)) != 0u) {
-        return nullptr; // Aligned accesses never straddle a mirror boundary.
+// GBATEK "GBA Cart Protections": Classic NES Series carts (game code F...) mirror their ROM through the window.
+bool MemoryBus::RomMirrors() const noexcept {
+    return rom_.size() > 0xACu && rom_[0xACu] == 'F';
+}
+
+
+// GBATEK "GBA Unpredictable Things": with no ROM behind the address, the bus still holds the halfword address.
+uint8_t MemoryBus::ReadRom(uint32_t address) const noexcept {
+    const uint32_t offset = address & 0x01FFFFFFu;
+    if (offset < rom_.size()) {
+        return rom_[offset];
     }
-    const auto mirrored = [&](const std::vector<uint8_t>& bytes, uint32_t base) -> const uint8_t* {
-        if (bytes.empty()) {
-            return nullptr;
+    if (RomMirrors()) {
+        return rom_[offset % rom_.size()];
+    }
+    return static_cast<uint8_t>((address >> 1u) >> ((address & 1u) * 8u));
+}
+
+
+void MemoryBus::RefreshFastPages() noexcept {
+    constexpr uint32_t kShift = arm::FastMemory::kPageShift;
+    constexpr uint32_t kSize = arm::FastMemory::kPageSize;
+    constexpr uint32_t kMask = arm::FastMemory::kPageMask;
+
+    std::fill(read_pages_.begin(), read_pages_.end(), nullptr);
+    std::fill(write_pages_.begin(), write_pages_.end(), nullptr);
+
+    if (ewram_.size() == kEwramSize) {
+        for (uint32_t p = 0x02000000u >> kShift; p < (0x03000000u >> kShift); ++p) {
+            uint8_t* ptr = ewram_.data() + ((p & 15u) << kShift);
+            read_pages_[p] = ptr;
+            write_pages_[p] = ptr;
         }
-        uint32_t offset = address - base;
-        if (offset >= bytes.size()) {
-            offset %= static_cast<uint32_t>(bytes.size()); // Only mirrored accesses pay for the division.
+    }
+    if (iwram_.size() == kIwramSize) {
+        for (uint32_t p = 0x03000000u >> kShift; p < (0x04000000u >> kShift); ++p) {
+            uint8_t* ptr = iwram_.data() + ((p & 1u) << kShift);
+            read_pages_[p] = ptr;
+            write_pages_[p] = ptr;
         }
-        return offset + size <= bytes.size() ? bytes.data() + offset : nullptr;
-    };
-    if ((gpio_control_ & 1u) != 0u && address - 0x080000C0u < 0x10u) {
-        return nullptr; // the readable GPIO registers sit inside this ROM block
     }
-    switch (address >> 24u) {
-    case 0x02u:
-        return mirrored(ewram_, kEwramBase);
-    case 0x03u:
-        return mirrored(iwram_, kIwramBase);
-    case 0x05u:
-        return palette_.data() + ((address - kPaletteBase) % palette_.size());
-    case 0x06u:
-        return vram_.data() + NormalizeVramOffset(address);
-    case 0x07u:
-        return oam_.data() + ((address - kOamBase) % oam_.size());
-    case 0x08u: case 0x09u: case 0x0Au: case 0x0Bu: case 0x0Cu:
-        return mirrored(rom_, address & ~0x01FFFFFFu);
-    case 0x0Du:
-        return InEepromWindow(address) ? nullptr : mirrored(rom_, address & ~0x01FFFFFFu);
-    default:
-        return nullptr;
+    // VRAM: 96 KiB physical in a 128 KiB repeating aperture (pages 6-7 mirror pages 4-5).
+    for (uint32_t p = 0x06000000u >> kShift; p < (0x07000000u >> kShift); ++p) {
+        uint32_t idx = p & 7u;
+        if (idx >= 6u) {
+            idx -= 2u;
+        }
+        read_pages_[p] = vram_.data() + (idx << kShift);
     }
+    if (!rom_.empty()) {
+        const size_t rom_size = rom_.size();
+        const bool mirrored_pages = (rom_size & kMask) == 0u && RomMirrors();
+        for (uint32_t p = 0x08000000u >> kShift; p < (0x0E000000u >> kShift); ++p) {
+            const uint32_t offset = (p & 2047u) << kShift;
+            if (offset + kSize <= rom_size) {
+                read_pages_[p] = rom_.data() + offset;
+            } else if (mirrored_pages) {
+                read_pages_[p] = rom_.data() + (offset % rom_size);
+            } // else ReadRom fills in the open bus past the end
+        }
+        if (backup_.type() == BackupType::Eeprom) {
+            if (rom_size <= 0x01000000u) {
+                for (uint32_t p = 0x0D000000u >> kShift; p < (0x0E000000u >> kShift); ++p) {
+                    read_pages_[p] = nullptr;
+                }
+            } else {
+                read_pages_[0x0DFFFF00u >> kShift] = nullptr;
+            }
+        }
+    }
+    RefreshGpioPage();
+}
+
+
+void MemoryBus::RefreshGpioPage() noexcept {
+    constexpr uint32_t kShift = arm::FastMemory::kPageShift;
+    constexpr uint32_t kSize = arm::FastMemory::kPageSize;
+    constexpr uint32_t kGpioPage = 0x08000000u >> kShift;
+    read_pages_[kGpioPage] = (rom_.size() >= kSize) ? rom_.data() : nullptr;
+    fast_memory_.read_hole_start = 0x080000C0u;
+    fast_memory_.read_hole_size = (gpio_control_ & 1u) != 0u ? 0x10u : 0u;
+    ++fast_memory_.revision;
 }
 
 
@@ -550,13 +617,21 @@ void MemoryBus::WriteGpio(uint32_t address, uint16_t value) noexcept {
     switch (address - 0x080000C4u) {
     case 0u: gpio_data_ = static_cast<uint8_t>(value & 0x0Fu); break;
     case 2u: gpio_direction_ = static_cast<uint8_t>(value & 0x0Fu); break;
-    default: gpio_control_ = static_cast<uint8_t>(value & 1u); return;
+    default:
+        gpio_control_ = static_cast<uint8_t>(value & 1u);
+        RefreshGpioPage();
+        return;
     }
     rtc_.WritePins(static_cast<uint8_t>(gpio_data_ & gpio_direction_)); // only driven lines reach the RTC
 }
 
 
-MemoryBus::MemoryBus() noexcept {
+MemoryBus::MemoryBus()
+    : read_pages_(arm::FastMemory::kPageCount, nullptr),
+      write_pages_(arm::FastMemory::kPageCount, nullptr) {
+    fast_memory_.read_pages = read_pages_.data();
+    fast_memory_.write_pages = write_pages_.data();
+    RefreshFastPages();
     RefreshAccessTimes();
 }
 
@@ -572,6 +647,7 @@ void MemoryBus::RefreshAccessTimes() noexcept {
             }
         }
     }
+    ++fast_memory_.revision;
 }
 
 
@@ -606,8 +682,46 @@ uint32_t MemoryBus::AccessCycles(uint32_t address, uint32_t width, bool sequenti
 
 
 uint16_t MemoryBus::Read16(uint32_t address) const {
-    if (const uint8_t* bytes = DirectReadPointer(address, 2u)) {
-        return static_cast<uint16_t>(bytes[0] | (bytes[1] << 8u));
+    if ((address >> 28u) == 0u && (address & 1u) == 0u) {
+        if (const uint8_t* page = read_pages_[address >> arm::FastMemory::kPageShift]) {
+            if ((gpio_control_ & 1u) == 0u || static_cast<uint32_t>(address - 0x080000C0u) >= 0x10u) {
+                uint16_t value;
+                std::memcpy(&value, page + (address & arm::FastMemory::kPageMask), sizeof(value));
+                return value;
+            }
+        }
+        const uint32_t region = address >> 24u;
+        if (region == 0x05u) {
+            uint16_t value;
+            std::memcpy(&value, palette_.data() + (address & (kPaletteSize - 1u)), sizeof(value));
+            return value;
+        }
+        if (region == 0x07u) {
+            uint16_t value;
+            std::memcpy(&value, oam_.data() + (address & (kOamSize - 1u)), sizeof(value));
+            return value;
+        }
+    }
+    return Read16Slow(address);
+}
+
+
+uint16_t MemoryBus::Read16Slow(uint32_t address) const {
+    if ((address & 1u) == 0u) {
+        if (address < kBiosSize) {
+            if (!bios_loaded_ || !cpu_in_bios_) {
+                return static_cast<uint16_t>(bios_latch_ >> ((address & 2u) * 8u));
+            }
+            uint16_t value;
+            std::memcpy(&value, &bios_[address], sizeof(value));
+            return value;
+        }
+        const uint32_t io_offset = address - kIoBase;
+        if (io_offset < 0x60u) {
+            uint16_t value;
+            std::memcpy(&value, &io_[io_offset], sizeof(value));
+            return value;
+        }
     }
     if (InEepromWindow(address)) {
         return backup_.ReadEepromBit(); // one serial bit per halfword
@@ -622,9 +736,38 @@ uint16_t MemoryBus::Read16(uint32_t address) const {
 
 
 uint32_t MemoryBus::Read32(uint32_t address) const {
-    if (const uint8_t* bytes = DirectReadPointer(address, 4u)) {
-        return static_cast<uint32_t>(bytes[0]) | (static_cast<uint32_t>(bytes[1]) << 8u) |
-            (static_cast<uint32_t>(bytes[2]) << 16u) | (static_cast<uint32_t>(bytes[3]) << 24u);
+    if ((address >> 28u) == 0u && (address & 3u) == 0u) {
+        if (const uint8_t* page = read_pages_[address >> arm::FastMemory::kPageShift]) {
+            if ((gpio_control_ & 1u) == 0u || static_cast<uint32_t>(address - 0x080000C0u) >= 0x10u) {
+                uint32_t value;
+                std::memcpy(&value, page + (address & arm::FastMemory::kPageMask), sizeof(value));
+                return value;
+            }
+        }
+        const uint32_t region = address >> 24u;
+        if (region == 0x05u) {
+            uint32_t value;
+            std::memcpy(&value, palette_.data() + (address & (kPaletteSize - 1u)), sizeof(value));
+            return value;
+        }
+        if (region == 0x07u) {
+            uint32_t value;
+            std::memcpy(&value, oam_.data() + (address & (kOamSize - 1u)), sizeof(value));
+            return value;
+        }
+    }
+    return Read32Slow(address);
+}
+
+
+uint32_t MemoryBus::Read32Slow(uint32_t address) const {
+    if ((address & 3u) == 0u && address < kBiosSize) {
+        if (!bios_loaded_ || !cpu_in_bios_) {
+            return bios_latch_;
+        }
+        uint32_t value;
+        std::memcpy(&value, &bios_[address], sizeof(value));
+        return value;
     }
     if (InEepromWindow(address)) {
         return backup_.ReadEepromBit();
@@ -641,6 +784,12 @@ uint32_t MemoryBus::Read32(uint32_t address) const {
 
 
 void MemoryBus::Write8(uint32_t address, uint8_t value) {
+    if ((address >> 28u) == 0u) {
+        if (uint8_t* page = write_pages_[address >> arm::FastMemory::kPageShift]) {
+            page[address & arm::FastMemory::kPageMask] = value;
+            return;
+        }
+    }
     if (address >= kEwramBase && address < kEwramBase + 0x01000000u) {
         WriteToMirroredSpan(ewram_, kEwramBase, address, value);
         return;
@@ -650,6 +799,10 @@ void MemoryBus::Write8(uint32_t address, uint8_t value) {
         return;
     }
     if (address >= kIoBase && address < kIoBase + kIoSize) {
+        if ((address >= kPsgFirstAddress && address < kFifoBAddress + 4u) ||
+            (address >= kIoBase + 0x100u && address < kIoBase + 0x110u)) {
+            FlushTimers();
+        }
         uint32_t timer = 0u;
         bool high_byte = false;
         if (DecodeTimerCountAddress(address, timer, high_byte)) {
@@ -669,6 +822,7 @@ void MemoryBus::Write8(uint32_t address, uint8_t value) {
                 } else if (was_enabled && !is_enabled) {
                     timer_prescaler_phase_[timer] = 0u;
                 }
+                RefreshTimerOverflow();
             }
             return;
         }
@@ -787,22 +941,24 @@ void MemoryBus::Write8(uint32_t address, uint8_t value) {
 
 void MemoryBus::Write16(uint32_t address, uint16_t value) {
     address &= ~1u;
-    if (address >= kPaletteBase && address < kPaletteBase + 0x01000000u) {
-        const size_t offset = static_cast<size_t>((address - kPaletteBase) & (palette_.size() - 1u));
-        palette_[offset] = static_cast<uint8_t>(value & 0xFFu);
-        palette_[(offset + 1u) & (palette_.size() - 1u)] = static_cast<uint8_t>(value >> 8u);
-        return;
-    }
-    if (address >= kVramBase && address < kVramBase + 0x01000000u) {
-        vram_[NormalizeVramOffset(address)] = static_cast<uint8_t>(value & 0xFFu);
-        vram_[NormalizeVramOffset(address + 1u)] = static_cast<uint8_t>(value >> 8u);
-        return;
-    }
-    if (address >= kOamBase && address < kOamBase + 0x01000000u) {
-        const size_t offset = static_cast<size_t>((address - kOamBase) & (oam_.size() - 1u));
-        oam_[offset] = static_cast<uint8_t>(value & 0xFFu);
-        oam_[(offset + 1u) & (oam_.size() - 1u)] = static_cast<uint8_t>(value >> 8u);
-        return;
+    if ((address >> 28u) == 0u) {
+        if (uint8_t* page = write_pages_[address >> arm::FastMemory::kPageShift]) {
+            std::memcpy(page + (address & arm::FastMemory::kPageMask), &value, sizeof(value));
+            return;
+        }
+        const uint32_t region = address >> 24u;
+        if (region == 0x05u) {
+            std::memcpy(&palette_[address & (kPaletteSize - 1u)], &value, sizeof(value));
+            return;
+        }
+        if (region == 0x06u) {
+            std::memcpy(&vram_[NormalizeVramOffset(address)], &value, sizeof(value));
+            return;
+        }
+        if (region == 0x07u) {
+            std::memcpy(&oam_[address & (kOamSize - 1u)], &value, sizeof(value));
+            return;
+        }
     }
     if (InEepromWindow(address)) {
         backup_.WriteEepromBit(value);
@@ -823,6 +979,25 @@ void MemoryBus::Write16(uint32_t address, uint16_t value) {
 
 void MemoryBus::Write32(uint32_t address, uint32_t value) {
     address &= ~3u;
+    if ((address >> 28u) == 0u) {
+        if (uint8_t* page = write_pages_[address >> arm::FastMemory::kPageShift]) {
+            std::memcpy(page + (address & arm::FastMemory::kPageMask), &value, sizeof(value));
+            return;
+        }
+        const uint32_t region = address >> 24u;
+        if (region == 0x05u) {
+            std::memcpy(&palette_[address & (kPaletteSize - 1u)], &value, sizeof(value));
+            return;
+        }
+        if (region == 0x06u) {
+            std::memcpy(&vram_[NormalizeVramOffset(address)], &value, sizeof(value));
+            return;
+        }
+        if (region == 0x07u) {
+            std::memcpy(&oam_[address & (kOamSize - 1u)], &value, sizeof(value));
+            return;
+        }
+    }
     if (address >= kSaveBase && address < kSaveEnd) {
         Write8(address, static_cast<uint8_t>(value));
         return;
@@ -894,6 +1069,7 @@ uint32_t MemoryBus::Fetch32(uint32_t address) const {
 
 
 void MemoryBus::SyncState(core::StateStream& s) {
+    FlushTimers();
     s.Tag("GBMB");
     s.Identity(rom_);
     s.Buffer(ewram_);
@@ -923,6 +1099,9 @@ void MemoryBus::SyncState(core::StateStream& s) {
     rtc_.SyncState(s);
     backup_.SyncState(s);
     if (s.loading()) {
+        pending_timer_cycles_ = 0u;
+        RefreshTimerOverflow();
+        RefreshFastPages();
         RefreshAccessTimes(); // WAITCNT
     }
 }

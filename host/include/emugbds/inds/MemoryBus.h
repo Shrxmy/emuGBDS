@@ -95,7 +95,13 @@ public:
     void ResetMemory();
     // Shared WRAM split (0 = all ARM9 ... 3 = all ARM7), as set by WRAMCNT.
     uint8_t wramcnt() const noexcept { return wramcnt_; }
-    void set_wramcnt(uint8_t value) noexcept { wramcnt_ = static_cast<uint8_t>(value & 3u); }
+    void set_wramcnt(uint8_t value) noexcept {
+        const uint8_t next = static_cast<uint8_t>(value & 3u);
+        if (next != wramcnt_) {
+            wramcnt_ = next;
+            RefreshWramPages();
+        }
+    }
     // DMA accesses: same maps as the CPUs, but they cannot reach the ARM9's TCM.
     uint32_t DmaRead(bool arm9, uint32_t address, uint32_t size) { return Read(arm9, address, size, false); }
     void DmaWrite(bool arm9, uint32_t address, uint32_t value, uint32_t size) { Write(arm9, address, value, size, false); }
@@ -133,6 +139,9 @@ private:
         }
         const arm::AccessTimes* access_times() const override {
             return arm9_ ? &memory_.arm9_times_ : &memory_.arm7_times_;
+        }
+        const arm::FastMemory* fast_memory() const override {
+            return arm9_ ? &memory_.arm9_fast_ : &memory_.arm7_fast_;
         }
 
     private:
@@ -201,6 +210,9 @@ private:
     }
     // Points the direct regions at the backing stores; call after a BIOS is loaded.
     void RefreshDirectRegions();
+    void RefreshArm9Pages();
+    void RefreshArm7Pages();
+    void RefreshWramPages();
 
     uint32_t Read(bool arm9, uint32_t address, uint32_t size, bool use_tcm = true) const;
     // GBATEK "DS Memory Timings", in the CPU's own clock: ARM7 cycles, or ARM9 cycles (twice the bus clock).
@@ -229,6 +241,12 @@ private:
     Cp15 cp15_{};
     arm::AccessTimes arm9_times_{};
     arm::AccessTimes arm7_times_{};
+    std::vector<const uint8_t*> arm9_read_pages_;
+    std::vector<uint8_t*> arm9_write_pages_;
+    std::vector<const uint8_t*> arm7_read_pages_;
+    std::vector<uint8_t*> arm7_write_pages_;
+    arm::FastMemory arm9_fast_{};
+    arm::FastMemory arm7_fast_{};
     TcmWindows tcm_{};
     std::array<std::array<DirectRegion, 256>, 2> direct_{}; // ARM9, ARM7; by address bits 24-31
     VideoMemory video_{};

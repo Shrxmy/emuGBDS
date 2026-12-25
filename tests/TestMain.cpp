@@ -580,7 +580,31 @@ void TestIngbaMemoryBus(TestContext& t) {
     error.clear();
     t.Expect(bus.LoadRom(gba_rom, error), "ingba bus loads ROM");
     t.Expect(bus.Read8(kGbaRomBase) == rom_bytes[0], "ingba ROM read at base works");
-    t.Expect(bus.Read8(kGbaRomBase + static_cast<uint32_t>(rom_bytes.size()) + 5u) == rom_bytes[5], "ingba ROM wrap read works");
+    // Past the end of the ROM the bus keeps the halfword address (whole 16 KiB pages and partial ones alike).
+    for (const size_t size : {size_t{0x4000u}, size_t{0x4000u + 0x234u}}) {
+        const auto open_rom = dir / "open-bus.gba";
+        auto open_bytes = rom_bytes;
+        open_bytes.resize(size);
+        open_bytes[0xACu] = 'A';
+        open_bytes[size - 1u] = 0x7Eu;
+        WriteFile(open_rom, open_bytes);
+        emugbds::ingba::MemoryBus open_bus;
+        t.Expect(open_bus.LoadRom(open_rom, error), "ingba bus loads the open bus ROM");
+        const uint32_t end = kGbaRomBase + static_cast<uint32_t>(size);
+        t.Expect(open_bus.Read8(end - 1u) == 0x7Eu, "ingba last ROM byte reads back");
+        for (const uint32_t address : {end, end + 0x4000u, 0x09FFFFFCu, 0x0A000000u + static_cast<uint32_t>(size)}) {
+            const uint32_t low = (address >> 1u) & 0xFFFFu;
+            t.Expect(open_bus.Read32(address) == (low | ((low + 1u) << 16u)), "ingba 32-bit read past the ROM returns the address");
+            t.Expect(open_bus.Read16(address + 2u) == low + 1u, "ingba 16-bit read past the ROM returns the address");
+            t.Expect(open_bus.Read8(address + 1u) == low >> 8u, "ingba 8-bit read past the ROM returns the address");
+        }
+        open_bytes[0xACu] = 'F';
+        WriteFile(open_rom, open_bytes);
+        emugbds::ingba::MemoryBus nes_bus;
+        t.Expect(nes_bus.LoadRom(open_rom, error), "ingba bus loads the Classic NES ROM");
+        t.Expect(nes_bus.Read8(end + 0xACu) == 'F' && nes_bus.Read8(end + static_cast<uint32_t>(size) - 1u) == 0x7Eu,
+            "ingba Classic NES carts mirror their ROM");
+    }
 
     t.Expect(bus.Read8(0x0E000000u) == 0xFFu, "ingba save window starts erased and does not alias ROM");
     bus.Write8(0x0E005555u, 0xAAu);
@@ -3115,6 +3139,32 @@ void TestIndsGpu3d(TestContext& t) {
     gpu.RenderFrame(1u); // DISP3DCNT: texture mapping on
     t.Expect(gpu.color(10u, 10u) == 0x03E0u && gpu.alpha(10u, 10u) == 31u, "a direct-colour texture modulates to its own colour");
 
+    // Clipping rounds this triangle's left corner to just outside the screen (x = -15, w = 14). On line 53 only
+    // column 0 is left of the span, and the palette-texture path has to draw it.
+    video.SetBankControl(4u, 0x80u); // LCDC, to fill it
+    uint8_t* colors = video.CpuPointer(true, 0x06880000u);
+    std::fill(colors, colors + 32u, uint8_t{0xFFu});
+    video.SetBankControl(4u, 0x83u); // texture palette slots 0-3
+    port(0x10u, 0u);                 // projection: w = z, and z = 0
+    for (const uint32_t value : {0x1000u, 0u, 0u, 0u, 0u, 0x1000u, 0u, 0u, 0u, 0u, 0u, 0x1000u, 0u, 0u, 0u, 0u}) {
+        port(0x16u, value);
+    }
+    port(0x10u, 1u);
+    port(0x2Au, (3u << 26) | (1u << 16) | (1u << 17)); // 16-colour texture, 8x8, repeat
+    port(0x2Bu, 0u);
+    port(0x40u, 0u);
+    port(0x22u, 0u);
+    vertex(-1, 18, 29);
+    vertex(-26, -3, 4);
+    vertex(-11, 23, 29);
+    port(0x50u, 0u);
+    gpu.StartVBlank();
+    gpu.RenderFrame(1u);
+    t.Expect(gpu.alpha(0u, 53u) == 31u, "a span clipped down to its last column is still drawn");
+    port(0x10u, 0u);
+    port(0x15u, 0u);
+    port(0x10u, 1u);
+
     // BOX_TEST: a box inside the view volume, then one entirely outside it.
     port(0x70u, (0xF800u) | (0xF800u << 16u));
     port(0x70u, 0xF800u | (0x1000u << 16u));
@@ -4893,6 +4943,14 @@ void TestIndsEngine2dRendering(TestContext& t) {
     auto& engine = bus.engine(0);
     engine.RenderLine(0u, true, line.data());
     t.Expect(line[0] == 0xFFFFFFFFu, "display mode 0 shows a white line");
+    {
+        emugbds::inds::MemoryBus bright_bus;
+        bright_bus.arm9().Write32(0x04000000u, 0x00010000u);
+        bright_bus.arm9().Write16(0x05000000u, 0x001Fu);
+        bright_bus.arm9().Write16(0x0400006Cu, 0xFFFFu); // reserved mode 3: no brightness change
+        bright_bus.engine(0).RenderLine(0u, true, line.data());
+        t.Expect(line[0] == 0xFF0000FFu, "MASTER_BRIGHT FFFFh on the first line leaves the picture alone");
+    }
 
     arm9.Write8(0x04000240u, 0x81u);                 // VRAM A: engine A BG at 6000000h
     arm9.Write8(0x04000241u, 0x82u);                 // VRAM B: engine A OBJ at 6400000h

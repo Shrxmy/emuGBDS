@@ -19,6 +19,12 @@ Goal: reliable boot + correct video init on more commercial ROMs.
 5. More rendering paths
    - Beyond basic mode3/mode4 smoke, expand to BG/sprite paths incrementally.
 
+Status in 0.4.0: all 10 jsmolka suites that report a result pass with a GBA BIOS.
+Next:
+- windows, display mode, palette and OBJs per scanline instead of once per frame
+- open bus on unused memory and write-only registers
+- the BIOS read latch when interrupts run without a BIOS file (jsmolka BIOS test 003)
+
 ## Phase 2: GBA Audio Correctness
 
 Goal: stable pitch and sync.
@@ -47,14 +53,18 @@ Goal: an in-house DS core that plays commercial games.
    through the audio queue.
 7. Done: CPU cycle timing on both cores; the real DS menu with both slots
    (KEY1 card boot, Slot-2 GBA start); display capture; the 3D engine
-   (Devil Survivor shows its graphics). Headless: Shadow Dragon about 179 fps,
-   Devil Survivor about 116 fps.
+   (Devil Survivor shows its graphics).
 8. Done: the remaining 3D features (fog, edge marking, anti-aliasing, shadow
    polygons), 2D mosaic and the main-memory display FIFO, microphone, and save
    states.
 9. Done: the wifi chip and local wireless between windows on one PC, with multiplay
    and radio channels. Pictochat and Pokemon Black's Union Room, battles and trades
-   work. Next: more wireless games (DS Download Play), and CPU speed in 3D scenes.
+   work.
+10. Done: speed. Headless on two cores, every DS game measured runs at about 245 fps
+    or more (`docs/PERFORMANCE.md`).
+    Next: DS Download Play; ARM9 interpreter speed, the limit in every DS game
+    measured; the CPU caches; and running the armwrestler and rockwrestler menus
+    (only their first screens are checked so far).
 
 ## Phase 4: Runtime and Tooling
 

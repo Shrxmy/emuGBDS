@@ -49,37 +49,49 @@ bool Core::RunFrame(std::string& error) {
     bus_.apu().ClearSamples();
     cpu_.set_trace_frame(frame_counter_);
     AdvanceLcdTiming(lcd_cycle_in_frame_);
+    uint32_t lcd_cycle = lcd_cycle_in_frame_;
+    uint32_t line_cycle = lcd_cycle % kCyclesPerScanline;
+    uint32_t line_start = lcd_cycle - line_cycle;
+    const bool has_bios = bus_.HasBios();
+    arm::CpuState& state = cpu_.state();
+
     while (cycles < kCyclesPerFrame) {
-        if (halted_) {
-            const uint16_t ie = bus_.Read16(kInterruptEnableAddress);
-            const uint16_t iflags = bus_.Read16(kInterruptFlagAddress);
-            // HALT is released by an enabled request. IME and CPSR.I are
-            // consulted separately by ServicePendingInterrupts when deciding
-            // whether that request vectors into an IRQ handler.
-            if (static_cast<uint16_t>(ie & iflags) != 0u) {
-                halted_ = false;
-            }
+        if (halted_ && bus_.HasEnabledInterruptRequest()) {
+            halted_ = false;
         }
-        const bool stepped = !halted_;
-        if (stepped) {
+        uint32_t elapsed = 1u;
+        if (!halted_) {
 #ifndef NDEBUG
-            const uint32_t pre_step_pc = cpu_.state().r[15];
-            const uint32_t pre_step_instr = cpu_.state().thumb
+            const uint32_t pre_step_pc = state.r[15];
+            const uint32_t pre_step_instr = state.thumb
                 ? static_cast<uint32_t>(bus_.Read16(pre_step_pc))
                 : bus_.Read32(pre_step_pc);
-            const uint32_t pre_step_cpsr = cpu_.state().cpsr;
+            const uint32_t pre_step_cpsr = state.cpsr;
 #endif
-            cpu_.state().thumb = (cpu_.state().cpsr & arm::kCpsrThumbBit) != 0u;
-            ServicePendingInterrupts();
-            bus_.SetCpuInBios(cpu_.state().r[15] < kBiosSize);
-            if (!cpu_.Step(error)) {
+            if ((state.cpsr & arm::kCpsrIrqDisableBit) == 0u && bus_.PendingInterrupts() != 0u) {
+                state.thumb = (state.cpsr & arm::kCpsrThumbBit) != 0u;
+                ServicePendingInterrupts();
+            }
+            bus_.SetCpuInBios(state.r[15] < kBiosSize);
+            if (!has_bios) {
+                lcd_cycle_in_frame_ = lcd_cycle;
+            }
+            if (!cpu_.StepPrefetchFast()) {
+                error = cpu_.last_error();
+                lcd_cycle_in_frame_ = lcd_cycle;
+                bus_.FlushTimers();
                 return false;
+            }
+            if (!has_bios && lcd_cycle != lcd_cycle_in_frame_) {
+                lcd_cycle = lcd_cycle_in_frame_;
+                line_cycle = lcd_cycle % kCyclesPerScanline;
+                line_start = lcd_cycle - line_cycle;
             }
             if (bus_.ConsumeHaltRequest()) {
                 halted_ = true;
             }
 #ifndef NDEBUG
-            const uint32_t post_step_pc = cpu_.state().r[15];
+            const uint32_t post_step_pc = state.r[15];
             if (!arm::IsOpenBusPc(pre_step_pc) && arm::IsOpenBusPc(post_step_pc)) {
                 arm::ReportFirstPcEscape(
                     frame_counter_,
@@ -94,37 +106,48 @@ bool Core::RunFrame(std::string& error) {
                     bus_.Read16(kInterruptFlagAddress));
             }
 #endif
+            elapsed = cpu_.TakeCycles();
         }
-        // An executed instruction takes its own cycle count (fetch + data accesses + internal cycles).
-        uint32_t elapsed = stepped ? cpu_.TakeCycles() : 1u;
-        const bool wake_pending = halted_ &&
-            static_cast<uint16_t>(bus_.Read16(kInterruptEnableAddress) & bus_.Read16(kInterruptFlagAddress)) != 0u;
-        if (halted_ && !wake_pending) {
+        if (halted_ && !bus_.HasEnabledInterruptRequest()) {
             // Nothing can wake the CPU before the next LCD edge or timer overflow.
-            const uint32_t line_cycle = lcd_cycle_in_frame_ % kCyclesPerScanline;
             const uint32_t to_edge = line_cycle < kHBlankStartCycle
                 ? kHBlankStartCycle - line_cycle
                 : kCyclesPerScanline - line_cycle;
             elapsed = std::min({to_edge, bus_.CyclesUntilTimerOverflow(), kCyclesPerFrame - cycles});
         }
         cycles += elapsed;
-        bus_.AdvanceTimers(elapsed);
-        const uint32_t previous_line_cycle = lcd_cycle_in_frame_ % kCyclesPerScanline;
-        lcd_cycle_in_frame_ = (lcd_cycle_in_frame_ + elapsed) % kCyclesPerFrame;
-        // LCD state changes at line start and HBlank start; a step that crosses one is applied at the
-        // edge itself (steps are shorter than a line). A new VCOUNT target is compared at once.
-        const uint32_t line_cycle = lcd_cycle_in_frame_ % kCyclesPerScanline;
-        const uint32_t line_start = lcd_cycle_in_frame_ - line_cycle;
-        const bool new_line = line_cycle < previous_line_cycle;
-        if (new_line) {
+        bus_.AddTimerCycles(elapsed);
+        const uint32_t prev_line_cycle = line_cycle;
+        line_cycle += elapsed;
+        lcd_cycle += elapsed;
+        if (line_cycle < kCyclesPerScanline) {
+            if (line_cycle >= kHBlankStartCycle && prev_line_cycle < kHBlankStartCycle) {
+                lcd_cycle_in_frame_ = lcd_cycle;
+                AdvanceLcdTiming(line_start + kHBlankStartCycle);
+            } else if (bus_.ConsumeVCountTargetWrite()) {
+                lcd_cycle_in_frame_ = lcd_cycle;
+                AdvanceLcdTiming(lcd_cycle);
+            }
+        } else {
+            while (line_cycle >= kCyclesPerScanline) {
+                line_cycle -= kCyclesPerScanline;
+                line_start += kCyclesPerScanline;
+                if (line_start >= kCyclesPerFrame) {
+                    line_start -= kCyclesPerFrame;
+                    lcd_cycle -= kCyclesPerFrame;
+                }
+            }
+            lcd_cycle_in_frame_ = lcd_cycle;
             AdvanceLcdTiming(line_start);
-        }
-        if (line_cycle >= kHBlankStartCycle && (new_line || previous_line_cycle < kHBlankStartCycle)) {
-            AdvanceLcdTiming(line_start + kHBlankStartCycle);
-        } else if (bus_.ConsumeVCountTargetWrite()) {
-            AdvanceLcdTiming(lcd_cycle_in_frame_);
+            if (line_cycle >= kHBlankStartCycle) {
+                AdvanceLcdTiming(line_start + kHBlankStartCycle);
+            } else if (bus_.ConsumeVCountTargetWrite()) {
+                AdvanceLcdTiming(lcd_cycle);
+            }
         }
     }
+    lcd_cycle_in_frame_ = lcd_cycle;
+    bus_.FlushTimers();
     cycle_carry_ = cycles - kCyclesPerFrame; // the last step's overshoot belongs to the next frame
 
     UpdateVideoFrame();

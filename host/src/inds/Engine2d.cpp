@@ -2,6 +2,7 @@
 #include "emugbds/core/StateStream.h"
 
 #include <algorithm>
+#include <cstring>
 
 namespace emugbds::inds {
 namespace {
@@ -36,8 +37,10 @@ constexpr std::array<std::array<uint8_t, 2>, 12> kObjSizes = {{
 }};
 
 // 15-bit colour `index` of a little-endian palette array.
-int32_t PaletteColor(const uint8_t* colors, uint32_t index) noexcept {
-    return (colors[index * 2u] | (colors[index * 2u + 1u] << 8u)) & 0x7FFF;
+inline int16_t PaletteColor(const uint8_t* colors, uint32_t index) noexcept {
+    uint16_t raw = 0u;
+    std::memcpy(&raw, colors + index * 2u, 2u);
+    return static_cast<int16_t>(raw & 0x7FFFu);
 }
 
 int32_t SignExtend28(uint32_t value) noexcept {
@@ -45,13 +48,14 @@ int32_t SignExtend28(uint32_t value) noexcept {
 }
 
 // 5-bit channel blend: (a*eva + b*evb) / 16, saturated.
-uint16_t Blend(uint16_t a, uint16_t b, uint32_t eva, uint32_t evb) noexcept {
-    uint16_t out = 0u;
-    for (uint32_t shift = 0u; shift < 15u; shift += 5u) {
-        const uint32_t channel = (((a >> shift) & 31u) * eva + ((b >> shift) & 31u) * evb) / 16u;
-        out = static_cast<uint16_t>(out | (std::min(channel, 31u) << shift));
-    }
-    return out;
+inline uint16_t Blend(uint16_t a, uint16_t b, uint32_t eva, uint32_t evb) noexcept {
+    const uint32_t r = ((a & 31u) * eva + (b & 31u) * evb) >> 4u;
+    const uint32_t g = (((a >> 5u) & 31u) * eva + ((b >> 5u) & 31u) * evb) >> 4u;
+    const uint32_t bl = (((a >> 10u) & 31u) * eva + ((b >> 10u) & 31u) * evb) >> 4u;
+    return static_cast<uint16_t>(
+        (r > 31u ? 31u : r) |
+        ((g > 31u ? 31u : g) << 5u) |
+        ((bl > 31u ? 31u : bl) << 10u));
 }
 
 // Brightness up (mode 1) or down (mode 2) by factor/16 as a table of 5-bit channels; other modes leave
@@ -198,14 +202,38 @@ void Engine2d::DrawLine(uint32_t y, bool enabled, uint32_t* out) noexcept {
         }
     }
 
-    const ChannelTable display = DisplayTable(Reg16(kMasterBright));
+    const uint16_t bright = Reg16(kMasterBright);
+    if (bright != cached_master_bright_) {
+        cached_display_table_ = DisplayTable(bright);
+        cached_master_bright_ = bright;
+        const uint32_t bmode = bright >> 14u;
+        cached_bright_identity_ = (bmode == 0u || bmode == 3u || (bright & 31u) == 0u);
+    }
+    const ChannelTable& display = cached_display_table_;
     if (!enabled || display_mode == 0u) {
         std::fill(out, out + kWidth, 0xFFFFFFFFu); // Display off is white.
     } else if (display_mode == 1u && (control & (1u << 7)) != 0u) {
         std::fill(out, out + kWidth, 0xFFFFFFFFu); // Forced blank is white, whatever the master brightness
     } else if (display_mode == 1u) {
-        for (uint32_t x = 0u; x < kWidth; ++x) {
-            out[x] = ToAbgr(composed_[x], display);
+        const uint16_t* src = composed_.data();
+        if (cached_bright_identity_) {
+            for (uint32_t x = 0u; x < kWidth; ++x) {
+                const uint32_t c = src[x];
+                const uint32_t r5 = c & 31u;
+                const uint32_t g5 = (c >> 5u) & 31u;
+                const uint32_t b5 = (c >> 10u) & 31u;
+                out[x] = 0xFF000000u |
+                    (((b5 << 3u) | (b5 >> 2u)) << 16u) |
+                    (((g5 << 3u) | (g5 >> 2u)) << 8u) |
+                    ((r5 << 3u) | (r5 >> 2u));
+            }
+        } else {
+            const uint8_t* disp = display.data();
+            for (uint32_t x = 0u; x < kWidth; ++x) {
+                const uint16_t color = src[x];
+                out[x] = 0xFF000000u | (static_cast<uint32_t>(disp[(color >> 10u) & 31u]) << 16u) |
+                    (static_cast<uint32_t>(disp[(color >> 5u) & 31u]) << 8u) | disp[color & 31u];
+            }
         }
     } else if (display_mode == 2u) {
         const uint32_t bank = (control >> 18u) & 3u;
@@ -227,6 +255,7 @@ void Engine2d::ComposeLine(uint32_t y, uint32_t control) noexcept {
     }
 
     const uint32_t mode = control & 7u;
+    const uint32_t mosaic_h = (Reg16(kMosaic) & 15u) + 1u;
     bg_active_ = {};
     bg0_translucent_ = false;
     for (uint32_t bg = 0u; bg < 4u; ++bg) {
@@ -240,14 +269,20 @@ void Engine2d::ComposeLine(uint32_t y, uint32_t control) noexcept {
             }
             // 3D BG0 scrolls horizontally only, over 512 pixels: the 3D picture, then 256 transparent ones.
             const uint32_t hofs = Reg16(kBgOfs) & 0x1FFu;
+            bool any_opaque = false;
             for (uint32_t x = 0u; x < kWidth; ++x) {
                 const uint32_t sx = (x + hofs) & 0x1FFu;
                 const uint8_t alpha = sx < kWidth ? gpu3d_->alpha(sx, y) : 0u;
-                line[x] = alpha == 0u ? -1 : static_cast<int32_t>(gpu3d_->color(sx, y) & 0x7FFFu);
+                if (alpha == 0u) {
+                    line[x] = -1;
+                } else {
+                    line[x] = static_cast<int16_t>(gpu3d_->color(sx, y) & 0x7FFFu);
+                    any_opaque = true;
+                    bg0_translucent_ = bg0_translucent_ || (alpha != 31u);
+                }
                 bg0_alpha_[x] = alpha;
-                bg0_translucent_ = bg0_translucent_ || (alpha != 0u && alpha != 31u);
             }
-            bg_active_[bg] = true;
+            bg_active_[bg] = any_opaque;
             continue;
         }
         const uint16_t bgcnt = Reg16(kBgCnt + bg * 2u);
@@ -272,13 +307,11 @@ void Engine2d::ComposeLine(uint32_t y, uint32_t control) noexcept {
         if (mode == 7u) {
             continue;
         }
-        if (affine) {
-            RenderAffineBg(bg, kind, y, line);
-        } else {
-            RenderTextBg(bg, y, line);
+        const bool any_opaque = affine ? RenderAffineBg(bg, kind, y, line) : RenderTextBg(bg, y, line);
+        if (!any_opaque) {
+            continue;
         }
         // Mosaic: each block of H pixels shows its first pixel (the vertical part is in the renderers).
-        const uint32_t mosaic_h = (Reg16(kMosaic) & 15u) + 1u;
         if ((bgcnt & 0x40u) != 0u && mosaic_h > 1u) {
             for (uint32_t x = 0u; x < kWidth; ++x) {
                 line[x] = line[x - x % mosaic_h];
@@ -286,17 +319,155 @@ void Engine2d::ComposeLine(uint32_t y, uint32_t control) noexcept {
         }
         bg_active_[bg] = true;
     }
-    obj_line_.fill(ObjPixel{});
-    obj_window_.fill(false);
+    obj_any_ = false;
+    obj_pri_mask_ = 0u;
     obj_blend_ = false;
+    obj_window_any_ = false;
     if ((control & (1u << 12)) != 0u) {
-        RenderObjs(y);
+        obj_line_.fill(ObjPixel{});
+        if ((control & (1u << 15)) != 0u) {
+            obj_window_.fill(false);
+        }
+        RenderObjs(y, control);
     }
     const LineSetup setup = SetupLine(y);
-    // Most lines have no windows, colour effects, or semi-transparent OBJs: the top layer is the pixel.
-    const bool plain_compose = !setup.windows && ((setup.bldcnt >> 6u) & 3u) == 0u && !obj_blend_ && !bg0_translucent_;
+    const uint32_t bld_mode = (setup.bldcnt >> 6u) & 3u;
+    uint32_t active_mask = 1u << kLayerBackdrop;
+    for (uint32_t i = 0u; i < setup.bg_count; ++i) {
+        active_mask |= 1u << setup.bgs[i];
+    }
+    if (obj_any_) {
+        active_mask |= 1u << kLayerObj;
+    }
+    const bool bld1_possible = bld_mode == 1u && (setup.bldcnt & active_mask) != 0u &&
+        ((setup.bldcnt >> 8u) & active_mask) != 0u;
+    const bool need_blend = bld1_possible || obj_blend_ || bg0_translucent_;
+    if (need_blend) {
+        ComposeBlendLine(setup);
+        return;
+    }
+
+    const int16_t* bg_ptrs[4]{};
+    uint8_t bg_bits[4]{};
+    uint8_t bg_pri[4]{};
+    for (uint32_t i = 0u; i < setup.bg_count; ++i) {
+        bg_ptrs[i] = bg_line_[setup.bgs[i]].data();
+        bg_bits[i] = static_cast<uint8_t>(1u << setup.bgs[i]);
+        bg_pri[i] = setup.bg_priority[i];
+    }
+
+    const bool has_brightness = bld_mode >= 2u;
+    const uint32_t bld_t1 = setup.bldcnt & 0x3Fu;
+    uint16_t* dst = composed_.data();
+    const uint32_t bg_count = setup.bg_count;
+
+    if (!setup.windows && !has_brightness) {
+        if (!obj_any_) {
+            composed_.fill(setup.backdrop);
+            for (uint32_t i = bg_count; i-- > 0u;) {
+                const int16_t* src = bg_ptrs[i];
+                for (uint32_t x = 0u; x < kWidth; ++x) {
+                    const int16_t c = src[x];
+                    if (c >= 0) {
+                        dst[x] = static_cast<uint16_t>(c);
+                    }
+                }
+            }
+        } else {
+            const ObjPixel* objs = obj_line_.data();
+            for (uint32_t x = 0u; x < kWidth; ++x) {
+                const ObjPixel obj = objs[x];
+                uint16_t result = setup.backdrop;
+                bool done = false;
+                for (uint32_t i = 0u; i < bg_count; ++i) {
+                    if (obj.color >= 0 && obj.priority <= bg_pri[i]) {
+                        result = static_cast<uint16_t>(obj.color);
+                        done = true;
+                        break;
+                    }
+                    const int16_t c = bg_ptrs[i][x];
+                    if (c >= 0) {
+                        result = static_cast<uint16_t>(c);
+                        done = true;
+                        break;
+                    }
+                }
+                if (!done && obj.color >= 0) {
+                    result = static_cast<uint16_t>(obj.color);
+                }
+                dst[x] = result;
+            }
+        }
+        return;
+    }
+
+    if (!has_brightness) {
+        const uint8_t* win = window_mask_.data();
+        const ObjPixel* objs = obj_line_.data();
+        const bool has_obj = obj_any_;
+        for (uint32_t x = 0u; x < kWidth; ++x) {
+            const uint8_t w = win[x];
+            const ObjPixel obj = has_obj ? objs[x] : ObjPixel{};
+            const bool obj_vis = has_obj && obj.color >= 0 && (w & (1u << kLayerObj)) != 0u;
+            uint16_t result = setup.backdrop;
+            bool done = false;
+            for (uint32_t i = 0u; i < bg_count; ++i) {
+                if (obj_vis && obj.priority <= bg_pri[i]) {
+                    result = static_cast<uint16_t>(obj.color);
+                    done = true;
+                    break;
+                }
+                if ((w & bg_bits[i]) != 0u) {
+                    const int16_t c = bg_ptrs[i][x];
+                    if (c >= 0) {
+                        result = static_cast<uint16_t>(c);
+                        done = true;
+                        break;
+                    }
+                }
+            }
+            if (!done && obj_vis) {
+                result = static_cast<uint16_t>(obj.color);
+            }
+            dst[x] = result;
+        }
+        return;
+    }
+
+    // Brightness up/down (BLDCNT mode 2/3), with or without windows, no alpha blending.
+    const bool has_windows = setup.windows;
+    const uint8_t* win = window_mask_.data();
+    const ObjPixel* objs = obj_line_.data();
+    const bool has_obj = obj_any_;
     for (uint32_t x = 0u; x < kWidth; ++x) {
-        composed_[x] = plain_compose ? TopColor(x, setup) : Compose(x, setup);
+        const uint8_t w = has_windows ? win[x] : kAllLayers;
+        const ObjPixel obj = has_obj ? objs[x] : ObjPixel{};
+        const bool obj_vis = has_obj && obj.color >= 0 && (w & (1u << kLayerObj)) != 0u;
+        uint16_t color = setup.backdrop;
+        uint32_t layer = kLayerBackdrop;
+        for (uint32_t i = 0u; i < bg_count; ++i) {
+            if (obj_vis && obj.priority <= bg_pri[i]) {
+                color = static_cast<uint16_t>(obj.color);
+                layer = kLayerObj;
+                break;
+            }
+            if ((w & bg_bits[i]) != 0u) {
+                const int16_t c = bg_ptrs[i][x];
+                if (c >= 0) {
+                    color = static_cast<uint16_t>(c);
+                    layer = setup.bgs[i];
+                    break;
+                }
+            }
+        }
+        if (layer == kLayerBackdrop && obj_vis) {
+            color = static_cast<uint16_t>(obj.color);
+            layer = kLayerObj;
+        }
+        if ((w & 0x20u) != 0u && (bld_t1 & (1u << layer)) != 0u) {
+            color = ApplyTable(color, setup.effect);
+        }
+        dst[x] = color;
     }
 }
 
@@ -348,23 +519,7 @@ void Engine2d::CaptureLine(uint32_t y, bool composed) noexcept {
 }
 
 
-uint16_t Engine2d::TopColor(uint32_t x, const LineSetup& setup) const noexcept {
-    // Compose's layer order with every layer visible: OBJs beat BGs of equal priority.
-    const ObjPixel& obj = obj_line_[x];
-    for (uint32_t i = 0u; i < setup.bg_count; ++i) {
-        if (obj.color >= 0 && obj.priority <= setup.bg_priority[i]) {
-            return static_cast<uint16_t>(obj.color);
-        }
-        const int32_t color = bg_line_[setup.bgs[i]][x];
-        if (color >= 0) {
-            return static_cast<uint16_t>(color);
-        }
-    }
-    return obj.color >= 0 ? static_cast<uint16_t>(obj.color) : setup.backdrop;
-}
-
-
-void Engine2d::RenderTextBg(uint32_t bg, uint32_t y, std::array<int32_t, kWidth>& line) const noexcept {
+bool Engine2d::RenderTextBg(uint32_t bg, uint32_t y, std::array<int16_t, kWidth>& line) const noexcept {
     const uint32_t control = dispcnt();
     const uint16_t bgcnt = Reg16(kBgCnt + bg * 2u);
     const uint32_t hofs = Reg16(kBgOfs + bg * 4u) & 0x1FFu;
@@ -381,40 +536,190 @@ void Engine2d::RenderTextBg(uint32_t bg, uint32_t y, std::array<int32_t, kWidth>
     const uint32_t mosaic_v = ((Reg16(kMosaic) >> 4u) & 15u) + 1u;
     const uint32_t line_y = (bgcnt & 0x40u) != 0u ? y - y % mosaic_v : y;
     const uint32_t sy = (line_y + vofs) & (height - 1u);
+    const uint32_t sy_fine = sy & 7u;
     const Area area = engine_ == 0 ? Area::EngineABg : Area::EngineBBg;
 
-    // One map entry, tile-row and palette lookup per tile, not per pixel (tiles never cross a 16 KiB page).
-    const uint32_t tile_bytes = colors256 ? 64u : 32u;
-    const uint32_t row_bytes = colors256 ? 8u : 4u;
+    const uint32_t sy_block_row = (sy >> 8u) * (width >> 8u);
+    const uint32_t map_row_in_block = ((sy & 255u) >> 3u) * 64u;
+    const uint8_t* map_row0 = memory_.Row(area, map_base + sy_block_row * 0x800u + map_row_in_block);
+    const uint8_t* map_row1 = width == 512u
+        ? memory_.Row(area, map_base + (sy_block_row + 1u) * 0x800u + map_row_in_block)
+        : map_row0;
+    const uint32_t width_mask = width - 1u;
     const uint8_t* standard = memory_.palette_data(engine_, false);
-    const uint8_t* extended = ext_palette ? memory_.bg_ext_palette_data(engine_, slot) : nullptr;
-    for (uint32_t x = 0u; x < kWidth;) {
-        const uint32_t sx = (x + hofs) & (width - 1u);
-        const uint32_t block = (sx >> 8u) + (sy >> 8u) * (width >> 8u);
-        const uint32_t entry_address = map_base + block * 0x800u + ((sy & 255u) >> 3u) * 64u + ((sx & 255u) >> 3u) * 2u;
-        const uint16_t entry = memory_.Read16(area, entry_address);
-        const uint32_t tile = entry & 0x3FFu;
-        const bool hflip = (entry & 0x400u) != 0u;
-        const uint32_t py = (entry & 0x800u) != 0u ? 7u - (sy & 7u) : sy & 7u;
-        const uint32_t palette = entry >> 12u;
-        const uint8_t* row = memory_.Row(area, char_base + tile * tile_bytes + py * row_bytes);
-        // An extended slot with no bank behind it reads as colour 0.
-        const uint8_t* colors = !colors256 ? standard + palette * 32u
-            : !ext_palette ? standard
-            : extended != nullptr ? extended + palette * 512u : nullptr;
-        for (uint32_t column = sx & 7u; column < 8u && x < kWidth; ++column, ++x) {
-            const uint32_t px = hflip ? 7u - column : column;
-            uint32_t index = 0u;
-            if (row != nullptr) {
-                index = colors256 ? row[px] : (px & 1u) != 0u ? row[px / 2u] >> 4u : row[px / 2u] & 15u;
+    int16_t* dst = line.data();
+    bool any_opaque = false;
+
+    if (!colors256) {
+        uint32_t cached_entry = ~0u;
+        bool cached_empty = true;
+        int16_t cached_pixels[8]{};
+        for (uint32_t x = 0u; x < kWidth;) {
+            const uint32_t sx = (x + hofs) & width_mask;
+            const uint8_t* map_row = (sx & 256u) != 0u ? map_row1 : map_row0;
+            const uint32_t map_col = ((sx & 255u) >> 3u) * 2u;
+            uint16_t entry = 0u;
+            if (map_row != nullptr) {
+                std::memcpy(&entry, map_row + map_col, 2u);
             }
-            line[x] = index == 0u ? -1 : colors == nullptr ? 0 : PaletteColor(colors, index);
+            const uint32_t col_start = sx & 7u;
+            const uint32_t count = std::min(8u - col_start, kWidth - x);
+            if (entry != cached_entry) {
+                cached_entry = entry;
+                const uint32_t tile = entry & 0x3FFu;
+                const uint32_t py = (entry & 0x800u) != 0u ? 7u - sy_fine : sy_fine;
+                const uint8_t* row = memory_.Row(area, char_base + tile * 32u + py * 4u);
+                uint32_t packed = 0u;
+                if (row != nullptr) {
+                    std::memcpy(&packed, row, 4u);
+                }
+                if (packed == 0u) {
+                    cached_empty = true;
+                } else {
+                    cached_empty = false;
+                    const uint8_t* colors = standard + (entry >> 12u) * 32u;
+                    const bool hflip = (entry & 0x400u) != 0u;
+                    if (!hflip) {
+                        const uint32_t n0 = packed & 0xFu;
+                        const uint32_t n1 = (packed >> 4u) & 0xFu;
+                        const uint32_t n2 = (packed >> 8u) & 0xFu;
+                        const uint32_t n3 = (packed >> 12u) & 0xFu;
+                        const uint32_t n4 = (packed >> 16u) & 0xFu;
+                        const uint32_t n5 = (packed >> 20u) & 0xFu;
+                        const uint32_t n6 = (packed >> 24u) & 0xFu;
+                        const uint32_t n7 = (packed >> 28u) & 0xFu;
+                        cached_pixels[0] = n0 == 0u ? -1 : PaletteColor(colors, n0);
+                        cached_pixels[1] = n1 == 0u ? -1 : PaletteColor(colors, n1);
+                        cached_pixels[2] = n2 == 0u ? -1 : PaletteColor(colors, n2);
+                        cached_pixels[3] = n3 == 0u ? -1 : PaletteColor(colors, n3);
+                        cached_pixels[4] = n4 == 0u ? -1 : PaletteColor(colors, n4);
+                        cached_pixels[5] = n5 == 0u ? -1 : PaletteColor(colors, n5);
+                        cached_pixels[6] = n6 == 0u ? -1 : PaletteColor(colors, n6);
+                        cached_pixels[7] = n7 == 0u ? -1 : PaletteColor(colors, n7);
+                    } else {
+                        const uint32_t n0 = (packed >> 28u) & 0xFu;
+                        const uint32_t n1 = (packed >> 24u) & 0xFu;
+                        const uint32_t n2 = (packed >> 20u) & 0xFu;
+                        const uint32_t n3 = (packed >> 16u) & 0xFu;
+                        const uint32_t n4 = (packed >> 12u) & 0xFu;
+                        const uint32_t n5 = (packed >> 8u) & 0xFu;
+                        const uint32_t n6 = (packed >> 4u) & 0xFu;
+                        const uint32_t n7 = packed & 0xFu;
+                        cached_pixels[0] = n0 == 0u ? -1 : PaletteColor(colors, n0);
+                        cached_pixels[1] = n1 == 0u ? -1 : PaletteColor(colors, n1);
+                        cached_pixels[2] = n2 == 0u ? -1 : PaletteColor(colors, n2);
+                        cached_pixels[3] = n3 == 0u ? -1 : PaletteColor(colors, n3);
+                        cached_pixels[4] = n4 == 0u ? -1 : PaletteColor(colors, n4);
+                        cached_pixels[5] = n5 == 0u ? -1 : PaletteColor(colors, n5);
+                        cached_pixels[6] = n6 == 0u ? -1 : PaletteColor(colors, n6);
+                        cached_pixels[7] = n7 == 0u ? -1 : PaletteColor(colors, n7);
+                    }
+                }
+            }
+            if (cached_empty) {
+                if (count == 8u) {
+                    std::memset(dst + x, 0xFF, 16u);
+                } else {
+                    for (uint32_t i = 0u; i < count; ++i) {
+                        dst[x + i] = -1;
+                    }
+                }
+            } else {
+                any_opaque = true;
+                if (count == 8u) {
+                    std::memcpy(dst + x, cached_pixels, 16u);
+                } else {
+                    for (uint32_t i = 0u; i < count; ++i) {
+                        dst[x + i] = cached_pixels[col_start + i];
+                    }
+                }
+            }
+            x += count;
         }
+        return any_opaque;
     }
+
+    const uint8_t* extended = ext_palette ? memory_.bg_ext_palette_data(engine_, slot) : nullptr;
+    uint32_t cached_entry = ~0u;
+    bool cached_empty = true;
+    int16_t cached_pixels[8]{};
+    for (uint32_t x = 0u; x < kWidth;) {
+        const uint32_t sx = (x + hofs) & width_mask;
+        const uint8_t* map_row = (sx & 256u) != 0u ? map_row1 : map_row0;
+        const uint32_t map_col = ((sx & 255u) >> 3u) * 2u;
+        uint16_t entry = 0u;
+        if (map_row != nullptr) {
+            std::memcpy(&entry, map_row + map_col, 2u);
+        }
+        const uint32_t col_start = sx & 7u;
+        const uint32_t count = std::min(8u - col_start, kWidth - x);
+        if (entry != cached_entry) {
+            cached_entry = entry;
+            const uint32_t tile = entry & 0x3FFu;
+            const uint32_t py = (entry & 0x800u) != 0u ? 7u - sy_fine : sy_fine;
+            const uint8_t* row = memory_.Row(area, char_base + tile * 64u + py * 8u);
+            uint64_t packed = 0u;
+            if (row != nullptr) {
+                std::memcpy(&packed, row, 8u);
+            }
+            if (packed == 0u) {
+                cached_empty = true;
+            } else {
+                cached_empty = false;
+                const uint8_t* colors = !ext_palette ? standard
+                    : extended != nullptr ? extended + (entry >> 12u) * 512u : nullptr;
+                const bool hflip = (entry & 0x400u) != 0u;
+                if (colors == nullptr) {
+                    for (uint32_t c = 0u; c < 8u; ++c) {
+                        const uint32_t px = hflip ? 7u - c : c;
+                        cached_pixels[c] = row[px] == 0u ? -1 : 0;
+                    }
+                } else if (!hflip) {
+                    cached_pixels[0] = row[0] == 0u ? -1 : PaletteColor(colors, row[0]);
+                    cached_pixels[1] = row[1] == 0u ? -1 : PaletteColor(colors, row[1]);
+                    cached_pixels[2] = row[2] == 0u ? -1 : PaletteColor(colors, row[2]);
+                    cached_pixels[3] = row[3] == 0u ? -1 : PaletteColor(colors, row[3]);
+                    cached_pixels[4] = row[4] == 0u ? -1 : PaletteColor(colors, row[4]);
+                    cached_pixels[5] = row[5] == 0u ? -1 : PaletteColor(colors, row[5]);
+                    cached_pixels[6] = row[6] == 0u ? -1 : PaletteColor(colors, row[6]);
+                    cached_pixels[7] = row[7] == 0u ? -1 : PaletteColor(colors, row[7]);
+                } else {
+                    cached_pixels[0] = row[7] == 0u ? -1 : PaletteColor(colors, row[7]);
+                    cached_pixels[1] = row[6] == 0u ? -1 : PaletteColor(colors, row[6]);
+                    cached_pixels[2] = row[5] == 0u ? -1 : PaletteColor(colors, row[5]);
+                    cached_pixels[3] = row[4] == 0u ? -1 : PaletteColor(colors, row[4]);
+                    cached_pixels[4] = row[3] == 0u ? -1 : PaletteColor(colors, row[3]);
+                    cached_pixels[5] = row[2] == 0u ? -1 : PaletteColor(colors, row[2]);
+                    cached_pixels[6] = row[1] == 0u ? -1 : PaletteColor(colors, row[1]);
+                    cached_pixels[7] = row[0] == 0u ? -1 : PaletteColor(colors, row[0]);
+                }
+            }
+        }
+        if (cached_empty) {
+            if (count == 8u) {
+                std::memset(dst + x, 0xFF, 16u);
+            } else {
+                for (uint32_t i = 0u; i < count; ++i) {
+                    dst[x + i] = -1;
+                }
+            }
+        } else {
+            any_opaque = true;
+            if (count == 8u) {
+                std::memcpy(dst + x, cached_pixels, 16u);
+            } else {
+                for (uint32_t i = 0u; i < count; ++i) {
+                    dst[x + i] = cached_pixels[col_start + i];
+                }
+            }
+        }
+        x += count;
+    }
+    return any_opaque;
 }
 
 
-void Engine2d::RenderAffineBg(uint32_t bg, uint32_t kind, uint32_t y, std::array<int32_t, kWidth>& line) const noexcept {
+bool Engine2d::RenderAffineBg(uint32_t bg, uint32_t kind, uint32_t y, std::array<int16_t, kWidth>& line) const noexcept {
     const uint32_t control = dispcnt();
     const uint16_t bgcnt = Reg16(kBgCnt + bg * 2u);
     const uint32_t affine = kAffine + (bg - 2u) * 0x10u;
@@ -446,64 +751,137 @@ void Engine2d::RenderAffineBg(uint32_t bg, uint32_t kind, uint32_t y, std::array
         tx -= back * static_cast<int16_t>(Reg16(affine + 2u));
         ty -= back * static_cast<int16_t>(Reg16(affine + 6u));
     }
-    for (uint32_t x = 0u; x < kWidth; ++x, tx += pa, ty += pc) {
-        int32_t u = tx >> 8;
-        int32_t v = ty >> 8;
-        if (wrap) {
-            u &= static_cast<int32_t>(width - 1u);
-            v &= static_cast<int32_t>(height - 1u);
-        } else if (u < 0 || v < 0 || u >= static_cast<int32_t>(width) || v >= static_cast<int32_t>(height)) {
-            line[x] = -1;
-            continue;
-        }
-        const uint32_t uu = static_cast<uint32_t>(u);
-        const uint32_t vv = static_cast<uint32_t>(v);
-        switch (kind) {
-        case kAffine8: {
-            const uint8_t tile = memory_.Read8(area, map_base + (vv / 8u) * (width / 8u) + uu / 8u);
+
+    const uint8_t* standard = memory_.palette_data(engine_, false);
+    const uint32_t w_mask = width - 1u;
+    const uint32_t h_mask = height - 1u;
+    const int32_t iwidth = static_cast<int32_t>(width);
+    const int32_t iheight = static_cast<int32_t>(height);
+    int16_t* dst = line.data();
+    bool any_opaque = false;
+
+    switch (kind) {
+    case kAffine8: {
+        const uint32_t tiles_per_row = width >> 3u;
+        for (uint32_t x = 0u; x < kWidth; ++x, tx += pa, ty += pc) {
+            int32_t u = tx >> 8;
+            int32_t v = ty >> 8;
+            if (wrap) {
+                u &= static_cast<int32_t>(w_mask);
+                v &= static_cast<int32_t>(h_mask);
+            } else if (static_cast<uint32_t>(u) >= width || static_cast<uint32_t>(v) >= height) {
+                dst[x] = -1;
+                continue;
+            }
+            const uint32_t uu = static_cast<uint32_t>(u);
+            const uint32_t vv = static_cast<uint32_t>(v);
+            const uint8_t tile = memory_.Read8(area, map_base + (vv >> 3u) * tiles_per_row + (uu >> 3u));
             const uint8_t index = memory_.Read8(area, char_base + tile * 64u + (vv & 7u) * 8u + (uu & 7u));
-            line[x] = index == 0u ? -1 : memory_.Palette(engine_, false, index) & 0x7FFF;
-            break;
+            if (index == 0u) {
+                dst[x] = -1;
+            } else {
+                dst[x] = PaletteColor(standard, index);
+                any_opaque = true;
+            }
         }
-        case kAffine16: {
-            const uint16_t entry = memory_.Read16(area, map_base + ((vv / 8u) * (width / 8u) + uu / 8u) * 2u);
+        break;
+    }
+    case kAffine16: {
+        const uint32_t tiles_per_row = width >> 3u;
+        const bool ext_pal = (control & (1u << 30)) != 0u;
+        const uint8_t* extended = ext_pal ? memory_.bg_ext_palette_data(engine_, bg) : nullptr;
+        for (uint32_t x = 0u; x < kWidth; ++x, tx += pa, ty += pc) {
+            int32_t u = tx >> 8;
+            int32_t v = ty >> 8;
+            if (wrap) {
+                u &= static_cast<int32_t>(w_mask);
+                v &= static_cast<int32_t>(h_mask);
+            } else if (static_cast<uint32_t>(u) >= width || static_cast<uint32_t>(v) >= height) {
+                dst[x] = -1;
+                continue;
+            }
+            const uint32_t uu = static_cast<uint32_t>(u);
+            const uint32_t vv = static_cast<uint32_t>(v);
+            const uint16_t entry = memory_.Read16(area, map_base + ((vv >> 3u) * tiles_per_row + (uu >> 3u)) * 2u);
             const uint32_t px = (entry & 0x400u) != 0u ? 7u - (uu & 7u) : uu & 7u;
             const uint32_t py = (entry & 0x800u) != 0u ? 7u - (vv & 7u) : vv & 7u;
             const uint8_t index = memory_.Read8(area, char_base + (entry & 0x3FFu) * 64u + py * 8u + px);
-            line[x] = index == 0u ? -1
-                : (control & (1u << 30)) != 0u ? memory_.BgExtPalette(engine_, bg, (entry >> 12u) * 256u + index) & 0x7FFF
-                : memory_.Palette(engine_, false, index) & 0x7FFF;
-            break;
+            if (index == 0u) {
+                dst[x] = -1;
+            } else {
+                if (ext_pal) {
+                    dst[x] = extended != nullptr ? PaletteColor(extended + (entry >> 12u) * 512u, index) : 0;
+                } else {
+                    dst[x] = PaletteColor(standard, index);
+                }
+                any_opaque = true;
+            }
         }
-        case kBitmap256:
-        case kLargeBitmap: {
-            const uint32_t base = kind == kLargeBitmap ? 0u : bitmap_base;
-            const uint8_t index = memory_.Read8(area, base + vv * width + uu);
-            line[x] = index == 0u ? -1 : memory_.Palette(engine_, false, index) & 0x7FFF;
-            break;
-        }
-        default: { // Direct colour: bit 15 is the alpha (opaque) flag.
-            const uint16_t color = memory_.Read16(area, bitmap_base + (vv * width + uu) * 2u);
-            line[x] = (color & 0x8000u) != 0u ? color & 0x7FFF : -1;
-            break;
-        }
-        }
+        break;
     }
+    case kBitmap256:
+    case kLargeBitmap: {
+        const uint32_t base = kind == kLargeBitmap ? 0u : bitmap_base;
+        for (uint32_t x = 0u; x < kWidth; ++x, tx += pa, ty += pc) {
+            int32_t u = tx >> 8;
+            int32_t v = ty >> 8;
+            if (wrap) {
+                u &= static_cast<int32_t>(w_mask);
+                v &= static_cast<int32_t>(h_mask);
+            } else if (static_cast<uint32_t>(u) >= width || static_cast<uint32_t>(v) >= height) {
+                dst[x] = -1;
+                continue;
+            }
+            const uint8_t index = memory_.Read8(area, base + static_cast<uint32_t>(v) * width + static_cast<uint32_t>(u));
+            if (index == 0u) {
+                dst[x] = -1;
+            } else {
+                dst[x] = PaletteColor(standard, index);
+                any_opaque = true;
+            }
+        }
+        break;
+    }
+    default: { // Direct colour: bit 15 is the alpha (opaque) flag.
+        (void)iwidth;
+        (void)iheight;
+        for (uint32_t x = 0u; x < kWidth; ++x, tx += pa, ty += pc) {
+            int32_t u = tx >> 8;
+            int32_t v = ty >> 8;
+            if (wrap) {
+                u &= static_cast<int32_t>(w_mask);
+                v &= static_cast<int32_t>(h_mask);
+            } else if (static_cast<uint32_t>(u) >= width || static_cast<uint32_t>(v) >= height) {
+                dst[x] = -1;
+                continue;
+            }
+            const uint16_t color = memory_.Read16(area, bitmap_base + (static_cast<uint32_t>(v) * width + static_cast<uint32_t>(u)) * 2u);
+            if ((color & 0x8000u) != 0u) {
+                dst[x] = static_cast<int16_t>(color & 0x7FFFu);
+                any_opaque = true;
+            } else {
+                dst[x] = -1;
+            }
+        }
+        break;
+    }
+    }
+    return any_opaque;
 }
 
 
-void Engine2d::RenderObjs(uint32_t y) noexcept {
-    const uint32_t control = dispcnt();
+void Engine2d::RenderObjs(uint32_t y, uint32_t control) noexcept {
     const uint8_t* oam = memory_.oam(engine_);
     const Area area = engine_ == 0 ? Area::EngineAObj : Area::EngineBObj;
     const auto oam16 = [&](uint32_t offset) { return static_cast<uint16_t>(oam[offset] | (oam[offset + 1u] << 8u)); };
     const uint32_t mosaic_h = ((Reg16(kMosaic) >> 8u) & 15u) + 1u;
     const uint32_t mosaic_v = ((Reg16(kMosaic) >> 12u) & 15u) + 1u;
+    const bool obj_win_enabled = (control & (1u << 15)) != 0u;
+    const uint8_t* standard = memory_.palette_data(engine_, true);
+    const uint8_t* extended = memory_.obj_ext_palette_data(engine_);
 
     for (uint32_t i = 0u; i < 128u; ++i) {
         const uint16_t attr0 = oam16(i * 8u);
-        const uint16_t attr1 = oam16(i * 8u + 2u);
-        const uint16_t attr2 = oam16(i * 8u + 4u);
         const bool affine = (attr0 & 0x100u) != 0u;
         if (!affine && (attr0 & 0x200u) != 0u) {
             continue; // Disabled
@@ -513,21 +891,26 @@ void Engine2d::RenderObjs(uint32_t y) noexcept {
             continue;
         }
         const uint32_t mode = (attr0 >> 10u) & 3u;
+        if (mode == 2u && !obj_win_enabled) {
+            continue;
+        }
+        const uint16_t attr1 = oam16(i * 8u + 2u);
         const uint32_t width = kObjSizes[shape * 4u + (attr1 >> 14u)][0];
         const uint32_t height = kObjSizes[shape * 4u + (attr1 >> 14u)][1];
         const bool double_size = affine && (attr0 & 0x200u) != 0u;
         const uint32_t box_w = double_size ? width * 2u : width;
         const uint32_t box_h = double_size ? height * 2u : height;
-        // OBJ mosaic samples the first line of each block of V screen lines.
-        const bool mosaic = (attr0 & 0x1000u) != 0u;
-        const uint32_t sample_y = mosaic ? y - y % mosaic_v : y;
         if (((y - (attr0 & 0xFFu)) & 0xFFu) >= box_h) {
             continue; // not on this line
         }
+        // OBJ mosaic samples the first line of each block of V screen lines.
+        const bool mosaic = (attr0 & 0x1000u) != 0u;
+        const uint32_t sample_y = mosaic ? y - y % mosaic_v : y;
         const uint32_t dy = (sample_y - (attr0 & 0xFFu)) & 0xFFu; // wraps at both screen edges
         if (dy >= box_h) {
             continue; // the block's first line is above the OBJ
         }
+        const uint16_t attr2 = oam16(i * 8u + 4u);
         int32_t obj_x = attr1 & 0x1FFu;
         if (obj_x >= 256) {
             obj_x -= 512;
@@ -546,8 +929,6 @@ void Engine2d::RenderObjs(uint32_t y) noexcept {
         const uint32_t palette = attr2 >> 12u;
         // Palette for this OBJ: 16 colours of the standard one, all 256, or an extended palette
         // (nullptr: no bank behind it, reads as colour 0).
-        const uint8_t* standard = memory_.palette_data(engine_, true);
-        const uint8_t* extended = memory_.obj_ext_palette_data(engine_);
         const uint8_t* colors = !colors256 ? standard + palette * 32u
             : (control & (1u << 31)) == 0u ? standard
             : extended != nullptr ? extended + palette * 512u : nullptr;
@@ -583,7 +964,7 @@ void Engine2d::RenderObjs(uint32_t y) noexcept {
             const uint32_t uu = static_cast<uint32_t>(u);
             const uint32_t vv = static_cast<uint32_t>(v);
 
-            int32_t color = -1;
+            int16_t color = -1;
             if (mode == 3u) { // Bitmap OBJ: direct colour with alpha flag
                 uint32_t address = 0u;
                 if ((control & (1u << 6)) != 0u) {
@@ -595,7 +976,7 @@ void Engine2d::RenderObjs(uint32_t y) noexcept {
                     address = (tile & mask_x) * 0x10u + (tile & ~mask_x) * 0x80u + vv * row_bytes + uu * 2u;
                 }
                 const uint16_t pixel = memory_.Read16(area, address);
-                color = (pixel & 0x8000u) != 0u ? pixel & 0x7FFF : -1;
+                color = (pixel & 0x8000u) != 0u ? static_cast<int16_t>(pixel & 0x7FFFu) : -1;
             } else {
                 const uint32_t tile_bytes = colors256 ? 64u : 32u;
                 uint32_t address = 0u;
@@ -626,16 +1007,19 @@ void Engine2d::RenderObjs(uint32_t y) noexcept {
             const uint32_t x = static_cast<uint32_t>(screen_x);
             if (mode == 2u) {
                 obj_window_[x] = true;
+                obj_window_any_ = true;
                 continue;
             }
             ObjPixel& pixel = obj_line_[x];
             if (pixel.color < 0 || priority < pixel.priority) { // lower OAM index wins ties
                 pixel.color = color;
                 pixel.priority = static_cast<uint8_t>(priority);
-                pixel.blend = mode == 1u || mode == 3u;
-                obj_blend_ = obj_blend_ || pixel.blend;
-                // shortcut: GBATEK leaves the Alpha-OAM scale undefined; bitmap OBJs blend with EVA = alpha + 1.
-                pixel.alpha = static_cast<uint8_t>(mode == 3u ? palette + 1u : 0u);
+                const uint8_t blend_alpha = mode == 3u ? static_cast<uint8_t>(palette + 1u)
+                    : mode == 1u ? 0xFFu : 0u;
+                pixel.blend_alpha = blend_alpha;
+                obj_any_ = true;
+                obj_pri_mask_ |= static_cast<uint8_t>(1u << priority);
+                obj_blend_ = obj_blend_ || blend_alpha != 0u;
             }
         }
     }
@@ -651,7 +1035,7 @@ void Engine2d::FillWindowMasks(uint32_t y, std::array<uint8_t, kWidth>& masks) c
     };
     // Lowest priority first, so window 0 lands last: outside, OBJ window, window 1, window 0.
     masks.fill(static_cast<uint8_t>(Reg16(kWinOut) & kAllLayers));
-    if ((control & (1u << 15)) != 0u) {
+    if ((control & (1u << 15)) != 0u && obj_window_any_) {
         const uint8_t obj_mask = static_cast<uint8_t>((Reg16(kWinOut) >> 8u) & kAllLayers);
         for (uint32_t x = 0u; x < kWidth; ++x) {
             if (obj_window_[x]) {
@@ -665,16 +1049,19 @@ void Engine2d::FillWindowMasks(uint32_t y, std::array<uint8_t, kWidth>& masks) c
         }
         const uint8_t mask = static_cast<uint8_t>((Reg16(kWinIn) >> (window * 8u)) & kAllLayers);
         const uint16_t range = Reg16(kWin0H + window * 2u);
-        for (uint32_t x = 0u; x < kWidth; ++x) {
-            if (inside(x, range)) {
-                masks[x] = mask;
-            }
+        const uint32_t end = range & 0xFFu;
+        const uint32_t start = range >> 8u;
+        if (start <= end) {
+            std::fill(masks.begin() + start, masks.begin() + end, mask);
+        } else {
+            std::fill(masks.begin() + start, masks.end(), mask);
+            std::fill(masks.begin(), masks.begin() + end, mask);
         }
     }
 }
 
 
-Engine2d::LineSetup Engine2d::SetupLine(uint32_t y) const noexcept {
+Engine2d::LineSetup Engine2d::SetupLine(uint32_t y) noexcept {
     LineSetup setup;
     setup.backdrop = static_cast<uint16_t>(memory_.Palette(engine_, false, 0u) & 0x7FFFu);
     setup.bldcnt = Reg16(kBldCnt);
@@ -684,9 +1071,12 @@ Engine2d::LineSetup Engine2d::SetupLine(uint32_t y) const noexcept {
     setup.evy = std::min<uint32_t>(Reg16(kBldY) & 31u, 16u);
     setup.windows = (dispcnt() & 0xE000u) != 0u;
     if (setup.windows) {
-        FillWindowMasks(y, setup.window);
+        FillWindowMasks(y, window_mask_);
     }
-    setup.effect = BrightnessTable(((setup.bldcnt >> 6u) & 3u) - 1u, setup.evy); // BLDCNT modes 2/3: up/down
+    const uint32_t bld_mode = (setup.bldcnt >> 6u) & 3u;
+    if (bld_mode >= 2u) {
+        setup.effect = BrightnessTable(bld_mode - 1u, setup.evy); // BLDCNT modes 2/3: up/down
+    }
     for (uint32_t priority = 0u; priority < 4u; ++priority) {
         for (uint32_t bg = 0u; bg < 4u; ++bg) {
             if (bg_active_[bg] && (Reg16(kBgCnt + bg * 2u) & 3u) == priority) {
@@ -700,63 +1090,155 @@ Engine2d::LineSetup Engine2d::SetupLine(uint32_t y) const noexcept {
 }
 
 
-uint16_t Engine2d::Compose(uint32_t x, const LineSetup& setup) const noexcept {
-    const uint8_t window = setup.windows ? setup.window[x] : kAllLayers;
-    // Top two visible layers by priority; OBJs beat BGs of equal priority.
-    uint32_t layers[2] = {kLayerBackdrop, kLayerBackdrop};
-    uint16_t colors[2] = {setup.backdrop, setup.backdrop};
-    uint32_t found = 0u;
-    const ObjPixel& obj = obj_line_[x];
-    bool obj_pending = obj.color >= 0 && (window & (1u << kLayerObj)) != 0u;
-    for (uint32_t i = 0u; i < setup.bg_count && found < 2u; ++i) {
-        if (obj_pending && obj.priority <= setup.bg_priority[i]) {
-            layers[found] = kLayerObj;
-            colors[found] = static_cast<uint16_t>(obj.color);
-            ++found;
-            obj_pending = false;
-            if (found == 2u) {
-                break;
+void Engine2d::ComposeBlendLine(const LineSetup& setup) noexcept {
+    // Pack each pixel's layer into a uint32_t:
+    //   bits 0..14: 15-bit colour
+    //   bits 16..18: layer id (0-3 BG, 4 OBJ, 5 backdrop)
+    //   bit 24: first target in BLDCNT
+    //   bit 25: second target in BLDCNT
+    const uint16_t bldcnt = setup.bldcnt;
+    const uint32_t bld_mode = (bldcnt >> 6u) & 3u;
+    const uint32_t bld_t1 = bldcnt & 0x3Fu;
+    const uint32_t bld_t2 = (bldcnt >> 8u) & 0x3Fu;
+    const auto make_tag = [bld_t1, bld_t2](uint32_t layer) -> uint32_t {
+        return (layer << 16u) |
+            (((bld_t1 >> layer) & 1u) << 24u) |
+            (((bld_t2 >> layer) & 1u) << 25u);
+    };
+
+    const uint32_t backdrop_packed = make_tag(kLayerBackdrop) | setup.backdrop;
+    uint32_t top0[kWidth];
+    uint32_t top1[kWidth];
+    std::fill_n(top0, kWidth, backdrop_packed);
+    std::fill_n(top1, kWidth, backdrop_packed);
+
+    const bool has_windows = setup.windows;
+    const uint8_t* win = window_mask_.data();
+    const ObjPixel* objs = obj_line_.data();
+    const uint32_t obj_tag = make_tag(kLayerObj);
+
+    // Paint layers back-to-front (priority 3 down to 0). Within a priority, BGs are painted in
+    // reverse index order (3..0) and OBJs are painted last so OBJs beat BGs of equal priority.
+    // `setup.bgs` is sorted ascending by (priority, bg), so walking it in reverse paints
+    // BGs in exact back-to-front order!
+    int32_t bg_idx = static_cast<int32_t>(setup.bg_count) - 1;
+    for (int32_t pri = 3; pri >= 0; --pri) {
+        while (bg_idx >= 0 && setup.bg_priority[bg_idx] == static_cast<uint8_t>(pri)) {
+            const uint32_t bg = setup.bgs[bg_idx];
+            const int16_t* src = bg_line_[bg].data();
+            const uint32_t tag = make_tag(bg);
+            if (!has_windows) {
+                for (uint32_t x = 0u; x < kWidth; ++x) {
+                    const int16_t c = src[x];
+                    if (c >= 0) {
+                        top1[x] = top0[x];
+                        top0[x] = tag | static_cast<uint16_t>(c);
+                    }
+                }
+            } else {
+                const uint8_t bit = static_cast<uint8_t>(1u << bg);
+                for (uint32_t x = 0u; x < kWidth; ++x) {
+                    const int16_t c = src[x];
+                    if (c >= 0 && (win[x] & bit) != 0u) {
+                        top1[x] = top0[x];
+                        top0[x] = tag | static_cast<uint16_t>(c);
+                    }
+                }
+            }
+            --bg_idx;
+        }
+        if ((obj_pri_mask_ & (1u << pri)) != 0u) {
+            const uint8_t target_pri = static_cast<uint8_t>(pri);
+            if (!has_windows) {
+                for (uint32_t x = 0u; x < kWidth; ++x) {
+                    const ObjPixel obj = objs[x];
+                    if (obj.color >= 0 && obj.priority == target_pri) {
+                        top1[x] = top0[x];
+                        top0[x] = obj_tag | static_cast<uint16_t>(obj.color);
+                    }
+                }
+            } else {
+                for (uint32_t x = 0u; x < kWidth; ++x) {
+                    const ObjPixel obj = objs[x];
+                    if (obj.color >= 0 && obj.priority == target_pri && (win[x] & (1u << kLayerObj)) != 0u) {
+                        top1[x] = top0[x];
+                        top0[x] = obj_tag | static_cast<uint16_t>(obj.color);
+                    }
+                }
             }
         }
-        const uint32_t bg = setup.bgs[i];
-        if (bg_line_[bg][x] >= 0 && (window & (1u << bg)) != 0u) {
-            layers[found] = bg;
-            colors[found] = static_cast<uint16_t>(bg_line_[bg][x]);
-            ++found;
-        }
-    }
-    if (obj_pending && found < 2u) {
-        layers[found] = kLayerObj;
-        colors[found] = static_cast<uint16_t>(obj.color);
-        ++found;
     }
 
-    const uint16_t bldcnt = setup.bldcnt;
-    const bool effects = (window & 0x20u) != 0u;
-    const bool second_target = (bldcnt & (1u << (8u + layers[1]))) != 0u;
-    uint16_t color = colors[0];
-    const bool translucent_3d = layers[0] == 0u && engine_ == 0 && gpu3d_ != nullptr && bg0_alpha_[x] != 0u &&
-        bg0_alpha_[x] != 31u && ((dispcnt() & (1u << 3)) != 0u || (dispcnt() & 7u) == 6u);
-    if (translucent_3d && second_target) {
-        // The 3D layer blends with its per-pixel alpha (GBATEK "DS 3D Final 2D Output": EVA = A/2, EVB = 16 - A/2).
-        const uint32_t eva = bg0_alpha_[x] / 2u;
-        color = Blend(colors[0], colors[1], eva, 16u - eva);
-    } else if (layers[0] == kLayerObj && obj.blend && second_target) {
-        color = obj.alpha != 0u ? Blend(colors[0], colors[1], obj.alpha, 16u - obj.alpha)
-                                : Blend(colors[0], colors[1], setup.eva, setup.evb);
-    } else if (effects && (bldcnt & (1u << layers[0])) != 0u) {
-        switch ((bldcnt >> 6u) & 3u) {
-        case 1u:
-            if (second_target) {
-                color = Blend(colors[0], colors[1], setup.eva, setup.evb);
+    uint16_t* dst = composed_.data();
+    const uint32_t eva = setup.eva;
+    const uint32_t evb = setup.evb;
+    const bool has_obj_blend = obj_blend_;
+    const bool has_3d_translucent = bg0_translucent_;
+
+    if (!has_obj_blend && !has_3d_translucent && bld_mode == 1u) {
+        if (!has_windows) {
+            for (uint32_t x = 0u; x < kWidth; ++x) {
+                const uint32_t p0 = top0[x];
+                const uint32_t p1 = top1[x];
+                const uint16_t c0 = static_cast<uint16_t>(p0 & 0x7FFFu);
+                dst[x] = ((p0 & (1u << 24u)) != 0u && (p1 & (1u << 25u)) != 0u)
+                    ? Blend(c0, static_cast<uint16_t>(p1 & 0x7FFFu), eva, evb)
+                    : c0;
             }
-            break;
-        case 2u:
-        case 3u: color = ApplyTable(color, setup.effect); break;
-        default: break;
+        } else {
+            for (uint32_t x = 0u; x < kWidth; ++x) {
+                const uint32_t p0 = top0[x];
+                const uint32_t p1 = top1[x];
+                const uint16_t c0 = static_cast<uint16_t>(p0 & 0x7FFFu);
+                dst[x] = ((win[x] & 0x20u) != 0u && (p0 & (1u << 24u)) != 0u && (p1 & (1u << 25u)) != 0u)
+                    ? Blend(c0, static_cast<uint16_t>(p1 & 0x7FFFu), eva, evb)
+                    : c0;
+            }
         }
+        return;
     }
-    return color;
+
+    if (has_obj_blend && !has_3d_translucent && bld_mode == 0u) {
+        for (uint32_t x = 0u; x < kWidth; ++x) {
+            const uint32_t p0 = top0[x];
+            const uint16_t c0 = static_cast<uint16_t>(p0 & 0x7FFFu);
+            if (((p0 >> 16u) & 7u) == kLayerObj && objs[x].blend_alpha != 0u && (top1[x] & (1u << 25u)) != 0u) {
+                const uint16_t c1 = static_cast<uint16_t>(top1[x] & 0x7FFFu);
+                const uint8_t ba = objs[x].blend_alpha;
+                dst[x] = ba != 0xFFu ? Blend(c0, c1, ba, 16u - ba) : Blend(c0, c1, eva, evb);
+            } else {
+                dst[x] = c0;
+            }
+        }
+        return;
+    }
+
+    const uint8_t* bg0_alpha = bg0_alpha_.data();
+    for (uint32_t x = 0u; x < kWidth; ++x) {
+        const uint32_t p0 = top0[x];
+        const uint32_t p1 = top1[x];
+        const uint16_t c0 = static_cast<uint16_t>(p0 & 0x7FFFu);
+        const uint16_t c1 = static_cast<uint16_t>(p1 & 0x7FFFu);
+        const uint32_t layer0 = (p0 >> 16u) & 7u;
+        const bool second_target = (p1 & (1u << 25u)) != 0u;
+        uint16_t color = c0;
+        if (has_3d_translucent && layer0 == 0u && bg0_alpha[x] != 0u && bg0_alpha[x] != 31u && second_target) {
+            const uint32_t eva3d = bg0_alpha[x] >> 1u;
+            color = Blend(c0, c1, eva3d, 16u - eva3d);
+        } else if (has_obj_blend && layer0 == kLayerObj && objs[x].blend_alpha != 0u && second_target) {
+            const uint8_t ba = objs[x].blend_alpha;
+            color = ba != 0xFFu ? Blend(c0, c1, ba, 16u - ba) : Blend(c0, c1, eva, evb);
+        } else if ((!has_windows || (win[x] & 0x20u) != 0u) && (p0 & (1u << 24u)) != 0u) {
+            if (bld_mode == 1u) {
+                if (second_target) {
+                    color = Blend(c0, c1, eva, evb);
+                }
+            } else if (bld_mode >= 2u) {
+                color = ApplyTable(color, setup.effect);
+            }
+        }
+        dst[x] = color;
+    }
 }
 
 

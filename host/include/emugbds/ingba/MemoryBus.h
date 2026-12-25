@@ -7,6 +7,7 @@
 
 #include <array>
 #include <cstdint>
+#include <cstring>
 #include <filesystem>
 #include <string>
 #include <vector>
@@ -21,15 +22,42 @@ class MemoryBus final : public arm::IBus {
 public:
     // Saves or loads this part of a save state (see core/StateStream.h).
     void SyncState(core::StateStream& s);
-    MemoryBus() noexcept;
+    MemoryBus();
     bool LoadBios(const std::filesystem::path& bios_path, std::string& error);
     bool LoadRom(const std::filesystem::path& rom_path, std::string& error);
     bool HasBios() const noexcept { return bios_loaded_; }
     void ApplyKeyInputMasks(uint32_t press_mask, uint32_t release_mask) noexcept;
     uint16_t keyinput_state() const noexcept { return keyinput_state_; }
     void SetLcdStatus(uint16_t vcount, bool vblank, bool hblank, bool vcounter_match) noexcept;
-    uint16_t PendingInterrupts() const noexcept;
+    uint16_t PendingInterrupts() const noexcept {
+        if ((io_[0x208u] & 0x01u) == 0u) {
+            return 0u;
+        }
+        uint16_t ie = 0u;
+        uint16_t iflags = 0u;
+        std::memcpy(&ie, &io_[0x200u], sizeof(ie));
+        std::memcpy(&iflags, &io_[0x202u], sizeof(iflags));
+        return static_cast<uint16_t>(ie & iflags);
+    }
+    bool HasEnabledInterruptRequest() const noexcept {
+        uint16_t ie = 0u;
+        uint16_t iflags = 0u;
+        std::memcpy(&ie, &io_[0x200u], sizeof(ie));
+        std::memcpy(&iflags, &io_[0x202u], sizeof(iflags));
+        return static_cast<uint16_t>(ie & iflags) != 0u;
+    }
     void AdvanceTimers(uint32_t cycles);
+    void AddTimerCycles(uint32_t cycles) {
+        pending_timer_cycles_ += cycles;
+        if (pending_timer_cycles_ >= cycles_to_next_timer_overflow_) {
+            FlushTimersImpl();
+        }
+    }
+    void FlushTimers() const {
+        if (pending_timer_cycles_ != 0u) {
+            const_cast<MemoryBus*>(this)->FlushTimersImpl();
+        }
+    }
     uint32_t CyclesUntilTimerOverflow() const noexcept;
     bool ConsumeHaltRequest() noexcept {
         const bool requested = halt_requested_;
@@ -69,6 +97,7 @@ public:
     // GBATEK "GBA Memory Map" cycles and WAITCNT cartridge waitstates.
     uint32_t AccessCycles(uint32_t address, uint32_t width, bool sequential, bool code) const override;
     const arm::AccessTimes* access_times() const override { return &access_times_; }
+    const arm::FastMemory* fast_memory() const override { return &fast_memory_; }
 
 private:
     void TryStartImmediateDma(uint32_t control_high_address, uint8_t previous_control_high);
@@ -80,7 +109,17 @@ private:
     void WriteIo32Direct(uint32_t address, uint32_t value);
     static bool DecodeTimerCountAddress(uint32_t address, uint32_t& timer, bool& high_byte) noexcept;
     void IncrementTimer(uint32_t timer, uint32_t increments) noexcept;
-    const uint8_t* DirectReadPointer(uint32_t address, uint32_t size) const noexcept;
+    void FlushTimersImpl();
+    void AdvanceTimersNow(uint32_t cycles);
+    uint32_t ComputeCyclesUntilTimerOverflow() const noexcept;
+    void RefreshTimerOverflow() noexcept { cycles_to_next_timer_overflow_ = ComputeCyclesUntilTimerOverflow(); }
+    uint8_t Read8Slow(uint32_t address) const;
+    uint16_t Read16Slow(uint32_t address) const;
+    uint32_t Read32Slow(uint32_t address) const;
+    bool RomMirrors() const noexcept;
+    uint8_t ReadRom(uint32_t address) const noexcept;
+    void RefreshFastPages() noexcept;
+    void RefreshGpioPage() noexcept;
     // An EEPROM sits in the top of the ROM area: all of D000000h-DFFFFFFh for ROMs up to 16 MiB,
     // else DFFFF00h-DFFFFFFh (GBATEK "GBA Cart Backup EEPROM").
     // GPIO registers at 80000C4h-80000C9h; reads reach them only in read/write mode (control bit 0).
@@ -118,6 +157,9 @@ private:
     uint8_t postflg_ = 0x00u;
     uint16_t waitcnt_ = 0x4317u;
     arm::AccessTimes access_times_{}; // AccessCycles as a table, rebuilt on WAITCNT writes
+    std::vector<const uint8_t*> read_pages_;
+    std::vector<uint8_t*> write_pages_;
+    arm::FastMemory fast_memory_{};
     void RefreshAccessTimes() noexcept;
     uint64_t dispcnt_write_count_ = 0;
     uint16_t last_dispcnt_written_ = 0;
@@ -127,6 +169,8 @@ private:
     std::array<uint16_t, 4u> timer_counters_{};
     std::array<uint16_t, 4u> timer_control_{};
     std::array<uint32_t, 4u> timer_prescaler_phase_{};
+    mutable uint32_t pending_timer_cycles_ = 0u;
+    uint32_t cycles_to_next_timer_overflow_ = 0xFFFFFFFFu;
     std::array<uint32_t, 4u> dma_source_{};       // Internal DMA counters latched on enable.
     std::array<uint32_t, 4u> dma_destination_{};
     std::array<uint16_t, 4u> dma_count_{};

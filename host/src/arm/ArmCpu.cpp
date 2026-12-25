@@ -13,38 +13,41 @@ void ArmCpu::Reset() noexcept {
     pipeline_valid_ = false;
     unknown_arm_instruction_count_ = 0;
     unsupported_arm_stats_ = {};
+    last_error_.clear();
 }
 
 
 bool ArmCpu::Step(std::string& error) {
-    const uint32_t pc = cpu_.r[15];
-    const uint32_t width = (cpu_.cpsr & kCpsrThumbBit) != 0u ? 2u : 4u;
-    const bool ok = ExecuteNext(error);
-    const uint32_t next_width = (cpu_.cpsr & kCpsrThumbBit) != 0u ? 2u : 4u;
-    if (cpu_.r[15] != pc + width || (prefetch_pipeline_ && next_width != width)) {
-        pipeline_valid_ = false;
-        // Jumps (branches, PC loads, exceptions) refill the pipeline: B/BL/SWI are 2S+1N.
-        bus_.Refill(cpu_.r[15], next_width);
+    if (StepFast()) {
+        return true;
     }
-    return ok;
+    error = last_error_;
+    return false;
 }
 
 
-bool ArmCpu::ExecuteNext(std::string& error) {
-    cpu_.thumb = (cpu_.cpsr & kCpsrThumbBit) != 0u;
+bool ArmCpu::StepFast() {
+    const bool thumb = (cpu_.cpsr & kCpsrThumbBit) != 0u;
+    cpu_.thumb = thumb;
     const uint32_t pc = cpu_.r[15];
+    const uint32_t width = thumb ? 2u : 4u;
 
     uint32_t instruction = 0u;
+    bool ok = true;
     if (!prefetch_pipeline_) {
-        if (cpu_.thumb) {
+        if (thumb) {
             const uint16_t thumb_instruction = bus_.Fetch16(pc);
-            return ExecuteThumbInstruction(thumb_instruction, pc, pc + 4u, error);
+            ok = ExecuteThumbInstruction(thumb_instruction, pc, pc + 4u);
+            if (cpu_.r[15] != pc + 2u) {
+                pipeline_valid_ = false;
+                bus_.Refill(cpu_.r[15], (cpu_.cpsr & kCpsrThumbBit) != 0u ? 2u : 4u);
+            }
+            return ok;
         }
         instruction = bus_.Fetch32(pc);
     } else {
-        const uint32_t width = cpu_.thumb ? 2u : 4u;
-        if (!pipeline_valid_ || pipeline_pc_ != pc || pipeline_thumb_ != cpu_.thumb) {
-            if (cpu_.thumb) {
+        if (!pipeline_valid_ || pipeline_pc_ != pc || pipeline_thumb_ != thumb) {
+            if (thumb) {
                 pipeline_[0] = bus_.CodeFetch16(pc);
                 pipeline_[1] = bus_.CodeFetch16(pc + 2u);
             } else {
@@ -52,138 +55,321 @@ bool ArmCpu::ExecuteNext(std::string& error) {
                 pipeline_[1] = bus_.CodeFetch32(pc + 4u);
             }
             pipeline_pc_ = pc;
-            pipeline_thumb_ = cpu_.thumb;
+            pipeline_thumb_ = thumb;
             pipeline_valid_ = true;
         }
 
         instruction = pipeline_[0];
         bus_.ChargeFetch(pc, width);
-        const uint32_t prefetched = cpu_.thumb
+        const uint32_t prefetched = thumb
             ? static_cast<uint32_t>(bus_.CodeFetch16(pc + 4u))
             : bus_.CodeFetch32(pc + 8u);
         pipeline_[0] = pipeline_[1];
         pipeline_[1] = prefetched;
         pipeline_pc_ = pc + width;
 
-        if (cpu_.thumb) {
-            return ExecuteThumbInstruction(static_cast<uint16_t>(instruction), pc, pc + 4u, error);
+        if (thumb) {
+            ok = ExecuteThumbInstruction(static_cast<uint16_t>(instruction), pc, pc + 4u);
+            const uint32_t next_width = (cpu_.cpsr & kCpsrThumbBit) != 0u ? 2u : 4u;
+            if (cpu_.r[15] != pc + 2u || next_width != 2u) {
+                pipeline_valid_ = false;
+                bus_.Refill(cpu_.r[15], next_width);
+            }
+            return ok;
         }
     }
 
     const uint32_t fetch_pc = pc + 8u;
     const uint32_t next_pc = pc + 4u;
+    const uint32_t cond = instruction >> 28u;
 
-    if (v5_ && (instruction >> 28u) == 0xFu) {
-        return ExecuteArmUnconditional(instruction, fetch_pc, next_pc, error); // ARMv4 treats cond=1111 as never.
-    }
-    if ((instruction >> 28u) != 0xEu && !ConditionPassed(instruction)) {
-        cpu_.r[15] = next_pc;
-        return true;
-    }
-    // Every ARMv5 addition decoded there sits in the miscellaneous-instruction space or is MRC/MCR.
-    if (v5_ && ((instruction & 0x0F900000u) == 0x01000000u || (instruction & 0x0F000010u) == 0x0E000010u)) {
-        bool handled = false;
-        const bool ok = ExecuteArmV5Instruction(instruction, fetch_pc, next_pc, handled);
-        if (handled) {
-            return ok || HandleUnsupportedArm(UnsupportedArmClass::Generic, next_pc, error);
+    if (cond != 0xEu) {
+        if (cond == 0xFu) {
+            if (v5_) {
+                ok = ExecuteArmUnconditional(instruction, fetch_pc, next_pc);
+                const uint32_t next_width = (cpu_.cpsr & kCpsrThumbBit) != 0u ? 2u : 4u;
+                if (cpu_.r[15] != next_pc || (prefetch_pipeline_ && next_width != 4u)) {
+                    pipeline_valid_ = false;
+                    bus_.Refill(cpu_.r[15], next_width);
+                }
+                return ok;
+            }
+            cpu_.r[15] = next_pc;
+            return true;
+        }
+        if (!ConditionPassedCond(cond)) {
+            cpu_.r[15] = next_pc;
+            return true;
         }
     }
 
-    if ((instruction & 0x0FFFFFF0u) == 0x012FFF10u) {
-        const uint32_t rn = instruction & 0xFu;
-        const uint32_t target = ReadArmRegister(rn, fetch_pc);
-        const bool next_thumb = (target & 1u) != 0u;
-        SetThumbState(next_thumb);
-        cpu_.r[15] = next_thumb ? (target & ~1u) : (target & ~3u);
-#ifndef NDEBUG
-        RecordPcFlowEvent("ARM.BX", pc, cpu_.r[15], instruction, cpu_.cpsr, cpu_.r[14], cpu_.r[13], trace_frame_);
-#endif
-        return true;
-    }
+    const uint32_t key = ((instruction >> 16u) & 0xFF0u) | ((instruction >> 4u) & 0xFu);
+    const detail::ArmOp op = (v5_ ? detail::kArmTableV5 : detail::kArmTableV4)[key];
 
-    if ((instruction & 0x0E000000u) == 0x0A000000u) {
-        const int32_t signed_offset = static_cast<int32_t>(SignExtend24(instruction & 0x00FFFFFFu) << 2);
-        if ((instruction & (1u << 24)) != 0u) {
-            cpu_.r[14] = next_pc;
-        }
+    switch (op) {
+    case detail::ArmOp::DpImmNoFlags:
+        ok = ExecuteArmDpImmNoFlags(instruction, fetch_pc, next_pc);
+        break;
+    case detail::ArmOp::DpImmFlags:
+        ok = ExecuteArmDpImmFlags(instruction, fetch_pc, next_pc);
+        break;
+    case detail::ArmOp::DpRegShiftImmNoFlags:
+        ok = ExecuteArmDpRegShiftImmNoFlags(instruction, fetch_pc, next_pc);
+        break;
+    case detail::ArmOp::DpRegShiftImmFlags:
+        ok = ExecuteArmDpRegShiftImmFlags(instruction, fetch_pc, next_pc);
+        break;
+    case detail::ArmOp::DpRegShiftReg:
+        ok = ExecuteArmDataProcessing(instruction, fetch_pc, next_pc);
+        break;
+    case detail::ArmOp::SingleDataTransferImm:
+        ok = ExecuteArmSingleDataTransferImm(instruction, fetch_pc, next_pc);
+        break;
+    case detail::ArmOp::SingleDataTransferReg:
+        ok = ExecuteArmSingleDataTransfer(instruction, fetch_pc, next_pc);
+        break;
+    case detail::ArmOp::Branch: {
+        const int32_t signed_offset = static_cast<int32_t>(instruction << 8u) >> 6;
         cpu_.r[15] = fetch_pc + static_cast<uint32_t>(signed_offset);
 #ifndef NDEBUG
         RecordPcFlowEvent("ARM.B/BL", pc, cpu_.r[15], instruction, cpu_.cpsr, cpu_.r[14], cpu_.r[13], trace_frame_);
 #endif
-        return true;
+        break;
+    }
+    case detail::ArmOp::BranchLink: {
+        const int32_t signed_offset = static_cast<int32_t>(instruction << 8u) >> 6;
+        cpu_.r[14] = next_pc;
+        cpu_.r[15] = fetch_pc + static_cast<uint32_t>(signed_offset);
+#ifndef NDEBUG
+        RecordPcFlowEvent("ARM.B/BL", pc, cpu_.r[15], instruction, cpu_.cpsr, cpu_.r[14], cpu_.r[13], trace_frame_);
+#endif
+        break;
+    }
+    case detail::ArmOp::BlockDataTransfer:
+        if (!ExecuteArmBlockDataTransfer(instruction, fetch_pc, next_pc)) {
+            ok = HandleUnsupportedArm(UnsupportedArmClass::BlockTransfer, next_pc);
+        }
+        break;
+    case detail::ArmOp::BranchExchange:
+        if ((instruction & 0x0FFFFFF0u) == 0x012FFF10u) {
+            const uint32_t rn = instruction & 0xFu;
+            const uint32_t target = ReadArmRegister(rn, fetch_pc);
+            const bool next_thumb = (target & 1u) != 0u;
+            SetThumbState(next_thumb);
+            cpu_.r[15] = next_thumb ? (target & ~1u) : (target & ~3u);
+#ifndef NDEBUG
+            RecordPcFlowEvent("ARM.BX", pc, cpu_.r[15], instruction, cpu_.cpsr, cpu_.r[14], cpu_.r[13], trace_frame_);
+#endif
+        } else {
+            ok = ExecuteArmDataProcessing(instruction, fetch_pc, next_pc);
+        }
+        break;
+    case detail::ArmOp::HalfwordTransfer:
+        if (!ExecuteArmHalfwordTransfer(instruction, fetch_pc, next_pc)) {
+            ok = HandleUnsupportedArm(UnsupportedArmClass::Generic, next_pc);
+        }
+        break;
+    case detail::ArmOp::PsrTransfer:
+        if ((instruction & 0x0FBF0FFFu) == 0x010F0000u ||
+            (instruction & 0x0FB0FFF0u) == 0x0120F000u ||
+            (instruction & 0x0FB0F000u) == 0x0320F000u) {
+            if (!ExecuteArmPsrTransfer(instruction, fetch_pc, next_pc)) {
+                ok = HandleUnsupportedArm(UnsupportedArmClass::Generic, next_pc);
+            }
+        } else {
+            ok = ExecuteArmDataProcessing(instruction, fetch_pc, next_pc);
+        }
+        break;
+    case detail::ArmOp::Multiply:
+        if (!ExecuteArmMultiply(instruction, fetch_pc, next_pc)) {
+            ok = HandleUnsupportedArm(UnsupportedArmClass::Multiply, next_pc);
+        }
+        break;
+    case detail::ArmOp::MultiplyLong:
+        if (!ExecuteArmMultiplyLong(instruction, fetch_pc, next_pc)) {
+            ok = HandleUnsupportedArm(UnsupportedArmClass::Multiply, next_pc);
+        }
+        break;
+    case detail::ArmOp::Swap:
+        if ((instruction & 0x00000F00u) == 0u) {
+            ok = ExecuteArmSwap(instruction, next_pc);
+        } else {
+            ok = ExecuteArmDataProcessing(instruction, fetch_pc, next_pc);
+        }
+        break;
+    case detail::ArmOp::SoftwareInterrupt:
+        if (!ExecuteArmSoftwareInterrupt(instruction, next_pc)) {
+            ok = HandleUnsupportedArm(UnsupportedArmClass::SoftwareInterrupt, next_pc);
+        }
+        break;
+    case detail::ArmOp::V5Misc:
+    case detail::ArmOp::V5Coprocessor: {
+        bool handled = false;
+        const bool v5_ok = ExecuteArmV5Instruction(instruction, fetch_pc, next_pc, handled);
+        if (handled) {
+            ok = v5_ok || HandleUnsupportedArm(UnsupportedArmClass::Generic, next_pc);
+        } else {
+            ok = ExecuteArmDataProcessing(instruction, fetch_pc, next_pc);
+        }
+        break;
+    }
+    case detail::ArmOp::Unsupported:
+    default:
+        ok = HandleUnsupportedArm(UnsupportedArmClass::Generic, next_pc);
+        break;
     }
 
-    if ((instruction & 0x0F000000u) == 0x0F000000u) {
-        if (ExecuteArmSoftwareInterrupt(instruction, next_pc, error)) {
-            return true;
-        }
-        return HandleUnsupportedArm(UnsupportedArmClass::SoftwareInterrupt, next_pc, error);
+    if (cpu_.r[15] != next_pc || (prefetch_pipeline_ && (cpu_.cpsr & kCpsrThumbBit) != 0u)) {
+        pipeline_valid_ = false;
+        bus_.Refill(cpu_.r[15], (cpu_.cpsr & kCpsrThumbBit) != 0u ? 2u : 4u);
     }
-
-    const uint32_t top2 = (instruction >> 26) & 0x3u;
-    if (top2 == 0x0u) {
-        if ((instruction & 0x0FB00FF0u) == 0x01000090u) {
-            return ExecuteArmSwap(instruction, next_pc);
-        }
-        if ((instruction & 0x0FBF0FFFu) == 0x010F0000u || // MRS
-            (instruction & 0x0FB0FFF0u) == 0x0120F000u || // MSR register
-            (instruction & 0x0FB0F000u) == 0x0320F000u) { // MSR immediate
-            if (ExecuteArmPsrTransfer(instruction, fetch_pc, next_pc, error)) {
-                return true;
-            }
-            return HandleUnsupportedArm(UnsupportedArmClass::Generic, next_pc, error);
-        }
-        if ((instruction & 0x0E000090u) == 0x00000090u && (instruction & 0x00000060u) != 0u) {
-            if (ExecuteArmHalfwordTransfer(instruction, fetch_pc, next_pc, error)) {
-                return true;
-            }
-            return HandleUnsupportedArm(UnsupportedArmClass::Generic, next_pc, error);
-        }
-        if ((instruction & 0x0F8000F0u) == 0x00800090u) {
-            if (ExecuteArmMultiplyLong(instruction, fetch_pc, next_pc, error)) {
-                return true;
-            }
-            return HandleUnsupportedArm(UnsupportedArmClass::Multiply, next_pc, error);
-        }
-        if ((instruction & 0x0FC000F0u) == 0x00000090u) {
-            if (ExecuteArmMultiply(instruction, fetch_pc, next_pc, error)) {
-                return true;
-            }
-            return HandleUnsupportedArm(UnsupportedArmClass::Multiply, next_pc, error);
-        } else if (ExecuteArmDataProcessing(instruction, fetch_pc, next_pc, error)) {
-            return true;
-        }
-    } else if (top2 == 0x1u) {
-        if (ExecuteArmSingleDataTransfer(instruction, fetch_pc, next_pc, error)) {
-            return true;
-        }
-    } else if ((instruction & 0x0E000000u) == 0x08000000u) {
-        if (ExecuteArmBlockDataTransfer(instruction, fetch_pc, next_pc, error)) {
-            return true;
-        }
-        return HandleUnsupportedArm(UnsupportedArmClass::BlockTransfer, next_pc, error);
-    }
-
-    if (instruction == 0xE1A00000u || instruction == 0xE320F000u) {
-        // NOP forms: MOV r0, r0 and YIELD as no-op.
-        cpu_.r[15] = next_pc;
-        return true;
-    }
-
-    return HandleUnsupportedArm(UnsupportedArmClass::Generic, next_pc, error);
+    return ok;
 }
 
 
-bool ArmCpu::HandleUnsupportedArm(UnsupportedArmClass unsupported_class, uint32_t next_pc, std::string& error) {
+bool ArmCpu::StepPrefetchFast() {
+    const bool thumb = (cpu_.cpsr & kCpsrThumbBit) != 0u;
+    cpu_.thumb = thumb;
+    const uint32_t pc = cpu_.r[15];
+
+    if (thumb) {
+        if (!pipeline_valid_ || pipeline_pc_ != pc || !pipeline_thumb_) {
+            pipeline_[0] = bus_.CodeFetch16(pc);
+            pipeline_[1] = bus_.CodeFetch16(pc + 2u);
+            pipeline_pc_ = pc;
+            pipeline_thumb_ = true;
+            pipeline_valid_ = true;
+        }
+        const uint16_t instruction = static_cast<uint16_t>(pipeline_[0]);
+        bus_.ChargeFetch(pc, 2u);
+        pipeline_[0] = pipeline_[1];
+        pipeline_[1] = bus_.CodeFetch16(pc + 4u);
+        pipeline_pc_ = pc + 2u;
+
+        const bool ok = ExecuteThumbInstruction(instruction, pc, pc + 4u);
+        if (cpu_.r[15] != pc + 2u || !cpu_.thumb) {
+            pipeline_valid_ = false;
+            bus_.Refill(cpu_.r[15], cpu_.thumb ? 2u : 4u);
+        }
+        return ok;
+    }
+
+    if (!pipeline_valid_ || pipeline_pc_ != pc || pipeline_thumb_) {
+        pipeline_[0] = bus_.CodeFetch32(pc);
+        pipeline_[1] = bus_.CodeFetch32(pc + 4u);
+        pipeline_pc_ = pc;
+        pipeline_thumb_ = false;
+        pipeline_valid_ = true;
+    }
+    const uint32_t instruction = pipeline_[0];
+    bus_.ChargeFetch(pc, 4u);
+    pipeline_[0] = pipeline_[1];
+    pipeline_[1] = bus_.CodeFetch32(pc + 8u);
+    pipeline_pc_ = pc + 4u;
+
+    const uint32_t fetch_pc = pc + 8u;
+    const uint32_t next_pc = pc + 4u;
+    const uint32_t cond = instruction >> 28u;
+    if (cond != 0xEu) {
+        if (!ConditionPassedCond(cond)) {
+            cpu_.r[15] = next_pc;
+            return true;
+        }
+    }
+
+    bool ok = true;
+    const uint32_t key = ((instruction >> 16u) & 0xFF0u) | ((instruction >> 4u) & 0xFu);
+    switch (detail::kArmTableV4[key]) {
+    case detail::ArmOp::DpImmNoFlags: ok = ExecuteArmDpImmNoFlags(instruction, fetch_pc, next_pc); break;
+    case detail::ArmOp::DpImmFlags: ok = ExecuteArmDpImmFlags(instruction, fetch_pc, next_pc); break;
+    case detail::ArmOp::DpRegShiftImmNoFlags: ok = ExecuteArmDpRegShiftImmNoFlags(instruction, fetch_pc, next_pc); break;
+    case detail::ArmOp::DpRegShiftImmFlags: ok = ExecuteArmDpRegShiftImmFlags(instruction, fetch_pc, next_pc); break;
+    case detail::ArmOp::DpRegShiftReg: ok = ExecuteArmDataProcessing(instruction, fetch_pc, next_pc); break;
+    case detail::ArmOp::SingleDataTransferImm: ok = ExecuteArmSingleDataTransferImm(instruction, fetch_pc, next_pc); break;
+    case detail::ArmOp::SingleDataTransferReg: ok = ExecuteArmSingleDataTransfer(instruction, fetch_pc, next_pc); break;
+    case detail::ArmOp::Branch:
+        cpu_.r[15] = fetch_pc + static_cast<uint32_t>(static_cast<int32_t>(instruction << 8u) >> 6);
+        break;
+    case detail::ArmOp::BranchLink:
+        cpu_.r[14] = next_pc;
+        cpu_.r[15] = fetch_pc + static_cast<uint32_t>(static_cast<int32_t>(instruction << 8u) >> 6);
+        break;
+    case detail::ArmOp::BlockDataTransfer:
+        if (!ExecuteArmBlockDataTransfer(instruction, fetch_pc, next_pc)) {
+            ok = HandleUnsupportedArm(UnsupportedArmClass::BlockTransfer, next_pc);
+        }
+        break;
+    case detail::ArmOp::BranchExchange:
+        if ((instruction & 0x0FFFFFF0u) == 0x012FFF10u) {
+            const uint32_t target = ReadArmRegister(instruction & 0xFu, fetch_pc);
+            const bool next_thumb = (target & 1u) != 0u;
+            SetThumbState(next_thumb);
+            cpu_.r[15] = next_thumb ? (target & ~1u) : (target & ~3u);
+        } else {
+            ok = ExecuteArmDataProcessing(instruction, fetch_pc, next_pc);
+        }
+        break;
+    case detail::ArmOp::HalfwordTransfer:
+        if (!ExecuteArmHalfwordTransfer(instruction, fetch_pc, next_pc)) {
+            ok = HandleUnsupportedArm(UnsupportedArmClass::Generic, next_pc);
+        }
+        break;
+    case detail::ArmOp::PsrTransfer:
+        if ((instruction & 0x0FBF0FFFu) == 0x010F0000u ||
+            (instruction & 0x0FB0FFF0u) == 0x0120F000u ||
+            (instruction & 0x0FB0F000u) == 0x0320F000u) {
+            if (!ExecuteArmPsrTransfer(instruction, fetch_pc, next_pc)) {
+                ok = HandleUnsupportedArm(UnsupportedArmClass::Generic, next_pc);
+            }
+        } else {
+            ok = ExecuteArmDataProcessing(instruction, fetch_pc, next_pc);
+        }
+        break;
+    case detail::ArmOp::Multiply:
+        if (!ExecuteArmMultiply(instruction, fetch_pc, next_pc)) {
+            ok = HandleUnsupportedArm(UnsupportedArmClass::Multiply, next_pc);
+        }
+        break;
+    case detail::ArmOp::MultiplyLong:
+        if (!ExecuteArmMultiplyLong(instruction, fetch_pc, next_pc)) {
+            ok = HandleUnsupportedArm(UnsupportedArmClass::Multiply, next_pc);
+        }
+        break;
+    case detail::ArmOp::Swap:
+        if ((instruction & 0x00000F00u) == 0u) {
+            ok = ExecuteArmSwap(instruction, next_pc);
+        } else {
+            ok = ExecuteArmDataProcessing(instruction, fetch_pc, next_pc);
+        }
+        break;
+    case detail::ArmOp::SoftwareInterrupt:
+        if (!ExecuteArmSoftwareInterrupt(instruction, next_pc)) {
+            ok = HandleUnsupportedArm(UnsupportedArmClass::SoftwareInterrupt, next_pc);
+        }
+        break;
+    default:
+        ok = HandleUnsupportedArm(UnsupportedArmClass::Generic, next_pc);
+        break;
+    }
+
+    if (cpu_.r[15] != next_pc || cpu_.thumb) {
+        pipeline_valid_ = false;
+        bus_.Refill(cpu_.r[15], cpu_.thumb ? 2u : 4u);
+    }
+    return ok;
+}
+
+
+bool ArmCpu::HandleUnsupportedArm(UnsupportedArmClass unsupported_class, uint32_t next_pc) {
     RecordUnsupportedArm(unsupported_class);
     cpu_.r[15] = next_pc;
     if (unknown_arm_instruction_count_ > 10'000'000u) {
         const std::string top_class = DominantUnsupportedClassName();
-        error = "CPU halted: too many unsupported instructions (top class: " +
+        last_error_ = "CPU halted: too many unsupported instructions (top class: " +
             top_class +
             ", total=" + std::to_string(unknown_arm_instruction_count_) + ")";
         if (top_class == "software-interrupt") {
-            error += "; this usually means the BIOS file is missing";
+            last_error_ += "; this usually means the BIOS file is missing";
         }
         return false;
     }
@@ -191,7 +377,7 @@ bool ArmCpu::HandleUnsupportedArm(UnsupportedArmClass unsupported_class, uint32_
 }
 
 
-void ArmCpu::RecordUnsupportedArm(UnsupportedArmClass unsupported_class) {
+void ArmCpu::RecordUnsupportedArm(UnsupportedArmClass unsupported_class) noexcept {
     ++unknown_arm_instruction_count_;
     switch (unsupported_class) {
     case UnsupportedArmClass::Generic:
@@ -242,7 +428,7 @@ const char* ArmCpu::DominantUnsupportedClassName() const noexcept {
 
 
 bool ArmCpu::DecodeArmOperand2(
-    uint32_t instruction, uint32_t fetch_pc, uint32_t& operand2, bool& shifter_carry) const {
+    uint32_t instruction, uint32_t fetch_pc, uint32_t& operand2, bool& shifter_carry) const noexcept {
     if ((instruction & (1u << 25)) != 0u) {
         const uint32_t imm8 = instruction & 0xFFu;
         const uint32_t rotate = ((instruction >> 8) & 0xFu) * 2u;
@@ -258,7 +444,7 @@ bool ArmCpu::DecodeArmOperand2(
 }
 
 
-uint32_t ArmCpu::DecodeShiftedRegister(uint32_t instruction, uint32_t fetch_pc, bool& shifter_carry) const {
+uint32_t ArmCpu::DecodeShiftedRegister(uint32_t instruction, uint32_t fetch_pc, bool& shifter_carry) const noexcept {
     const uint32_t rm = instruction & 0xFu;
     const uint32_t shift_type = (instruction >> 5) & 0x3u;
     const bool shift_by_register = (instruction & (1u << 4)) != 0u;
@@ -353,24 +539,7 @@ uint32_t ArmCpu::DecodeShiftedRegister(uint32_t instruction, uint32_t fetch_pc, 
 }
 
 
-uint32_t ArmCpu::ReadArmRegister(uint32_t reg_index, uint32_t fetch_pc) const {
-    if (reg_index == 15u) {
-        return fetch_pc;
-    }
-    return cpu_.r[reg_index & 0xFu];
-}
-
-
-void ArmCpu::WriteArmRegister(uint32_t reg_index, uint32_t value) {
-    if (reg_index == 15u) {
-        cpu_.r[15] = cpu_.thumb ? (value & ~1u) : (value & ~3u);
-        return;
-    }
-    cpu_.r[reg_index & 0xFu] = value;
-}
-
-
-uint32_t ArmCpu::ReadArmUserRegister(uint32_t reg_index, uint32_t fetch_pc) const {
+uint32_t ArmCpu::ReadArmUserRegister(uint32_t reg_index, uint32_t fetch_pc) const noexcept {
     reg_index &= 0xFu;
     if (reg_index == 15u) {
         return fetch_pc;
@@ -387,7 +556,7 @@ uint32_t ArmCpu::ReadArmUserRegister(uint32_t reg_index, uint32_t fetch_pc) cons
 }
 
 
-void ArmCpu::WriteArmUserRegister(uint32_t reg_index, uint32_t value) {
+void ArmCpu::WriteArmUserRegister(uint32_t reg_index, uint32_t value) noexcept {
     reg_index &= 0xFu;
     if (reg_index == 15u) {
         WriteArmRegister(reg_index, value);
@@ -409,23 +578,6 @@ void ArmCpu::WriteArmUserRegister(uint32_t reg_index, uint32_t value) {
     cpu_.r[reg_index] = value;
 }
 
-
-uint32_t ArmCpu::ReadThumbRegister(uint32_t reg_index, uint32_t fetch_pc) const {
-    if (reg_index == 15u) {
-        return fetch_pc;
-    }
-    return cpu_.r[reg_index & 0xFu];
-}
-
-
-void ArmCpu::WriteThumbRegister(uint32_t reg_index, uint32_t value) {
-    if (reg_index == 15u) {
-        cpu_.r[15] = value & ~1u;
-        return;
-    }
-    cpu_.r[reg_index & 0xFu] = value;
-}
-
 void ArmCpu::SetThumbState(bool enabled) noexcept {
     cpu_.thumb = enabled;
     if (enabled) {
@@ -433,90 +585,6 @@ void ArmCpu::SetThumbState(bool enabled) noexcept {
     } else {
         cpu_.cpsr &= ~kCpsrThumbBit;
     }
-}
-
-
-void ArmCpu::SetNFlag(bool value) {
-    cpu_.cpsr = (cpu_.cpsr & ~(1u << 31)) | (value ? (1u << 31) : 0u);
-}
-
-
-void ArmCpu::SetZFlag(bool value) {
-    cpu_.cpsr = (cpu_.cpsr & ~(1u << 30)) | (value ? (1u << 30) : 0u);
-}
-
-
-void ArmCpu::SetCFlag(bool value) {
-    cpu_.cpsr = (cpu_.cpsr & ~(1u << 29)) | (value ? (1u << 29) : 0u);
-}
-
-
-void ArmCpu::SetVFlag(bool value) {
-    cpu_.cpsr = (cpu_.cpsr & ~(1u << 28)) | (value ? (1u << 28) : 0u);
-}
-
-
-void ArmCpu::SetNZFlags(uint32_t value) {
-    SetNFlag((value & 0x80000000u) != 0u);
-    SetZFlag(value == 0u);
-}
-
-
-bool ArmCpu::ConditionPassed(uint32_t instruction) const {
-    const uint32_t cond = (instruction >> 28) & 0xFu;
-    const bool n = (cpu_.cpsr & (1u << 31)) != 0;
-    const bool z = (cpu_.cpsr & (1u << 30)) != 0;
-    const bool c = (cpu_.cpsr & (1u << 29)) != 0;
-    const bool v = (cpu_.cpsr & (1u << 28)) != 0;
-
-    switch (cond) {
-    case 0x0:
-        return z;
-    case 0x1:
-        return !z;
-    case 0x2:
-        return c;
-    case 0x3:
-        return !c;
-    case 0x4:
-        return n;
-    case 0x5:
-        return !n;
-    case 0x6:
-        return v;
-    case 0x7:
-        return !v;
-    case 0x8:
-        return c && !z;
-    case 0x9:
-        return !c || z;
-    case 0xA:
-        return n == v;
-    case 0xB:
-        return n != v;
-    case 0xC:
-        return !z && (n == v);
-    case 0xD:
-        return z || (n != v);
-    case 0xE:
-        return true;
-    default:
-        return false;
-    }
-}
-
-
-uint32_t ArmCpu::SignExtend24(uint32_t value) {
-    if ((value & 0x00800000u) != 0) {
-        return value | 0xFF000000u;
-    }
-    return value;
-}
-
-
-int32_t ArmCpu::SignExtend(uint32_t value, uint32_t bits) {
-    const uint32_t shift = 32u - bits;
-    return static_cast<int32_t>(value << shift) >> shift;
 }
 
 
@@ -542,16 +610,6 @@ bool ArmCpu::ModeHasSpsr(uint32_t mode) noexcept {
         mode == kCpuModeSupervisor ||
         mode == kCpuModeAbort ||
         mode == kCpuModeUndefined;
-}
-
-
-uint32_t ArmCpu::CurrentMode() const noexcept {
-    return cpu_.cpsr & kCpuModeMask;
-}
-
-
-bool ArmCpu::CurrentModeIsPrivileged() const noexcept {
-    return CurrentMode() != kCpuModeUser;
 }
 
 
@@ -755,31 +813,6 @@ void ArmCpu::EnterException(
     RecordPcFlowEvent(site, old_pc, cpu_.r[15], 0u, cpu_.cpsr, cpu_.r[14], cpu_.r[13], trace_frame_);
 #endif
 }
-
-
-uint32_t ArmCpu::Ror(uint32_t value, uint32_t amount) {
-    const uint32_t rotated = amount & 31u;
-    if (rotated == 0u) {
-        return value;
-    }
-    return (value >> rotated) | (value << (32u - rotated));
-}
-
-
-ArmCpu::AddResult ArmCpu::AddWithCarry(uint32_t lhs, uint32_t rhs, bool carry_in) {
-    const uint64_t carry = carry_in ? 1ull : 0ull;
-    const uint64_t wide = static_cast<uint64_t>(lhs) + static_cast<uint64_t>(rhs) + carry;
-    AddResult out;
-    out.value = static_cast<uint32_t>(wide);
-    out.carry = (wide >> 32u) != 0u;
-
-    const bool lhs_sign = (lhs & 0x80000000u) != 0u;
-    const bool rhs_sign = (rhs & 0x80000000u) != 0u;
-    const bool out_sign = (out.value & 0x80000000u) != 0u;
-    out.overflow = (lhs_sign == rhs_sign) && (lhs_sign != out_sign);
-    return out;
-}
-
 
 
 void ArmCpu::SyncState(core::StateStream& s) {

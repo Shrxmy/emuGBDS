@@ -4,9 +4,388 @@
 
 namespace emugbds::arm {
 
+bool ArmCpu::ExecuteArmDpImmNoFlags(uint32_t instruction, uint32_t fetch_pc, uint32_t next_pc) {
+    const uint32_t opcode = (instruction >> 21u) & 0xFu;
+    const uint32_t rd = (instruction >> 12u) & 0xFu;
+    const uint32_t rotate = ((instruction >> 8u) & 0xFu) * 2u;
+    const uint32_t imm8 = instruction & 0xFFu;
+    const uint32_t operand2 = rotate != 0u ? Ror(imm8, rotate) : imm8;
+
+    uint32_t result = 0u;
+    if (opcode == 0xDu) { // MOV
+        result = operand2;
+    } else if (opcode == 0xFu) { // MVN
+        result = ~operand2;
+    } else {
+        const uint32_t rn = (instruction >> 16u) & 0xFu;
+        const uint32_t operand1 = ReadArmRegister(rn, fetch_pc);
+        switch (opcode) {
+        case 0x0u: result = operand1 & operand2; break; // AND
+        case 0x1u: result = operand1 ^ operand2; break; // EOR
+        case 0x2u: result = operand1 - operand2; break; // SUB
+        case 0x3u: result = operand2 - operand1; break; // RSB
+        case 0x4u: result = operand1 + operand2; break; // ADD
+        case 0x5u: result = operand1 + operand2 + ((cpu_.cpsr >> 29u) & 1u); break; // ADC
+        case 0x6u: result = operand1 + ~operand2 + ((cpu_.cpsr >> 29u) & 1u); break; // SBC
+        case 0x7u: result = operand2 + ~operand1 + ((cpu_.cpsr >> 29u) & 1u); break; // RSC
+        case 0xCu: result = operand1 | operand2; break; // ORR
+        case 0xEu: result = operand1 & ~operand2; break; // BIC
+        default: // TST/TEQ/CMP/CMN with S=0: no write
+            cpu_.r[15] = next_pc;
+            return true;
+        }
+    }
+
+    if (rd == 15u) {
+        const uint32_t old_pc = cpu_.r[15];
+        cpu_.r[15] = result & ~3u;
+        RecordPcFlowEvent("ARM.DP.PC", old_pc, cpu_.r[15], instruction, cpu_.cpsr, cpu_.r[14], cpu_.r[13], trace_frame_);
+        return true;
+    }
+    cpu_.r[rd] = result;
+    cpu_.r[15] = next_pc;
+    return true;
+}
+
+
+bool ArmCpu::ExecuteArmDpImmFlags(uint32_t instruction, uint32_t fetch_pc, uint32_t next_pc) {
+    const uint32_t opcode = (instruction >> 21u) & 0xFu;
+    const uint32_t rd = (instruction >> 12u) & 0xFu;
+    const uint32_t rotate = ((instruction >> 8u) & 0xFu) * 2u;
+    const uint32_t imm8 = instruction & 0xFFu;
+    const uint32_t operand2 = rotate != 0u ? Ror(imm8, rotate) : imm8;
+    const bool shifter_carry = rotate != 0u ? ((operand2 & 0x80000000u) != 0u) : ((cpu_.cpsr & (1u << 29)) != 0u);
+
+    uint32_t result = 0u;
+    bool write_result = true;
+    bool use_logic_flags = false;
+    bool carry_out = false;
+    bool overflow_out = false;
+
+    if (opcode == 0xDu) { // MOVS
+        result = operand2;
+        use_logic_flags = true;
+    } else if (opcode == 0xFu) { // MVNS
+        result = ~operand2;
+        use_logic_flags = true;
+    } else {
+        const uint32_t rn = (instruction >> 16u) & 0xFu;
+        const uint32_t operand1 = ReadArmRegister(rn, fetch_pc);
+        switch (opcode) {
+        case 0x0u: result = operand1 & operand2; use_logic_flags = true; break;
+        case 0x1u: result = operand1 ^ operand2; use_logic_flags = true; break;
+        case 0x2u: // SUBS
+            result = operand1 - operand2;
+            carry_out = operand1 >= operand2;
+            overflow_out = (((operand1 ^ operand2) & (operand1 ^ result)) & 0x80000000u) != 0u;
+            break;
+        case 0x3u: // RSBS
+            result = operand2 - operand1;
+            carry_out = operand2 >= operand1;
+            overflow_out = (((operand2 ^ operand1) & (operand2 ^ result)) & 0x80000000u) != 0u;
+            break;
+        case 0x4u: // ADDS
+            result = operand1 + operand2;
+            carry_out = result < operand1;
+            overflow_out = (((operand1 ^ result) & (operand2 ^ result)) & 0x80000000u) != 0u;
+            break;
+        case 0x5u: { // ADCS
+            const AddResult add = AddWithCarry(operand1, operand2, (cpu_.cpsr & (1u << 29)) != 0u);
+            result = add.value; carry_out = add.carry; overflow_out = add.overflow;
+            break;
+        }
+        case 0x6u: { // SBCS
+            const AddResult add = AddWithCarry(operand1, ~operand2, (cpu_.cpsr & (1u << 29)) != 0u);
+            result = add.value; carry_out = add.carry; overflow_out = add.overflow;
+            break;
+        }
+        case 0x7u: { // RSCS
+            const AddResult add = AddWithCarry(operand2, ~operand1, (cpu_.cpsr & (1u << 29)) != 0u);
+            result = add.value; carry_out = add.carry; overflow_out = add.overflow;
+            break;
+        }
+        case 0x8u: result = operand1 & operand2; write_result = false; use_logic_flags = true; break;
+        case 0x9u: result = operand1 ^ operand2; write_result = false; use_logic_flags = true; break;
+        case 0xAu: // CMP
+            result = operand1 - operand2;
+            write_result = false;
+            carry_out = operand1 >= operand2;
+            overflow_out = (((operand1 ^ operand2) & (operand1 ^ result)) & 0x80000000u) != 0u;
+            break;
+        case 0xBu: // CMN
+            result = operand1 + operand2;
+            write_result = false;
+            carry_out = result < operand1;
+            overflow_out = (((operand1 ^ result) & (operand2 ^ result)) & 0x80000000u) != 0u;
+            break;
+        case 0xCu: result = operand1 | operand2; use_logic_flags = true; break;
+        case 0xEu: result = operand1 & ~operand2; use_logic_flags = true; break;
+        default: return false;
+        }
+    }
+
+    if (rd != 15u) {
+        if (use_logic_flags) {
+            SetNZCFlags(result, shifter_carry);
+        } else {
+            SetNZCVFlags(result, carry_out, overflow_out);
+        }
+        if (write_result) {
+            cpu_.r[rd] = result;
+        }
+        cpu_.r[15] = next_pc;
+        return true;
+    }
+
+    if (ModeHasSpsr(CurrentMode())) {
+        const uint32_t old_pc = cpu_.r[15];
+        const uint32_t mode_before_restore = CurrentMode();
+        const uint32_t spsr = ReadCurrentSpsr();
+        const uint32_t exception_lr = cpu_.r[14];
+        WriteCpsr(spsr);
+        if (write_result) {
+            cpu_.r[15] = (spsr & kCpsrThumbBit) != 0u ? (result & ~1u) : (result & ~3u);
+            RecordPcFlowEvent("ARM.DP.PC", old_pc, cpu_.r[15], instruction, cpu_.cpsr, cpu_.r[14], cpu_.r[13], trace_frame_);
+#ifndef NDEBUG
+            if (mode_before_restore == kCpuModeIrq) {
+                ReportFirstIrqReturn(trace_frame_, old_pc, instruction, cpu_.r[15], spsr, exception_lr);
+            }
+#endif
+        } else {
+            cpu_.r[15] = next_pc;
+        }
+        return true;
+    }
+
+    if (write_result) {
+        const uint32_t old_pc = cpu_.r[15];
+        cpu_.r[15] = result & ~3u;
+        RecordPcFlowEvent("ARM.DP.PC", old_pc, cpu_.r[15], instruction, cpu_.cpsr, cpu_.r[14], cpu_.r[13], trace_frame_);
+        return true;
+    }
+    cpu_.r[15] = next_pc;
+    return true;
+}
+
+
+bool ArmCpu::ExecuteArmDpRegShiftImmNoFlags(uint32_t instruction, uint32_t fetch_pc, uint32_t next_pc) {
+    const uint32_t rm = instruction & 0xFu;
+    uint32_t operand2 = ReadArmRegister(rm, fetch_pc);
+    if ((instruction & 0x00000FF0u) != 0u) {
+        const uint32_t shift_type = (instruction >> 5u) & 0x3u;
+        const uint32_t imm5 = (instruction >> 7u) & 0x1Fu;
+        switch (shift_type) {
+        case 0x0u: operand2 <<= imm5; break;
+        case 0x1u: operand2 = imm5 == 0u ? 0u : (operand2 >> imm5); break;
+        case 0x2u: operand2 = imm5 == 0u
+            ? ((operand2 & 0x80000000u) != 0u ? 0xFFFFFFFFu : 0u)
+            : static_cast<uint32_t>(static_cast<int32_t>(operand2) >> imm5);
+            break;
+        default: operand2 = imm5 == 0u
+            ? (((cpu_.cpsr & (1u << 29)) != 0u ? 0x80000000u : 0u) | (operand2 >> 1u))
+            : Ror(operand2, imm5);
+            break;
+        }
+    }
+
+    const uint32_t opcode = (instruction >> 21u) & 0xFu;
+    const uint32_t rd = (instruction >> 12u) & 0xFu;
+    uint32_t result = 0u;
+    if (opcode == 0xDu) {
+        result = operand2;
+    } else if (opcode == 0xFu) {
+        result = ~operand2;
+    } else {
+        const uint32_t rn = (instruction >> 16u) & 0xFu;
+        const uint32_t operand1 = ReadArmRegister(rn, fetch_pc);
+        switch (opcode) {
+        case 0x0u: result = operand1 & operand2; break;
+        case 0x1u: result = operand1 ^ operand2; break;
+        case 0x2u: result = operand1 - operand2; break;
+        case 0x3u: result = operand2 - operand1; break;
+        case 0x4u: result = operand1 + operand2; break;
+        case 0x5u: result = operand1 + operand2 + ((cpu_.cpsr >> 29u) & 1u); break;
+        case 0x6u: result = operand1 + ~operand2 + ((cpu_.cpsr >> 29u) & 1u); break;
+        case 0x7u: result = operand2 + ~operand1 + ((cpu_.cpsr >> 29u) & 1u); break;
+        case 0xCu: result = operand1 | operand2; break;
+        case 0xEu: result = operand1 & ~operand2; break;
+        default:
+            cpu_.r[15] = next_pc;
+            return true;
+        }
+    }
+
+    if (rd == 15u) {
+        const uint32_t old_pc = cpu_.r[15];
+        cpu_.r[15] = result & ~3u;
+        RecordPcFlowEvent("ARM.DP.PC", old_pc, cpu_.r[15], instruction, cpu_.cpsr, cpu_.r[14], cpu_.r[13], trace_frame_);
+        return true;
+    }
+    cpu_.r[rd] = result;
+    cpu_.r[15] = next_pc;
+    return true;
+}
+
+
+bool ArmCpu::ExecuteArmDpRegShiftImmFlags(uint32_t instruction, uint32_t fetch_pc, uint32_t next_pc) {
+    const uint32_t rm = instruction & 0xFu;
+    uint32_t operand2 = ReadArmRegister(rm, fetch_pc);
+    bool shifter_carry = (cpu_.cpsr & (1u << 29)) != 0u;
+    if ((instruction & 0x00000FF0u) != 0u) {
+        const uint32_t shift_type = (instruction >> 5u) & 0x3u;
+        const uint32_t imm5 = (instruction >> 7u) & 0x1Fu;
+        switch (shift_type) {
+        case 0x0u: // LSL (imm5 != 0 here)
+            shifter_carry = ((operand2 >> (32u - imm5)) & 1u) != 0u;
+            operand2 <<= imm5;
+            break;
+        case 0x1u: // LSR
+            if (imm5 == 0u) {
+                shifter_carry = (operand2 >> 31u) != 0u;
+                operand2 = 0u;
+            } else {
+                shifter_carry = ((operand2 >> (imm5 - 1u)) & 1u) != 0u;
+                operand2 >>= imm5;
+            }
+            break;
+        case 0x2u: // ASR
+            if (imm5 == 0u) {
+                shifter_carry = (operand2 >> 31u) != 0u;
+                operand2 = shifter_carry ? 0xFFFFFFFFu : 0u;
+            } else {
+                shifter_carry = ((operand2 >> (imm5 - 1u)) & 1u) != 0u;
+                operand2 = static_cast<uint32_t>(static_cast<int32_t>(operand2) >> imm5);
+            }
+            break;
+        default: // ROR / RRX
+            if (imm5 == 0u) {
+                const bool old_c = shifter_carry;
+                shifter_carry = (operand2 & 1u) != 0u;
+                operand2 = (old_c ? 0x80000000u : 0u) | (operand2 >> 1u);
+            } else {
+                operand2 = Ror(operand2, imm5);
+                shifter_carry = (operand2 >> 31u) != 0u;
+            }
+            break;
+        }
+    }
+
+    const uint32_t opcode = (instruction >> 21u) & 0xFu;
+    const uint32_t rd = (instruction >> 12u) & 0xFu;
+    uint32_t result = 0u;
+    bool write_result = true;
+    bool use_logic_flags = false;
+    bool carry_out = false;
+    bool overflow_out = false;
+
+    if (opcode == 0xDu) {
+        result = operand2;
+        use_logic_flags = true;
+    } else if (opcode == 0xFu) {
+        result = ~operand2;
+        use_logic_flags = true;
+    } else {
+        const uint32_t rn = (instruction >> 16u) & 0xFu;
+        const uint32_t operand1 = ReadArmRegister(rn, fetch_pc);
+        switch (opcode) {
+        case 0x0u: result = operand1 & operand2; use_logic_flags = true; break;
+        case 0x1u: result = operand1 ^ operand2; use_logic_flags = true; break;
+        case 0x2u:
+            result = operand1 - operand2;
+            carry_out = operand1 >= operand2;
+            overflow_out = (((operand1 ^ operand2) & (operand1 ^ result)) & 0x80000000u) != 0u;
+            break;
+        case 0x3u:
+            result = operand2 - operand1;
+            carry_out = operand2 >= operand1;
+            overflow_out = (((operand2 ^ operand1) & (operand2 ^ result)) & 0x80000000u) != 0u;
+            break;
+        case 0x4u:
+            result = operand1 + operand2;
+            carry_out = result < operand1;
+            overflow_out = (((operand1 ^ result) & (operand2 ^ result)) & 0x80000000u) != 0u;
+            break;
+        case 0x5u: {
+            const AddResult add = AddWithCarry(operand1, operand2, (cpu_.cpsr & (1u << 29)) != 0u);
+            result = add.value; carry_out = add.carry; overflow_out = add.overflow;
+            break;
+        }
+        case 0x6u: {
+            const AddResult add = AddWithCarry(operand1, ~operand2, (cpu_.cpsr & (1u << 29)) != 0u);
+            result = add.value; carry_out = add.carry; overflow_out = add.overflow;
+            break;
+        }
+        case 0x7u: {
+            const AddResult add = AddWithCarry(operand2, ~operand1, (cpu_.cpsr & (1u << 29)) != 0u);
+            result = add.value; carry_out = add.carry; overflow_out = add.overflow;
+            break;
+        }
+        case 0x8u: result = operand1 & operand2; write_result = false; use_logic_flags = true; break;
+        case 0x9u: result = operand1 ^ operand2; write_result = false; use_logic_flags = true; break;
+        case 0xAu:
+            result = operand1 - operand2;
+            write_result = false;
+            carry_out = operand1 >= operand2;
+            overflow_out = (((operand1 ^ operand2) & (operand1 ^ result)) & 0x80000000u) != 0u;
+            break;
+        case 0xBu:
+            result = operand1 + operand2;
+            write_result = false;
+            carry_out = result < operand1;
+            overflow_out = (((operand1 ^ result) & (operand2 ^ result)) & 0x80000000u) != 0u;
+            break;
+        case 0xCu: result = operand1 | operand2; use_logic_flags = true; break;
+        case 0xEu: result = operand1 & ~operand2; use_logic_flags = true; break;
+        default: return false;
+        }
+    }
+
+    if (rd != 15u) {
+        if (use_logic_flags) {
+            SetNZCFlags(result, shifter_carry);
+        } else {
+            SetNZCVFlags(result, carry_out, overflow_out);
+        }
+        if (write_result) {
+            cpu_.r[rd] = result;
+        }
+        cpu_.r[15] = next_pc;
+        return true;
+    }
+
+    if (ModeHasSpsr(CurrentMode())) {
+        const uint32_t old_pc = cpu_.r[15];
+        const uint32_t mode_before_restore = CurrentMode();
+        const uint32_t spsr = ReadCurrentSpsr();
+        const uint32_t exception_lr = cpu_.r[14];
+        WriteCpsr(spsr);
+        if (write_result) {
+            cpu_.r[15] = (spsr & kCpsrThumbBit) != 0u ? (result & ~1u) : (result & ~3u);
+            RecordPcFlowEvent("ARM.DP.PC", old_pc, cpu_.r[15], instruction, cpu_.cpsr, cpu_.r[14], cpu_.r[13], trace_frame_);
+#ifndef NDEBUG
+            if (mode_before_restore == kCpuModeIrq) {
+                ReportFirstIrqReturn(trace_frame_, old_pc, instruction, cpu_.r[15], spsr, exception_lr);
+            }
+#endif
+        } else {
+            cpu_.r[15] = next_pc;
+        }
+        return true;
+    }
+
+    if (write_result) {
+        const uint32_t old_pc = cpu_.r[15];
+        cpu_.r[15] = result & ~3u;
+        RecordPcFlowEvent("ARM.DP.PC", old_pc, cpu_.r[15], instruction, cpu_.cpsr, cpu_.r[14], cpu_.r[13], trace_frame_);
+        return true;
+    }
+    cpu_.r[15] = next_pc;
+    return true;
+}
+
+
 bool ArmCpu::ExecuteArmDataProcessing(
-    uint32_t instruction, uint32_t fetch_pc, uint32_t next_pc, std::string& error) {
-    (void)error;
+    uint32_t instruction, uint32_t fetch_pc, uint32_t next_pc) {
     const uint32_t opcode = (instruction >> 21) & 0xFu;
     const bool set_flags = (instruction & (1u << 20)) != 0;
     const uint32_t rn = (instruction >> 16) & 0xFu;
@@ -133,14 +512,10 @@ bool ArmCpu::ExecuteArmDataProcessing(
     }
 
     if (set_flags && rd != 15u) {
-        cpu_.cpsr = (cpu_.cpsr & ~(1u << 31)) | ((result & 0x80000000u) ? (1u << 31) : 0u);
-        cpu_.cpsr = (cpu_.cpsr & ~(1u << 30)) | ((result == 0) ? (1u << 30) : 0u);
-
         if (use_logic_flags) {
-            cpu_.cpsr = (cpu_.cpsr & ~(1u << 29)) | (shifter_carry ? (1u << 29) : 0u);
+            SetNZCFlags(result, shifter_carry);
         } else {
-            cpu_.cpsr = (cpu_.cpsr & ~(1u << 29)) | (carry_out ? (1u << 29) : 0u);
-            cpu_.cpsr = (cpu_.cpsr & ~(1u << 28)) | (overflow_out ? (1u << 28) : 0u);
+            SetNZCVFlags(result, carry_out, overflow_out);
         }
     }
 
@@ -181,8 +556,7 @@ bool ArmCpu::ExecuteArmDataProcessing(
 
 
 bool ArmCpu::ExecuteArmPsrTransfer(
-    uint32_t instruction, uint32_t fetch_pc, uint32_t next_pc, std::string& error) {
-    (void)error;
+    uint32_t instruction, uint32_t fetch_pc, uint32_t next_pc) {
     const bool is_mrs = (instruction & 0x0FBF0FFFu) == 0x010F0000u;
     if (is_mrs) {
         const bool use_spsr = (instruction & (1u << 22)) != 0u;
@@ -257,9 +631,63 @@ bool ArmCpu::ExecuteArmPsrTransfer(
 }
 
 
+bool ArmCpu::ExecuteArmSingleDataTransferImm(
+    uint32_t instruction, uint32_t fetch_pc, uint32_t next_pc) {
+    const bool pre_index = (instruction & (1u << 24)) != 0u;
+    const bool add_offset = (instruction & (1u << 23)) != 0u;
+    const bool byte_transfer = (instruction & (1u << 22)) != 0u;
+    const bool write_back = (instruction & (1u << 21)) != 0u;
+    const bool load = (instruction & (1u << 20)) != 0u;
+    const uint32_t rn = (instruction >> 16u) & 0xFu;
+    const uint32_t rd = (instruction >> 12u) & 0xFu;
+    const uint32_t offset = instruction & 0xFFFu;
+
+    const uint32_t base = ReadArmRegister(rn, fetch_pc);
+    const uint32_t updated_base = add_offset ? (base + offset) : (base - offset);
+    const uint32_t address = pre_index ? updated_base : base;
+
+    if (load) {
+        uint32_t value = 0u;
+        if (byte_transfer) {
+            value = bus_.Read8(address);
+        } else if ((address & 3u) == 0u) {
+            value = bus_.Read32(address);
+        } else {
+            value = Ror(bus_.Read32Unaligned(address), (address & 3u) * 8u);
+        }
+
+        if (rd == 15u) {
+            const uint32_t old_pc = cpu_.r[15];
+            LoadPcInterworking(value);
+            RecordPcFlowEvent("ARM.LDR.PC", old_pc, cpu_.r[15], instruction, cpu_.cpsr, cpu_.r[14], cpu_.r[13], trace_frame_);
+            if ((!pre_index || write_back) && rn != 15u) {
+                cpu_.r[rn] = updated_base;
+            }
+            return true;
+        }
+        cpu_.r[rd] = value;
+    } else {
+        const uint32_t value = ReadArmRegister(rd, fetch_pc + 4u);
+        if (byte_transfer) {
+            bus_.Write8(address, static_cast<uint8_t>(value));
+        } else if ((address & 3u) == 0u) {
+            bus_.Write32(address, value);
+        } else {
+            bus_.Write32Unaligned(address, value);
+        }
+    }
+
+    if ((!pre_index || write_back) && !(load && rd == rn)) {
+        WriteArmRegister(rn, updated_base);
+    }
+
+    cpu_.r[15] = next_pc;
+    return true;
+}
+
+
 bool ArmCpu::ExecuteArmSingleDataTransfer(
-    uint32_t instruction, uint32_t fetch_pc, uint32_t next_pc, std::string& error) {
-    (void)error;
+    uint32_t instruction, uint32_t fetch_pc, uint32_t next_pc) {
     const bool immediate_offset = (instruction & (1u << 25)) == 0;
     const bool pre_index = (instruction & (1u << 24)) != 0;
     const bool add_offset = (instruction & (1u << 23)) != 0;
@@ -278,20 +706,15 @@ bool ArmCpu::ExecuteArmSingleDataTransfer(
     }
 
     const uint32_t base = ReadArmRegister(rn, fetch_pc);
-    uint32_t address = base;
-    uint32_t updated_base = base;
-
-    if (pre_index) {
-        address = add_offset ? (base + offset) : (base - offset);
-        updated_base = address;
-    } else {
-        updated_base = add_offset ? (base + offset) : (base - offset);
-    }
+    const uint32_t updated_base = add_offset ? (base + offset) : (base - offset);
+    const uint32_t address = pre_index ? updated_base : base;
 
     if (load) {
         uint32_t value = 0;
         if (byte_transfer) {
             value = bus_.Read8(address);
+        } else if ((address & 3u) == 0u) {
+            value = bus_.Read32(address);
         } else {
             value = Ror(bus_.Read32Unaligned(address), (address & 3u) * 8u); // Misaligned LDR rotates.
         }
@@ -299,20 +722,19 @@ bool ArmCpu::ExecuteArmSingleDataTransfer(
         const uint32_t old_pc = cpu_.r[15];
         if (rd == 15u) {
             LoadPcInterworking(value);
-        } else {
-            WriteArmRegister(rd, value);
-        }
-        if (rd == 15u) {
             RecordPcFlowEvent("ARM.LDR.PC", old_pc, cpu_.r[15], instruction, cpu_.cpsr, cpu_.r[14], cpu_.r[13], trace_frame_);
             if ((!pre_index || write_back) && rn != 15u) {
                 WriteArmRegister(rn, updated_base);
             }
             return true;
         }
+        cpu_.r[rd] = value;
     } else {
         uint32_t value = ReadArmRegister(rd, fetch_pc + 4u);
         if (byte_transfer) {
             bus_.Write8(address, static_cast<uint8_t>(value & 0xFFu));
+        } else if ((address & 3u) == 0u) {
+            bus_.Write32(address, value);
         } else {
             bus_.Write32Unaligned(address, value);
         }
@@ -328,8 +750,7 @@ bool ArmCpu::ExecuteArmSingleDataTransfer(
 
 
 bool ArmCpu::ExecuteArmHalfwordTransfer(
-    uint32_t instruction, uint32_t fetch_pc, uint32_t next_pc, std::string& error) {
-    (void)error;
+    uint32_t instruction, uint32_t fetch_pc, uint32_t next_pc) {
     const bool pre_index = (instruction & (1u << 24)) != 0u;
     const bool add_offset = (instruction & (1u << 23)) != 0u;
     const bool immediate_offset = (instruction & (1u << 22)) != 0u;
@@ -422,8 +843,7 @@ bool ArmCpu::ExecuteArmHalfwordTransfer(
 
 
 bool ArmCpu::ExecuteArmMultiply(
-    uint32_t instruction, uint32_t fetch_pc, uint32_t next_pc, std::string& error) {
-    (void)error;
+    uint32_t instruction, uint32_t fetch_pc, uint32_t next_pc) {
     const bool accumulate = (instruction & (1u << 21)) != 0u;
     const bool set_flags = (instruction & (1u << 20)) != 0u;
 
@@ -436,21 +856,18 @@ bool ArmCpu::ExecuteArmMultiply(
         return false;
     }
 
-    const uint64_t lhs = static_cast<uint64_t>(ReadArmRegister(rm, fetch_pc));
-    const uint64_t rhs = static_cast<uint64_t>(ReadArmRegister(rs, fetch_pc));
-    uint64_t wide = lhs * rhs;
-    bus_.AddInternal(MultiplyCycles(static_cast<uint32_t>(rhs)) + (accumulate ? 1u : 0u)); // MUL 1S+mI, MLA 1S+(m+1)I
+    const uint32_t lhs = ReadArmRegister(rm, fetch_pc);
+    const uint32_t rhs = ReadArmRegister(rs, fetch_pc);
+    uint32_t result = lhs * rhs;
+    bus_.AddInternal(MultiplyCycles(rhs) + (accumulate ? 1u : 0u)); // MUL 1S+mI, MLA 1S+(m+1)I
 
     if (accumulate) {
-        wide += static_cast<uint64_t>(ReadArmRegister(rn, fetch_pc));
+        result += ReadArmRegister(rn, fetch_pc);
     }
 
-    const uint32_t result = static_cast<uint32_t>(wide & 0xFFFFFFFFu);
-    WriteArmRegister(rd, result);
-
+    cpu_.r[rd] = result;
     if (set_flags) {
-        cpu_.cpsr = (cpu_.cpsr & ~(1u << 31)) | ((result & 0x80000000u) ? (1u << 31) : 0u);
-        cpu_.cpsr = (cpu_.cpsr & ~(1u << 30)) | ((result == 0u) ? (1u << 30) : 0u);
+        SetNZFlags(result);
     }
 
     cpu_.r[15] = next_pc;
@@ -459,8 +876,7 @@ bool ArmCpu::ExecuteArmMultiply(
 
 
 bool ArmCpu::ExecuteArmMultiplyLong(
-    uint32_t instruction, uint32_t fetch_pc, uint32_t next_pc, std::string& error) {
-    (void)error;
+    uint32_t instruction, uint32_t fetch_pc, uint32_t next_pc) {
     const bool signed_multiply = (instruction & (1u << 22)) != 0u;
     const bool accumulate = (instruction & (1u << 21)) != 0u;
     const bool set_flags = (instruction & (1u << 20)) != 0u;
@@ -473,17 +889,17 @@ bool ArmCpu::ExecuteArmMultiplyLong(
     if (rd_hi == 15u || rd_lo == 15u || rd_hi == rd_lo) {
         return false;
     }
-    bus_.AddInternal(MultiplyCycles(ReadArmRegister(rs, fetch_pc)) + (accumulate ? 2u : 1u)); // MULL (m+1)I, MLAL (m+2)I
+    const uint32_t rhs_raw = ReadArmRegister(rs, fetch_pc);
+    bus_.AddInternal(MultiplyCycles(rhs_raw) + (accumulate ? 2u : 1u)); // MULL (m+1)I, MLAL (m+2)I
 
     uint64_t wide_result = 0;
     if (signed_multiply) {
         const int64_t lhs = static_cast<int64_t>(static_cast<int32_t>(ReadArmRegister(rm, fetch_pc)));
-        const int64_t rhs = static_cast<int64_t>(static_cast<int32_t>(ReadArmRegister(rs, fetch_pc)));
+        const int64_t rhs = static_cast<int64_t>(static_cast<int32_t>(rhs_raw));
         wide_result = static_cast<uint64_t>(lhs * rhs);
     } else {
         const uint64_t lhs = static_cast<uint64_t>(ReadArmRegister(rm, fetch_pc));
-        const uint64_t rhs = static_cast<uint64_t>(ReadArmRegister(rs, fetch_pc));
-        wide_result = lhs * rhs;
+        wide_result = lhs * static_cast<uint64_t>(rhs_raw);
     }
 
     if (accumulate) {
@@ -492,12 +908,13 @@ bool ArmCpu::ExecuteArmMultiplyLong(
         wide_result += current;
     }
 
-    cpu_.r[rd_lo] = static_cast<uint32_t>(wide_result & 0xFFFFFFFFu);
-    cpu_.r[rd_hi] = static_cast<uint32_t>((wide_result >> 32u) & 0xFFFFFFFFu);
+    cpu_.r[rd_lo] = static_cast<uint32_t>(wide_result);
+    cpu_.r[rd_hi] = static_cast<uint32_t>(wide_result >> 32u);
 
     if (set_flags) {
-        cpu_.cpsr = (cpu_.cpsr & ~(1u << 31)) | ((wide_result & (1ull << 63u)) ? (1u << 31) : 0u);
-        cpu_.cpsr = (cpu_.cpsr & ~(1u << 30)) | ((wide_result == 0u) ? (1u << 30) : 0u);
+        cpu_.cpsr = (cpu_.cpsr & 0x3FFFFFFFu) |
+            ((wide_result & (1ull << 63u)) ? (1u << 31) : 0u) |
+            (wide_result == 0u ? (1u << 30) : 0u);
     }
 
     cpu_.r[15] = next_pc;
@@ -506,8 +923,7 @@ bool ArmCpu::ExecuteArmMultiplyLong(
 
 
 bool ArmCpu::ExecuteArmBlockDataTransfer(
-    uint32_t instruction, uint32_t fetch_pc, uint32_t next_pc, std::string& error) {
-    (void)error;
+    uint32_t instruction, uint32_t fetch_pc, uint32_t next_pc) {
     const bool pre_index = (instruction & (1u << 24)) != 0u;
     const bool add_offset = (instruction & (1u << 23)) != 0u;
     const bool psr_and_force_user = (instruction & (1u << 22)) != 0u;
@@ -557,13 +973,7 @@ bool ArmCpu::ExecuteArmBlockDataTransfer(
         return true;
     }
 
-    uint32_t reg_count = 0;
-    for (uint32_t reg = 0; reg < 16u; ++reg) {
-        if ((reg_list & (1u << reg)) != 0u) {
-            ++reg_count;
-        }
-    }
-
+    const uint32_t reg_count = PopCount16(reg_list);
     uint32_t start_address = base;
     uint32_t updated_base = base;
 
@@ -575,37 +985,86 @@ bool ArmCpu::ExecuteArmBlockDataTransfer(
         updated_base = base - (4u * reg_count);
     }
 
-    uint32_t address = start_address;
+    const uint32_t aligned_start = start_address & ~3u;
+    const uint32_t page_offset = aligned_start & FastMemory::kPageMask;
     bool loaded_pc = false;
     uint32_t loaded_pc_value = 0u;
     const uint32_t old_pc = cpu_.r[15];
-    for (uint32_t reg = 0; reg < 16u; ++reg) {
-        if ((reg_list & (1u << reg)) == 0u) {
-            continue;
-        }
 
+    const bool can_fast_page = !force_user_registers && bus_.HasAccessTable() &&
+        (page_offset + reg_count * 4u <= FastMemory::kPageSize);
+    bool fast_done = false;
+
+    if (can_fast_page) {
         if (load) {
-            const uint32_t value = bus_.Read32(address & ~3u);
-            if (reg == 15u) {
-                loaded_pc = true;
-                loaded_pc_value = value;
-            } else if (force_user_registers) {
-                WriteArmUserRegister(reg, value);
-            } else {
-                WriteArmRegister(reg, value);
+            if (const uint8_t* page = bus_.FastReadPage(aligned_start)) {
+                bus_.ChargeBlockRead(aligned_start, reg_count);
+                const uint8_t* ptr = page + page_offset;
+                uint32_t mask = reg_list & 0x7FFFu;
+                while (mask != 0u) {
+                    const uint32_t reg = Ctz32(mask);
+                    mask &= mask - 1u;
+                    std::memcpy(&cpu_.r[reg], ptr, 4u);
+                    ptr += 4u;
+                }
+                if ((reg_list & 0x8000u) != 0u) {
+                    loaded_pc = true;
+                    std::memcpy(&loaded_pc_value, ptr, 4u);
+                }
+                fast_done = true;
             }
         } else {
-            uint32_t value = force_user_registers
-                ? ReadArmUserRegister(reg, fetch_pc + 4u)
-                : ReadArmRegister(reg, fetch_pc + 4u);
-            // ARMv4 stores the written-back base unless the base is the first listed register.
-            if (!v5_ && write_back && reg == rn && (reg_list & ((1u << rn) - 1u)) != 0u) {
-                value = updated_base;
+            const bool v4_base_quirk = !v5_ && write_back &&
+                ((reg_list & (1u << rn)) != 0u) && ((reg_list & ((1u << rn) - 1u)) != 0u);
+            if (!v4_base_quirk) {
+                if (uint8_t* page = bus_.FastWritePage(aligned_start)) {
+                    bus_.ChargeBlockWrite(aligned_start, reg_count);
+                    uint8_t* ptr = page + page_offset;
+                    uint32_t mask = reg_list & 0x7FFFu;
+                    while (mask != 0u) {
+                        const uint32_t reg = Ctz32(mask);
+                        mask &= mask - 1u;
+                        std::memcpy(ptr, &cpu_.r[reg], 4u);
+                        ptr += 4u;
+                    }
+                    if ((reg_list & 0x8000u) != 0u) {
+                        const uint32_t pc_val = fetch_pc + 4u;
+                        std::memcpy(ptr, &pc_val, 4u);
+                    }
+                    fast_done = true;
+                }
             }
-            bus_.Write32(address & ~3u, value);
         }
+    }
 
-        address += 4u;
+    if (!fast_done) {
+        uint32_t address = aligned_start;
+        uint32_t mask = reg_list;
+        while (mask != 0u) {
+            const uint32_t reg = Ctz32(mask);
+            mask &= mask - 1u;
+            if (load) {
+                const uint32_t value = bus_.Read32(address);
+                if (reg == 15u) {
+                    loaded_pc = true;
+                    loaded_pc_value = value;
+                } else if (force_user_registers) {
+                    WriteArmUserRegister(reg, value);
+                } else {
+                    cpu_.r[reg] = value;
+                }
+            } else {
+                uint32_t value = force_user_registers
+                    ? ReadArmUserRegister(reg, fetch_pc + 4u)
+                    : ReadArmRegister(reg, fetch_pc + 4u);
+                // ARMv4 stores the written-back base unless the base is the first listed register.
+                if (!v5_ && write_back && reg == rn && (reg_list & ((1u << rn) - 1u)) != 0u) {
+                    value = updated_base;
+                }
+                bus_.Write32(address, value);
+            }
+            address += 4u;
+        }
     }
 
     // A loaded base register wins over writeback on ARMv4. ARMv5 still writes back
@@ -635,9 +1094,9 @@ bool ArmCpu::ExecuteArmBlockDataTransfer(
 }
 
 
-bool ArmCpu::ExecuteArmSoftwareInterrupt(uint32_t instruction, uint32_t next_pc, std::string& error) {
+bool ArmCpu::ExecuteArmSoftwareInterrupt(uint32_t instruction, uint32_t next_pc) {
     const uint8_t swi_imm = static_cast<uint8_t>(instruction & 0xFFu);
-    return ExecuteSoftwareInterrupt(swi_imm, next_pc, false, error);
+    return ExecuteSoftwareInterrupt(swi_imm, next_pc, false);
 }
 
 
@@ -651,7 +1110,10 @@ bool ArmCpu::ExecuteArmSwap(uint32_t instruction, uint32_t next_pc) {
     uint32_t loaded = 0u;
     if (byte_swap) {
         loaded = bus_.Read8(address);
-        bus_.Write8(address, static_cast<uint8_t>(source & 0xFFu));
+        bus_.Write8(address, static_cast<uint8_t>(source));
+    } else if ((address & 3u) == 0u) {
+        loaded = bus_.Read32(address);
+        bus_.Write32(address, source);
     } else {
         loaded = Ror(bus_.Read32Unaligned(address), (address & 3u) * 8u);
         bus_.Write32Unaligned(address, source);
@@ -662,7 +1124,7 @@ bool ArmCpu::ExecuteArmSwap(uint32_t instruction, uint32_t next_pc) {
 }
 
 
-bool ArmCpu::ExecuteArmUnconditional(uint32_t instruction, uint32_t fetch_pc, uint32_t next_pc, std::string& error) {
+bool ArmCpu::ExecuteArmUnconditional(uint32_t instruction, uint32_t fetch_pc, uint32_t next_pc) {
     if ((instruction & 0x0E000000u) == 0x0A000000u) { // BLX label: always switches to Thumb.
         const int32_t offset = static_cast<int32_t>(SignExtend24(instruction & 0x00FFFFFFu) << 2) +
             static_cast<int32_t>((instruction >> 23) & 0x2u); // H bit (24) adds a halfword.
@@ -677,7 +1139,7 @@ bool ArmCpu::ExecuteArmUnconditional(uint32_t instruction, uint32_t fetch_pc, ui
         cpu_.r[15] = next_pc;
         return true;
     }
-    return HandleUnsupportedArm(UnsupportedArmClass::Generic, next_pc, error);
+    return HandleUnsupportedArm(UnsupportedArmClass::Generic, next_pc);
 }
 
 
@@ -698,11 +1160,16 @@ bool ArmCpu::ExecuteArmV5Instruction(uint32_t instruction, uint32_t fetch_pc, ui
     }
 
     if ((instruction & 0x0FFF0FF0u) == 0x016F0F10u) { // CLZ
-        uint32_t value = ReadArmRegister(rm, fetch_pc);
-        uint32_t zeros = 0u;
-        while (zeros < 32u && (value & 0x80000000u) == 0u) {
-            value <<= 1u;
-            ++zeros;
+        const uint32_t value = ReadArmRegister(rm, fetch_pc);
+        uint32_t zeros = 32u;
+        if (value != 0u) {
+#ifdef _MSC_VER
+            unsigned long idx = 0;
+            _BitScanReverse(&idx, value);
+            zeros = 31u - static_cast<uint32_t>(idx);
+#else
+            zeros = static_cast<uint32_t>(__builtin_clz(value));
+#endif
         }
         WriteArmRegister(rd, zeros);
         cpu_.r[15] = next_pc;
@@ -815,7 +1282,7 @@ bool ArmCpu::ExecuteArmV5Instruction(uint32_t instruction, uint32_t fetch_pc, ui
 }
 
 
-void ArmCpu::LoadPcInterworking(uint32_t value) {
+void ArmCpu::LoadPcInterworking(uint32_t value) noexcept {
     if (v5_ && load_interworking_) {
         const bool thumb = (value & 1u) != 0u;
         SetThumbState(thumb);

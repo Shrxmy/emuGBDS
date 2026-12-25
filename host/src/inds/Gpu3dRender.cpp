@@ -2,6 +2,22 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
+
+#if defined(_M_X64) || defined(__x86_64__) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2) || defined(__SSE2__)
+#include <emmintrin.h>
+#define EMUGBDS_GPU3D_SSE2 1
+#endif
+
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
 
 // Rendering engine: draws the polygon list handed over by the last SWAP_BUFFERS into the frame
 // buffer (GBATEK "DS 3D Texture Blending", "Toon, Edge, Fog, Alpha-Blending", "Rear-Plane").
@@ -21,46 +37,251 @@ constexpr uint32_t kFogOffset = 0x2Cu;
 constexpr uint32_t kFogTable = 0x30u;
 constexpr uint32_t kToonTable = 0x50u;
 
-int32_t Expand5(uint32_t channel) noexcept {
-    return channel == 0u ? 0 : static_cast<int32_t>(channel * 2u + 1u);
+constexpr uint8_t kExpand5[32] = {
+    0u, 3u, 5u, 7u, 9u, 11u, 13u, 15u, 17u, 19u, 21u, 23u, 25u, 27u, 29u, 31u,
+    33u, 35u, 37u, 39u, 41u, 43u, 45u, 47u, 49u, 51u, 53u, 55u, 57u, 59u, 61u, 63u,
+};
+
+uint32_t AvailableCpuCount() noexcept {
+#ifdef _WIN32
+    DWORD_PTR process_mask = 0;
+    DWORD_PTR system_mask = 0;
+    if (GetProcessAffinityMask(GetCurrentProcess(), &process_mask, &system_mask) != 0 && process_mask != 0) {
+        uint32_t count = 0u;
+        while (process_mask != 0) {
+            process_mask &= process_mask - 1u;
+            ++count;
+        }
+        return count;
+    }
+#endif
+    const uint32_t hw = std::thread::hardware_concurrency();
+    return hw != 0u ? hw : 1u;
+}
+
+inline uint32_t PackRgb5(uint32_t color) noexcept {
+    return static_cast<uint32_t>(kExpand5[color & 31u]) |
+        (static_cast<uint32_t>(kExpand5[(color >> 5u) & 31u]) << 8u) |
+        (static_cast<uint32_t>(kExpand5[(color >> 10u) & 31u]) << 16u);
 }
 
 // The 15-bit rear-plane depth as 24 bits.
-uint32_t Depth15(uint32_t depth) noexcept {
+inline uint32_t Depth15(uint32_t depth) noexcept {
     return depth * 0x200u + ((depth + 1u) / 0x8000u) * 0x1FFu;
 }
 
-int32_t Wrap(int32_t coordinate, int32_t size, bool repeat, bool flip) noexcept {
-    if (!repeat) {
-        return std::clamp(coordinate, 0, size - 1);
-    }
-    if (!flip) {
-        return coordinate & (size - 1);
-    }
-    const int32_t period = coordinate & (2 * size - 1);
-    return period < size ? period : 2 * size - 1 - period;
+inline int32_t FastFloorToInt(double x) noexcept {
+    const int32_t i = static_cast<int32_t>(x);
+    return i - (x < static_cast<double>(i) ? 1 : 0);
 }
 
-// A vertex on screen, with its attributes divided by w for perspective-correct interpolation.
-struct ScreenVertex {
-    double x = 0.0, y = 0.0;
-    double inv_w = 0.0;
-    double depth = 0.0; // 24-bit Z-buffer depth (linear on screen)
-    double r = 0.0, g = 0.0, b = 0.0, s = 0.0, t = 0.0;
-};
+inline int32_t FastCeilToInt(double x) noexcept {
+    const int32_t i = static_cast<int32_t>(x);
+    return i + (x > static_cast<double>(i) ? 1 : 0);
+}
 
-ScreenVertex Lerp(const ScreenVertex& a, const ScreenVertex& b, double t) noexcept {
-    ScreenVertex v;
-    v.x = a.x + (b.x - a.x) * t;
-    v.y = a.y + (b.y - a.y) * t;
-    v.inv_w = a.inv_w + (b.inv_w - a.inv_w) * t;
-    v.depth = a.depth + (b.depth - a.depth) * t;
-    v.r = a.r + (b.r - a.r) * t;
-    v.g = a.g + (b.g - a.g) * t;
-    v.b = a.b + (b.b - a.b) * t;
-    v.s = a.s + (b.s - a.s) * t;
-    v.t = a.t + (b.t - a.t) * t;
-    return v;
+inline double Clamp01(double t) noexcept {
+    return t < 0.0 ? 0.0 : (t > 1.0 ? 1.0 : t);
+}
+
+inline int32_t Clamp63(int32_t c) noexcept {
+    return c < 0 ? 0 : (c > 63 ? 63 : c);
+}
+
+inline uint8_t CoverageByte(double coverage) noexcept {
+    const double scaled = coverage * 255.0;
+    const int32_t trunc = static_cast<int32_t>(scaled);
+    const int32_t rounded = trunc + ((scaled - static_cast<double>(trunc)) >= 0.5 ? 1 : 0);
+    return static_cast<uint8_t>(rounded < 1 ? 1 : (rounded > 254 ? 254 : rounded));
+}
+
+#ifdef EMUGBDS_GPU3D_SSE2
+inline void Floor2(const __m128d val, int32_t& out0, int32_t& out1) noexcept {
+    const __m128i vi = _mm_cvttpd_epi32(val);
+    const __m128d vfi = _mm_cvtepi32_pd(vi);
+    const int32_t mask = _mm_movemask_pd(_mm_cmplt_pd(val, vfi));
+    out0 = _mm_cvtsi128_si32(vi) - (mask & 1);
+    out1 = _mm_cvtsi128_si32(_mm_srli_si128(vi, 4)) - ((mask >> 1) & 1);
+}
+
+inline void FloorPair(const __m128d left_st, const __m128d d_st, double t, double w, int32_t& out_s, int32_t& out_t) noexcept {
+    const __m128d vst = _mm_mul_pd(_mm_add_pd(left_st, _mm_mul_pd(d_st, _mm_set1_pd(t))), _mm_set1_pd(w));
+    Floor2(vst, out_s, out_t);
+}
+#endif
+
+inline uint16_t ReadU16(const uint8_t* ptr) noexcept {
+    uint16_t value;
+    std::memcpy(&value, ptr, sizeof(value));
+    return value;
+}
+
+inline uint32_t ReadU32(const uint8_t* ptr) noexcept {
+    uint32_t value;
+    std::memcpy(&value, ptr, sizeof(value));
+    return value;
+}
+
+inline int32_t WrapCoord(int32_t coordinate, int32_t mask, uint8_t mode) noexcept {
+    if (mode == 1u) {
+        return coordinate & mask;
+    }
+    if (mode == 0u) {
+        return coordinate < 0 ? 0 : (coordinate > mask ? mask : coordinate);
+    }
+    const int32_t size = mask + 1;
+    const int32_t period = coordinate & (size * 2 - 1);
+    return period < size ? period : size * 2 - 1 - period;
+}
+
+template <uint32_t Format, typename TexInfoT>
+inline void SampleTexel(const TexInfoT& tex, int32_t u, int32_t v, int32_t& tr, int32_t& tg, int32_t& tb, int32_t& ta) noexcept {
+    if constexpr (Format == 1u) { // A3I5
+        const uint32_t texel = static_cast<uint32_t>((v << tex.width_shift) + u);
+        const uint8_t byte = tex.tex_data[(tex.base + texel) & 0x7FFFFu];
+        const uint16_t color = ReadU16(tex.pal_data + (byte & 31u) * 2u);
+        const int32_t alpha3 = byte >> 5u;
+        tr = kExpand5[color & 31u];
+        tg = kExpand5[(color >> 5u) & 31u];
+        tb = kExpand5[(color >> 10u) & 31u];
+        ta = alpha3 * 4 + (alpha3 >> 1);
+    } else if constexpr (Format == 2u) { // 4 colours
+        const uint32_t texel = static_cast<uint32_t>((v << tex.width_shift) + u);
+        const uint32_t index = (tex.tex_data[(tex.base + (texel >> 2u)) & 0x7FFFFu] >> ((texel & 3u) * 2u)) & 3u;
+        if (tex.transparent0 && index == 0u) {
+            tr = tg = tb = ta = 0;
+            return;
+        }
+        const uint16_t color = ReadU16(tex.pal_data + index * 2u);
+        tr = kExpand5[color & 31u];
+        tg = kExpand5[(color >> 5u) & 31u];
+        tb = kExpand5[(color >> 10u) & 31u];
+        ta = 31;
+    } else if constexpr (Format == 3u) { // 16 colours
+        const uint32_t texel = static_cast<uint32_t>((v << tex.width_shift) + u);
+        const uint32_t index = (tex.tex_data[(tex.base + (texel >> 1u)) & 0x7FFFFu] >> ((texel & 1u) * 4u)) & 15u;
+        if (tex.transparent0 && index == 0u) {
+            tr = tg = tb = ta = 0;
+            return;
+        }
+        const uint16_t color = ReadU16(tex.pal_data + index * 2u);
+        tr = kExpand5[color & 31u];
+        tg = kExpand5[(color >> 5u) & 31u];
+        tb = kExpand5[(color >> 10u) & 31u];
+        ta = 31;
+    } else if constexpr (Format == 4u) { // 256 colours
+        const uint32_t texel = static_cast<uint32_t>((v << tex.width_shift) + u);
+        const uint32_t index = tex.tex_data[(tex.base + texel) & 0x7FFFFu];
+        if (tex.transparent0 && index == 0u) {
+            tr = tg = tb = ta = 0;
+            return;
+        }
+        const uint16_t color = ReadU16(tex.pal_data + index * 2u);
+        tr = kExpand5[color & 31u];
+        tg = kExpand5[(color >> 5u) & 31u];
+        tb = kExpand5[(color >> 10u) & 31u];
+        ta = 31;
+    } else if constexpr (Format == 5u) { // 4x4-texel compressed: 2 bits per texel, palette info per block in slot 1
+        const uint32_t block = tex.base + static_cast<uint32_t>(((v >> 2) << (tex.width_shift - 2u)) + (u >> 2)) * 4u;
+        const uint32_t block_masked = block & 0x7FFFFu;
+        const uint32_t bits = ReadU32(tex.tex_data + block_masked);
+        const uint32_t index = (bits >> (((v & 3) << 3) + ((u & 3) << 1))) & 3u;
+        const uint32_t info_address = 0x20000u + ((block_masked & 0x1FFFFu) >> 1u) + (block_masked >= 0x40000u ? 0x10000u : 0u);
+        const uint16_t info = ReadU16(tex.tex_data + info_address);
+        const uint32_t mode = info >> 14u;
+        if (index == 3u && mode <= 1u) {
+            tr = tg = tb = ta = 0;
+            return;
+        }
+        uint32_t colors = tex.pal_base + (info & 0x3FFFu) * 4u;
+        if (colors >= 0x18000u) {
+            colors -= 0x18000u;
+        }
+        const uint8_t* cptr = tex.pal_root + colors;
+        if (index <= 1u || mode == 0u || mode == 2u) {
+            const uint16_t color = ReadU16(cptr + index * 2u);
+            tr = kExpand5[color & 31u];
+            tg = kExpand5[(color >> 5u) & 31u];
+            tb = kExpand5[(color >> 10u) & 31u];
+            ta = 31;
+            return;
+        }
+        const uint16_t c0 = ReadU16(cptr);
+        const uint16_t c1 = ReadU16(cptr + 2u);
+        if (mode == 1u) {
+            tr = kExpand5[((c0 & 31u) + (c1 & 31u)) >> 1u];
+            tg = kExpand5[(((c0 >> 5u) & 31u) + ((c1 >> 5u) & 31u)) >> 1u];
+            tb = kExpand5[(((c0 >> 10u) & 31u) + ((c1 >> 10u) & 31u)) >> 1u];
+        } else if (index == 2u) {
+            tr = kExpand5[((c0 & 31u) * 5u + (c1 & 31u) * 3u) >> 3u];
+            tg = kExpand5[(((c0 >> 5u) & 31u) * 5u + ((c1 >> 5u) & 31u) * 3u) >> 3u];
+            tb = kExpand5[(((c0 >> 10u) & 31u) * 5u + ((c1 >> 10u) & 31u) * 3u) >> 3u];
+        } else {
+            tr = kExpand5[((c0 & 31u) * 3u + (c1 & 31u) * 5u) >> 3u];
+            tg = kExpand5[(((c0 >> 5u) & 31u) * 3u + ((c1 >> 5u) & 31u) * 5u) >> 3u];
+            tb = kExpand5[(((c0 >> 10u) & 31u) * 3u + ((c1 >> 10u) & 31u) * 5u) >> 3u];
+        }
+        ta = 31;
+    } else if constexpr (Format == 6u) { // A5I3
+        const uint32_t texel = static_cast<uint32_t>((v << tex.width_shift) + u);
+        const uint8_t byte = tex.tex_data[(tex.base + texel) & 0x7FFFFu];
+        const uint16_t color = ReadU16(tex.pal_data + (byte & 7u) * 2u);
+        tr = kExpand5[color & 31u];
+        tg = kExpand5[(color >> 5u) & 31u];
+        tb = kExpand5[(color >> 10u) & 31u];
+        ta = byte >> 3u;
+    } else if constexpr (Format == 7u) { // direct colour
+        const uint32_t texel = static_cast<uint32_t>((v << tex.width_shift) + u);
+        const uint16_t color = ReadU16(tex.tex_data + ((tex.base + texel * 2u) & 0x7FFFFu));
+        tr = kExpand5[color & 31u];
+        tg = kExpand5[(color >> 5u) & 31u];
+        tb = kExpand5[(color >> 10u) & 31u];
+        ta = (color & 0x8000u) != 0u ? 31 : 0;
+    }
+}
+
+template <uint32_t Format, typename ScreenVertexT>
+inline bool FindSpanEndpoints(const ScreenVertexT* screen, uint32_t count, double center, bool flat_color, bool w_buffer,
+    ScreenVertexT& left, ScreenVertexT& right) noexcept {
+    bool found = false;
+    const auto take = [&](const ScreenVertexT& point) {
+        if (!found || point.x < left.x) {
+            left = point;
+        }
+        if (!found || point.x > right.x) {
+            right = point;
+        }
+        found = true;
+    };
+    for (uint32_t i = 0u; i < count; ++i) {
+        const ScreenVertexT& a = screen[i];
+        const ScreenVertexT& b = screen[i + 1u];
+        if (a.y == b.y) {
+            if (a.y == center) {
+                take(a);
+                take(b);
+            }
+        } else if ((a.y <= center && center <= b.y) || (b.y <= center && center <= a.y)) {
+            const double t = (center - a.y) / (b.y - a.y);
+            ScreenVertexT v;
+            v.x = a.x + (b.x - a.x) * t;
+            v.inv_w = a.inv_w + (b.inv_w - a.inv_w) * t;
+            if (!w_buffer) {
+                v.depth = a.depth + (b.depth - a.depth) * t;
+            }
+            if (!flat_color) {
+                v.r = a.r + (b.r - a.r) * t;
+                v.g = a.g + (b.g - a.g) * t;
+                v.b = a.b + (b.b - a.b) * t;
+            }
+            if constexpr (Format != 0u) {
+                v.s = a.s + (b.s - a.s) * t;
+                v.t = a.t + (b.t - a.t) * t;
+            }
+            take(v);
+        }
+    }
+    return found;
 }
 
 } // namespace
@@ -69,8 +290,34 @@ void Gpu3d::RenderFrame(uint16_t disp3dcnt) {
     FinishRender();
     frame_regs_ = render_regs_;
     frame_flags_ = rendering_flags_;
-    video_.CopyArea(Area::Texture, texture_copy_);
-    video_.CopyArea(Area::TexturePalette, palette_copy_);
+    const bool clear_bitmap = (disp3dcnt & (1u << 14)) != 0u;
+    if (rendering_.empty() && !clear_bitmap) {
+        RenderEmpty(disp3dcnt);
+        return;
+    }
+    bool need_tex = clear_bitmap;
+    bool need_pal = false;
+    if ((disp3dcnt & 1u) != 0u) {
+        for (const Polygon& polygon : rendering_) {
+            const uint32_t format = (polygon.texture >> 26u) & 7u;
+            if (format != 0u) {
+                need_tex = true;
+                if (format != 7u) {
+                    need_pal = true;
+                    break;
+                }
+            }
+        }
+    }
+    if (need_tex) {
+        video_.CopyArea(Area::Texture, texture_copy_);
+    }
+    if (need_pal) {
+        video_.CopyArea(Area::TexturePalette, palette_copy_);
+        const size_t base_size = palette_copy_.size();
+        palette_copy_.resize(base_size + 512u);
+        std::memcpy(palette_copy_.data() + base_size, palette_copy_.data(), 512u);
+    }
     if (!threaded_) {
         Render(disp3dcnt);
         return;
@@ -118,196 +365,83 @@ Gpu3d::~Gpu3d() {
         worker_cv_.notify_all();
         worker_.join();
     }
-}
-
-
-void Gpu3d::Render(uint16_t disp3dcnt) noexcept {
-    ClearFrame(disp3dcnt);
-    const bool w_buffer = (frame_flags_ & 2u) != 0u;
-    std::vector<const Polygon*> translucent;
-    for (const Polygon& polygon : rendering_) {
-        if (polygon.translucent) {
-            translucent.push_back(&polygon);
-        } else {
-            DrawPolygon(polygon, disp3dcnt, w_buffer);
+    if (helper_.joinable()) {
+        {
+            const std::lock_guard<std::mutex> lock(helper_mutex_);
+            helper_stop_ = true;
         }
-    }
-    ResolveAntialiasing();
-    if ((frame_flags_ & 1u) == 0u) { // auto-sort translucent polygons by their screen position
-        const auto bottom = [](const Polygon* polygon) {
-            double lowest = -1e30;
-            for (uint32_t i = 0u; i < polygon->count; ++i) {
-                const Vertex& v = polygon->vertices[i];
-                lowest = std::max(lowest, -static_cast<double>(v.y) / std::max(v.w, 1));
-            }
-            return lowest;
-        };
-        std::stable_sort(translucent.begin(), translucent.end(),
-            [&](const Polygon* a, const Polygon* b) { return bottom(a) < bottom(b); });
-    }
-    for (const Polygon* polygon : translucent) {
-        DrawPolygon(*polygon, disp3dcnt, w_buffer);
-    }
-    if ((disp3dcnt & (1u << 5)) != 0u) {
-        MarkEdges();
-    }
-    if ((disp3dcnt & (1u << 7)) != 0u) {
-        ApplyFog(disp3dcnt);
-    }
-    for (uint32_t i = 0u; i < kWidth * kHeight; ++i) {
-        const uint32_t rgb = rgb6_[i];
-        color_[i] = static_cast<uint16_t>(((rgb & 0x3Fu) >> 1u) | ((((rgb >> 8u) & 0x3Fu) >> 1u) << 5u) |
-            ((((rgb >> 16u) & 0x3Fu) >> 1u) << 10u));
-        alpha_[i] = alpha5_[i];
+        helper_cv_.notify_all();
+        helper_.join();
     }
 }
 
 
-void Gpu3d::ClearFrame(uint16_t disp3dcnt) noexcept {
+void Gpu3d::RenderEmpty(uint16_t disp3dcnt) noexcept {
     const auto reg16 = [this](uint32_t offset) {
         return static_cast<uint32_t>(frame_regs_[offset] | (frame_regs_[offset + 1u] << 8u));
     };
-    const auto pack = [](uint32_t color) {
-        return static_cast<uint32_t>(Expand5(color & 31u)) | (static_cast<uint32_t>(Expand5((color >> 5u) & 31u)) << 8u) |
-            (static_cast<uint32_t>(Expand5((color >> 10u) & 31u)) << 16u);
-    };
-    std::fill(translucent_id_.begin(), translucent_id_.end(), static_cast<int8_t>(-1));
-    std::fill(coverage_.begin(), coverage_.end(), static_cast<uint8_t>(0u));
     const uint32_t clear = reg16(kClearColor) | (reg16(kClearColor + 2u) << 16u);
-    std::fill(opaque_id_.begin(), opaque_id_.end(), static_cast<uint8_t>((clear >> 24u) & 63u)); // also in bitmap mode
-    if ((disp3dcnt & (1u << 14)) != 0u) {
-        // Rear-plane bitmaps: colour in texture slot 2, depth in slot 3, both 256x256 and scrollable.
-        const uint32_t offset = reg16(kClearImageOffset);
-        for (uint32_t y = 0u; y < kHeight; ++y) {
-            for (uint32_t x = 0u; x < kWidth; ++x) {
-                const uint32_t texel = ((((y + (offset >> 8u)) & 0xFFu) * 256u) + ((x + offset) & 0xFFu)) * 2u;
-                const uint16_t color = Texture16(0x40000u + texel);
-                const uint16_t depth = Texture16(0x60000u + texel);
-                const uint32_t pixel = y * kWidth + x;
-                rgb6_[pixel] = pack(color);
-                alpha5_[pixel] = (color & 0x8000u) != 0u ? 31u : 0u;
-                depth_[pixel] = Depth15(depth & 0x7FFFu);
-                pixel_flags_[pixel] = (depth & 0x8000u) != 0u ? kFog : 0u;
-            }
+    uint32_t rgb = PackRgb5(clear);
+    uint8_t alpha = static_cast<uint8_t>((clear >> 16u) & 31u);
+    if ((disp3dcnt & (1u << 7)) != 0u && (clear & 0x8000u) != 0u) {
+        const uint32_t depth = Depth15(reg16(kClearDepth) & 0x7FFFu);
+        const uint32_t fog_color = reg16(kFogColor);
+        const int32_t fog_alpha = frame_regs_[kFogColor + 2u] & 31;
+        const int32_t fog_rgb[3] = {
+            kExpand5[fog_color & 31u], kExpand5[(fog_color >> 5u) & 31u], kExpand5[(fog_color >> 10u) & 31u]};
+        const int32_t offset = static_cast<int32_t>(reg16(kFogOffset) & 0x7FFFu);
+        const int32_t step = 0x400 >> ((disp3dcnt >> 8u) & 15u);
+        const bool alpha_only = (disp3dcnt & (1u << 6)) != 0u;
+        const auto density_at = [&](int32_t n) { return static_cast<int32_t>(frame_regs_[kFogTable + static_cast<uint32_t>(n)] & 0x7Fu); };
+        const int32_t z = static_cast<int32_t>(depth >> 9u);
+        int32_t density = density_at(31);
+        if (z < offset + step) {
+            density = density_at(0);
+        } else if (step > 0 && z < offset + step * 32) {
+            const int32_t n = (z - offset) / step - 1;
+            const int32_t into = (z - offset) - step * (n + 1);
+            density = density_at(n) + (density_at(n + 1) - density_at(n)) * into / step;
         }
-        return;
+        if (density == 127) {
+            density = 128;
+        }
+        if (!alpha_only) {
+            uint32_t fogged = 0u;
+            for (uint32_t c = 0u; c < 3u; ++c) {
+                const int32_t channel = static_cast<int32_t>((rgb >> (c * 8u)) & 0x3Fu);
+                fogged |= static_cast<uint32_t>((fog_rgb[c] * density + channel * (128 - density)) / 128) << (c * 8u);
+            }
+            rgb = fogged;
+        }
+        alpha = static_cast<uint8_t>((fog_alpha * density + alpha * (128 - density)) / 128);
     }
-    std::fill(pixel_flags_.begin(), pixel_flags_.end(), (clear & 0x8000u) != 0u ? kFog : 0u);
-    std::fill(rgb6_.begin(), rgb6_.end(), pack(clear));
-    std::fill(alpha5_.begin(), alpha5_.end(), static_cast<uint8_t>((clear >> 16u) & 31u));
-    std::fill(depth_.begin(), depth_.end(), Depth15(reg16(kClearDepth) & 0x7FFFu));
+    const uint16_t color15 = static_cast<uint16_t>(
+        ((rgb & 0x3Eu) >> 1u) | ((rgb & 0x3E00u) >> 4u) | ((rgb & 0x3E0000u) >> 7u));
+    color_.fill(color15);
+    alpha_.fill(alpha);
 }
 
 
-void Gpu3d::TexelColor(const Polygon& polygon, int32_t s, int32_t t, int32_t& r, int32_t& g, int32_t& b, int32_t& a) const noexcept {
-    const uint32_t param = polygon.texture;
-    const uint32_t format = (param >> 26u) & 7u;
-    const int32_t width = 8 << ((param >> 20u) & 7u);
-    const int32_t height = 8 << ((param >> 23u) & 7u);
-    const int32_t u = Wrap(s >> 4, width, (param & (1u << 16)) != 0u, (param & (1u << 18)) != 0u);
-    const int32_t v = Wrap(t >> 4, height, (param & (1u << 17)) != 0u, (param & (1u << 19)) != 0u);
-    const uint32_t base = (param & 0xFFFFu) * 8u;
-    const uint32_t texel = static_cast<uint32_t>(v * width + u);
-    const bool transparent0 = (param & (1u << 29)) != 0u;
-    const uint32_t palette = polygon.palette * (format == 2u ? 8u : 16u);
-    const auto image8 = [this](uint32_t address) { return TextureByte(address); };
-    const auto image16 = [this](uint32_t address) { return Texture16(address); };
-    const auto palette16 = [this](uint32_t address) { return Palette16(address); };
-    const auto set = [&](uint16_t color, int32_t alpha) {
-        r = Expand5(color & 31u);
-        g = Expand5((color >> 5u) & 31u);
-        b = Expand5((color >> 10u) & 31u);
-        a = alpha;
-    };
-    switch (format) {
-    case 1u: { // A3I5
-        const uint8_t byte = image8(base + texel);
-        const int32_t alpha3 = byte >> 5u;
-        set(palette16(palette + (byte & 31u) * 2u), alpha3 * 4 + alpha3 / 2);
-        return;
+bool Gpu3d::PreparePolygon(const Polygon& polygon, uint16_t disp3dcnt, int32_t alpha_ref, PreparedPolygon& out) const noexcept {
+    const uint32_t attr = polygon.attr;
+    const uint32_t mode = (attr >> 4u) & 3u;
+    const bool shadow = mode == 3u;
+    if (!shadow && alpha_ref == 31) {
+        return false;
     }
-    case 2u: { // 4 colours
-        const uint32_t index = (image8(base + texel / 4u) >> ((texel & 3u) * 2u)) & 3u;
-        set(palette16(palette + index * 2u), transparent0 && index == 0u ? 0 : 31);
-        return;
-    }
-    case 3u: { // 16 colours
-        const uint32_t index = (image8(base + texel / 2u) >> ((texel & 1u) * 4u)) & 15u;
-        set(palette16(palette + index * 2u), transparent0 && index == 0u ? 0 : 31);
-        return;
-    }
-    case 4u: { // 256 colours
-        const uint32_t index = image8(base + texel);
-        set(palette16(palette + index * 2u), transparent0 && index == 0u ? 0 : 31);
-        return;
-    }
-    case 5u: { // 4x4-texel compressed: 2 bits per texel, palette info per block in slot 1
-        const uint32_t block = base + static_cast<uint32_t>((v / 4) * (width / 4) + u / 4) * 4u;
-        const uint32_t bits = image16(block) | (static_cast<uint32_t>(image16(block + 2u)) << 16u);
-        const uint32_t index = (bits >> ((v & 3) * 8 + (u & 3) * 2)) & 3u;
-        const uint32_t info_address = 0x20000u + ((block & 0x1FFFFu) >> 1u) + ((block & 0x7FFFFu) >= 0x40000u ? 0x10000u : 0u);
-        const uint16_t info = image16(info_address);
-        const uint32_t colors = palette + (info & 0x3FFFu) * 4u;
-        const uint32_t mode = info >> 14u;
-        const uint16_t c0 = palette16(colors);
-        const uint16_t c1 = palette16(colors + 2u);
-        const auto mix = [&](uint32_t w0, uint32_t w1, uint32_t divisor) {
-            uint16_t color = 0u;
-            for (uint32_t shift = 0u; shift < 15u; shift += 5u) {
-                color = static_cast<uint16_t>(color | ((((c0 >> shift) & 31u) * w0 + ((c1 >> shift) & 31u) * w1) / divisor) << shift);
-            }
-            return color;
-        };
-        if (index == 0u) {
-            set(c0, 31);
-        } else if (index == 1u) {
-            set(c1, 31);
-        } else if (mode == 0u || mode == 2u) {
-            if (index == 3u && mode == 0u) {
-                set(0u, 0);
-            } else {
-                set(palette16(colors + index * 2u), 31);
-            }
-        } else if (mode == 1u) {
-            if (index == 2u) {
-                set(mix(1u, 1u, 2u), 31);
-            } else {
-                set(0u, 0);
-            }
-        } else {
-            set(index == 2u ? mix(5u, 3u, 8u) : mix(3u, 5u, 8u), 31);
-        }
-        return;
-    }
-    case 6u: { // A5I3
-        const uint8_t byte = image8(base + texel);
-        set(palette16(palette + (byte & 7u) * 2u), byte >> 3u);
-        return;
-    }
-    case 7u: { // direct colour
-        const uint16_t color = image16(base + texel * 2u);
-        set(color, (color & 0x8000u) != 0u ? 31 : 0);
-        return;
-    }
-    default:
-        set(0x7FFFu, 31);
-        return;
-    }
-}
-
-
-void Gpu3d::DrawPolygon(const Polygon& polygon, uint16_t disp3dcnt, bool w_buffer) noexcept {
     const double x1 = polygon.viewport[0];
     const double y1 = polygon.viewport[1];
     const double width = static_cast<double>(polygon.viewport[2]) - polygon.viewport[0] + 1.0;
     const double height = static_cast<double>(polygon.viewport[3]) - polygon.viewport[1] + 1.0;
-    std::array<ScreenVertex, 10> screen{};
     double top = 1e30;
     double bottom = -1e30;
+    const Vertex& v0 = polygon.vertices[0];
+    bool flat_color = true;
+    double lowest_y = -1e30;
     for (uint32_t i = 0u; i < polygon.count; ++i) {
         const Vertex& v = polygon.vertices[i];
         const double w = v.w > 0 ? v.w : 1.0;
-        ScreenVertex& p = screen[i];
+        ScreenVertex& p = out.screen[i];
         p.x = (v.x + w) * width / (2.0 * w) + x1;
         p.y = static_cast<double>(kHeight) - ((v.y + w) * height / (2.0 * w) + y1); // viewport y counts from the bottom
         p.inv_w = 1.0 / w;
@@ -319,123 +453,859 @@ void Gpu3d::DrawPolygon(const Polygon& polygon, uint16_t disp3dcnt, bool w_buffe
         p.t = v.t * p.inv_w;
         top = std::min(top, p.y);
         bottom = std::max(bottom, p.y);
+        if (v.r != v0.r || v.g != v0.g || v.b != v0.b) {
+            flat_color = false;
+        }
+        if (polygon.translucent) {
+            lowest_y = std::max(lowest_y, -static_cast<double>(v.y) / std::max(v.w, 1));
+        }
+    }
+    int32_t first_row = FastCeilToInt(top - 0.5);
+    int32_t last_row = FastCeilToInt(bottom - 0.5) - 1;
+    if (last_row < first_row) {
+        first_row = last_row = FastFloorToInt((top + bottom) / 2.0);
+    }
+    const int32_t row_min = std::max(first_row, 0);
+    const int32_t row_max = std::min(last_row, static_cast<int32_t>(kHeight) - 1);
+    if (row_min > row_max) {
+        return false;
     }
 
-    const uint32_t attr = polygon.attr;
-    const uint32_t mode = (attr >> 4u) & 3u;
+    out.screen[polygon.count] = out.screen[0];
+    out.count = polygon.count;
+    out.top = top;
+    out.bottom = bottom;
+    out.first_row = first_row;
+    out.last_row = last_row;
+    out.row_min = row_min;
+    out.row_max = row_max;
+
     const int32_t polygon_alpha = static_cast<int32_t>((attr >> 16u) & 31u);
-    const bool wireframe = polygon_alpha == 0;
-    const int32_t vertex_alpha = wireframe ? 31 : polygon_alpha;
-    const int8_t id = static_cast<int8_t>((attr >> 24u) & 63u);
-    const bool textured = (disp3dcnt & 1u) != 0u && ((polygon.texture >> 26u) & 7u) != 0u;
+    out.wireframe = polygon_alpha == 0;
+    out.vertex_alpha = out.wireframe ? 31 : polygon_alpha;
+    out.id = static_cast<int8_t>((attr >> 24u) & 63u);
+    out.mode = mode;
+    out.depth_equal = (attr & (1u << 14)) != 0u;
+    out.update_translucent_depth = (attr & (1u << 11)) != 0u;
+    out.shadow = shadow;
+    out.fog = (attr & (1u << 15)) != 0u ? kFog : 0u;
+    out.antialias = (disp3dcnt & (1u << 4)) != 0u && !out.wireframe && !polygon.translucent;
+    out.translucent = polygon.translucent;
+    out.flat_color = flat_color;
+    out.flat_r = v0.r;
+    out.flat_g = v0.g;
+    out.flat_b = v0.b;
+    out.flat_white = flat_color && v0.r == 63 && v0.g == 63 && v0.b == 63;
+    out.sort_key = lowest_y;
+
+    const uint32_t param = polygon.texture;
+    const uint32_t format = (disp3dcnt & 1u) != 0u ? ((param >> 26u) & 7u) : 0u;
+    out.tex.format = format;
+    if (format != 0u) {
+        const uint32_t width_shift = 3u + ((param >> 20u) & 7u);
+        const uint32_t height_shift = 3u + ((param >> 23u) & 7u);
+        out.tex.tex_data = texture_copy_.data();
+        out.tex.base = (param & 0xFFFFu) * 8u;
+        out.tex.width_shift = width_shift;
+        out.tex.width_mask = (1 << width_shift) - 1;
+        out.tex.height_mask = (1 << height_shift) - 1;
+        out.tex.wrap_s = (param & (1u << 16)) == 0u ? 0u : ((param & (1u << 18)) == 0u ? 1u : 2u);
+        out.tex.wrap_t = (param & (1u << 17)) == 0u ? 0u : ((param & (1u << 19)) == 0u ? 1u : 2u);
+        out.tex.transparent0 = (param & (1u << 29)) != 0u;
+        if (format != 7u) {
+            const uint32_t pal_base = (polygon.palette * (format == 2u ? 8u : 16u)) % 0x18000u;
+            out.tex.pal_base = pal_base;
+            out.tex.pal_root = palette_copy_.data();
+            out.tex.pal_data = palette_copy_.data() + pal_base;
+        }
+    }
+    return true;
+}
+
+
+void Gpu3d::RenderBand(int32_t band, bool split, uint16_t disp3dcnt, bool w_buffer, bool frame_aa, bool frame_edges,
+    bool frame_fog, bool has_translucent, bool need_opaque_id, bool need_flags, bool do_post) noexcept {
+    ClearBand(band, split, disp3dcnt, has_translucent, need_opaque_id, need_flags, frame_aa);
+    const bool opaque_write_flags = frame_fog || frame_edges;
+    for (uint32_t index : opaque_indices_) {
+        DrawPreparedPolygon(
+            prepared_[index], disp3dcnt, w_buffer, frame_aa, frame_edges, need_opaque_id, opaque_write_flags, band, split);
+    }
+    if (frame_aa) {
+        ResolveAntialiasingBand(band, split);
+    }
+    if (has_translucent) {
+        for (uint32_t index : translucent_indices_) {
+            DrawPreparedPolygon(
+                prepared_[index], disp3dcnt, w_buffer, false, frame_edges, need_opaque_id, need_flags, band, split);
+        }
+    }
+    if (do_post) {
+        if (frame_fog) {
+            ApplyFogBand(disp3dcnt, band, split);
+        }
+        ConvertColorBand(band, split);
+    }
+}
+
+
+void Gpu3d::Render(uint16_t disp3dcnt) noexcept {
+    const bool w_buffer = (frame_flags_ & 2u) != 0u;
+    const bool frame_aa = (disp3dcnt & (1u << 4)) != 0u;
+    const bool frame_edges = (disp3dcnt & (1u << 5)) != 0u;
+    const bool frame_fog = (disp3dcnt & (1u << 7)) != 0u;
+    const int32_t alpha_ref = (disp3dcnt & 4u) != 0u ? frame_regs_[kAlphaTestRef] & 31 : 0;
+
+    prepared_.clear();
+    opaque_indices_.clear();
+    translucent_indices_.clear();
+    bool has_shadow = false;
+    uint32_t total_rows = 0u;
+    for (const Polygon& polygon : rendering_) {
+        prepared_.emplace_back();
+        if (!PreparePolygon(polygon, disp3dcnt, alpha_ref, prepared_.back())) {
+            prepared_.pop_back();
+            continue;
+        }
+        const PreparedPolygon& p = prepared_.back();
+        total_rows += static_cast<uint32_t>(p.row_max - p.row_min + 1);
+        const uint32_t index = static_cast<uint32_t>(prepared_.size() - 1u);
+        if (p.translucent) {
+            translucent_indices_.push_back(index);
+            if (p.shadow) {
+                has_shadow = true;
+            }
+        } else {
+            opaque_indices_.push_back(index);
+        }
+    }
+
+    const bool has_translucent = !translucent_indices_.empty();
+    if (has_translucent && (frame_flags_ & 1u) == 0u) { // auto-sort translucent polygons by their screen position
+        std::stable_sort(translucent_indices_.begin(), translucent_indices_.end(),
+            [this](uint32_t a, uint32_t b) { return prepared_[a].sort_key < prepared_[b].sort_key; });
+    }
+    const bool need_opaque_id = frame_edges || has_shadow;
+    const bool need_flags = frame_fog || frame_edges || has_shadow;
+    const bool do_post_in_band = !frame_edges;
+    static const uint32_t kAvailableCpus = AvailableCpuCount();
+    const bool split_scanlines = threaded_ && kAvailableCpus >= 4u && total_rows >= 48u;
+
+    if (split_scanlines) {
+        if (!helper_.joinable()) {
+            helper_ = std::thread([this] {
+                std::unique_lock<std::mutex> lock(helper_mutex_);
+                for (;;) {
+                    helper_cv_.wait(lock, [this] { return helper_busy_ || helper_stop_; });
+                    if (helper_stop_) {
+                        return;
+                    }
+                    const uint16_t dc = helper_disp3dcnt_;
+                    const bool wb = helper_w_buffer_;
+                    const bool aa = helper_frame_aa_;
+                    const bool ed = helper_frame_edges_;
+                    const bool fg = helper_frame_fog_;
+                    const bool tr = helper_has_translucent_;
+                    const bool oid = helper_need_opaque_id_;
+                    const bool fl = helper_need_flags_;
+                    const bool dp = helper_do_post_;
+                    lock.unlock();
+                    RenderBand(1, true, dc, wb, aa, ed, fg, tr, oid, fl, dp);
+                    lock.lock();
+                    helper_busy_ = false;
+                    helper_cv_.notify_all();
+                }
+            });
+        }
+        {
+            const std::lock_guard<std::mutex> lock(helper_mutex_);
+            helper_disp3dcnt_ = disp3dcnt;
+            helper_w_buffer_ = w_buffer;
+            helper_frame_aa_ = frame_aa;
+            helper_frame_edges_ = frame_edges;
+            helper_frame_fog_ = frame_fog;
+            helper_has_translucent_ = has_translucent;
+            helper_need_opaque_id_ = need_opaque_id;
+            helper_need_flags_ = need_flags;
+            helper_do_post_ = do_post_in_band;
+            helper_busy_ = true;
+        }
+        helper_cv_.notify_all();
+        RenderBand(0, true, disp3dcnt, w_buffer, frame_aa, frame_edges, frame_fog, has_translucent, need_opaque_id, need_flags,
+            do_post_in_band);
+        {
+            std::unique_lock<std::mutex> lock(helper_mutex_);
+            helper_cv_.wait(lock, [this] { return !helper_busy_; });
+        }
+    } else {
+        RenderBand(0, false, disp3dcnt, w_buffer, frame_aa, frame_edges, frame_fog, has_translucent, need_opaque_id, need_flags,
+            do_post_in_band);
+    }
+
+    if (frame_edges) {
+        MarkEdges();
+        if (frame_fog) {
+            ApplyFogBand(disp3dcnt, 0, false);
+        }
+        ConvertColorBand(0, false);
+    }
+}
+
+
+void Gpu3d::ClearBand(int32_t band, bool split, uint16_t disp3dcnt, bool need_translucent_id, bool need_opaque_id,
+    bool need_flags, bool need_coverage) noexcept {
+    const auto reg16 = [this](uint32_t offset) {
+        return static_cast<uint32_t>(frame_regs_[offset] | (frame_regs_[offset + 1u] << 8u));
+    };
+    const uint32_t clear = reg16(kClearColor) | (reg16(kClearColor + 2u) << 16u);
+    const uint8_t clear_opaque_id = static_cast<uint8_t>((clear >> 24u) & 63u);
+    const bool bitmap_mode = (disp3dcnt & (1u << 14)) != 0u;
+    const uint32_t strip_rows = split ? 16u : kHeight;
+    const uint32_t strip_step = split ? 32u : kHeight;
+    const uint32_t first_strip = split ? static_cast<uint32_t>(band) * 16u : 0u;
+    const uint32_t clear_rgb = PackRgb5(clear);
+    const uint8_t clear_alpha = static_cast<uint8_t>((clear >> 16u) & 31u);
+    const uint32_t clear_depth = Depth15(reg16(kClearDepth) & 0x7FFFu);
+    const uint8_t clear_fog = (clear & 0x8000u) != 0u ? kFog : 0u;
+
+    for (uint32_t y0 = first_strip; y0 < kHeight; y0 += strip_step) {
+        const uint32_t off = y0 * kWidth;
+        const uint32_t count = strip_rows * kWidth;
+        if (need_translucent_id) {
+            std::memset(translucent_id_.data() + off, 0xFF, count);
+        }
+        if (need_coverage) {
+            std::memset(coverage_.data() + off, 0, count);
+        }
+        if (need_opaque_id) {
+            std::memset(opaque_id_.data() + off, clear_opaque_id, count);
+        }
+        if (!bitmap_mode) {
+            if (need_flags) {
+                std::memset(pixel_flags_.data() + off, clear_fog, count);
+            }
+            std::fill_n(rgb6_.data() + off, count, clear_rgb);
+            std::memset(alpha_.data() + off, clear_alpha, count);
+            std::fill_n(depth_.data() + off, count, clear_depth);
+        } else {
+            const uint32_t offset = reg16(kClearImageOffset);
+            const uint8_t* tex = texture_copy_.data();
+            for (uint32_t y = y0; y < y0 + strip_rows; ++y) {
+                const uint32_t src_row = ((y + (offset >> 8u)) & 0xFFu) * 256u;
+                const uint32_t dst_row = y * kWidth;
+                for (uint32_t x = 0u; x < kWidth; ++x) {
+                    const uint32_t texel = (src_row + ((x + offset) & 0xFFu)) * 2u;
+                    const uint16_t color = ReadU16(tex + 0x40000u + texel);
+                    const uint16_t depth = ReadU16(tex + 0x60000u + texel);
+                    const uint32_t pixel = dst_row + x;
+                    rgb6_[pixel] = PackRgb5(color);
+                    alpha_[pixel] = (color & 0x8000u) != 0u ? 31u : 0u;
+                    depth_[pixel] = Depth15(depth & 0x7FFFu);
+                    if (need_flags) {
+                        pixel_flags_[pixel] = (depth & 0x8000u) != 0u ? kFog : 0u;
+                    }
+                }
+            }
+        }
+    }
+}
+
+
+void Gpu3d::DrawPreparedPolygon(const PreparedPolygon& poly, uint16_t disp3dcnt, bool w_buffer, bool frame_aa, bool frame_edges,
+    bool need_opaque_id, bool need_flags, int32_t band, bool split) noexcept {
+    if (!poly.translucent && !poly.wireframe && !w_buffer && !poly.depth_equal && poly.mode == 0u) {
+        if (!frame_aa) {
+            switch (poly.tex.format) {
+            case 0u: DrawOpaquePolygon<0u, false>(poly, frame_edges, need_opaque_id, need_flags, band, split); return;
+            case 2u: DrawOpaquePolygon<2u, false>(poly, frame_edges, need_opaque_id, need_flags, band, split); return;
+            case 3u: DrawOpaquePolygon<3u, false>(poly, frame_edges, need_opaque_id, need_flags, band, split); return;
+            case 4u: DrawOpaquePolygon<4u, false>(poly, frame_edges, need_opaque_id, need_flags, band, split); return;
+            case 5u: DrawOpaquePolygon<5u, false>(poly, frame_edges, need_opaque_id, need_flags, band, split); return;
+            case 7u: DrawOpaquePolygon<7u, false>(poly, frame_edges, need_opaque_id, need_flags, band, split); return;
+            default: break;
+            }
+        } else {
+            switch (poly.tex.format) {
+            case 0u: DrawOpaquePolygon<0u, true>(poly, frame_edges, need_opaque_id, need_flags, band, split); return;
+            case 2u: DrawOpaquePolygon<2u, true>(poly, frame_edges, need_opaque_id, need_flags, band, split); return;
+            case 3u: DrawOpaquePolygon<3u, true>(poly, frame_edges, need_opaque_id, need_flags, band, split); return;
+            case 4u: DrawOpaquePolygon<4u, true>(poly, frame_edges, need_opaque_id, need_flags, band, split); return;
+            case 5u: DrawOpaquePolygon<5u, true>(poly, frame_edges, need_opaque_id, need_flags, band, split); return;
+            case 7u: DrawOpaquePolygon<7u, true>(poly, frame_edges, need_opaque_id, need_flags, band, split); return;
+            default: break;
+            }
+        }
+    }
+    switch (poly.tex.format) {
+    case 0u: DrawGeneralPolygon<0u>(poly, disp3dcnt, w_buffer, frame_aa, frame_edges, need_opaque_id, need_flags, band, split); return;
+    case 1u: DrawGeneralPolygon<1u>(poly, disp3dcnt, w_buffer, frame_aa, frame_edges, need_opaque_id, need_flags, band, split); return;
+    case 2u: DrawGeneralPolygon<2u>(poly, disp3dcnt, w_buffer, frame_aa, frame_edges, need_opaque_id, need_flags, band, split); return;
+    case 3u: DrawGeneralPolygon<3u>(poly, disp3dcnt, w_buffer, frame_aa, frame_edges, need_opaque_id, need_flags, band, split); return;
+    case 4u: DrawGeneralPolygon<4u>(poly, disp3dcnt, w_buffer, frame_aa, frame_edges, need_opaque_id, need_flags, band, split); return;
+    case 5u: DrawGeneralPolygon<5u>(poly, disp3dcnt, w_buffer, frame_aa, frame_edges, need_opaque_id, need_flags, band, split); return;
+    case 6u: DrawGeneralPolygon<6u>(poly, disp3dcnt, w_buffer, frame_aa, frame_edges, need_opaque_id, need_flags, band, split); return;
+    case 7u: DrawGeneralPolygon<7u>(poly, disp3dcnt, w_buffer, frame_aa, frame_edges, need_opaque_id, need_flags, band, split); return;
+    default: return;
+    }
+}
+
+
+template <uint32_t Format, bool FrameAa>
+void Gpu3d::DrawOpaquePolygon(const PreparedPolygon& poly, bool frame_edges, bool need_opaque_id, bool need_flags,
+    int32_t band, bool split) noexcept {
+    const uint8_t uid = static_cast<uint8_t>(poly.id);
+    const uint32_t flat_rgb = static_cast<uint32_t>(poly.flat_r) | (static_cast<uint32_t>(poly.flat_g) << 8u) |
+        (static_cast<uint32_t>(poly.flat_b) << 16u);
+    const int32_t flat_r1 = poly.flat_r + 1;
+    const int32_t flat_g1 = poly.flat_g + 1;
+    const int32_t flat_b1 = poly.flat_b + 1;
+
+    uint32_t* const rgb6_base = rgb6_.data();
+    uint8_t* const alpha_base = alpha_.data();
+    uint32_t* const depth_base = depth_.data();
+    uint8_t* const opaque_id_base = opaque_id_.data();
+    uint8_t* const flags_base = pixel_flags_.data();
+    uint8_t* const coverage_base = coverage_.data();
+    uint32_t* const behind_rgb_base = behind_rgb_.data();
+    uint32_t* const behind_depth_base = behind_depth_.data();
+    uint8_t* const behind_alpha_base = behind_alpha_.data();
+
+    constexpr uint32_t kPalCount = Format == 2u ? 4u : (Format == 3u ? 16u : (Format == 4u ? 256u : 1u));
+    uint32_t pal_rgb[kPalCount];
+    bool use_pal_lut = false;
+    if constexpr (Format == 2u || Format == 3u || Format == 4u) {
+        if (poly.flat_color && (Format != 4u || (poly.row_max - poly.row_min) >= 8)) {
+            use_pal_lut = true;
+            const uint8_t* const pal_data = poly.tex.pal_data;
+            if (poly.flat_white) {
+                for (uint32_t i = 0u; i < kPalCount; ++i) {
+                    pal_rgb[i] = PackRgb5(ReadU16(pal_data + i * 2u));
+                }
+            } else {
+                for (uint32_t i = 0u; i < kPalCount; ++i) {
+                    const uint16_t c = ReadU16(pal_data + i * 2u);
+                    const uint32_t r = static_cast<uint32_t>(((static_cast<int32_t>(kExpand5[c & 31u]) + 1) * flat_r1 - 1) >> 6);
+                    const uint32_t g = static_cast<uint32_t>(((static_cast<int32_t>(kExpand5[(c >> 5u) & 31u]) + 1) * flat_g1 - 1) >> 6);
+                    const uint32_t b = static_cast<uint32_t>(((static_cast<int32_t>(kExpand5[(c >> 10u) & 31u]) + 1) * flat_b1 - 1) >> 6);
+                    pal_rgb[i] = r | (g << 8u) | (b << 16u);
+                }
+            }
+        }
+    }
+
+    int32_t row = poly.row_min;
+    if (split && ((row >> 4) & 1) != band) {
+        row = ((row >> 4) + 1) << 4;
+    }
+    while (row <= poly.row_max) {
+        const int32_t strip_end = split ? std::min(poly.row_max, row | 15) : poly.row_max;
+        for (; row <= strip_end; ++row) {
+        const double center = std::clamp(row + 0.5, poly.top, poly.bottom);
+        ScreenVertex left;
+        ScreenVertex right;
+        if (!FindSpanEndpoints<Format>(poly.screen.data(), poly.count, center, poly.flat_color, false, left, right)) {
+            continue;
+        }
+        int32_t first_column = FrameAa && poly.antialias ? FastFloorToInt(left.x) : FastCeilToInt(left.x - 0.5);
+        int32_t last_column = (FrameAa && poly.antialias ? FastCeilToInt(right.x) : FastCeilToInt(right.x - 0.5)) - 1;
+        if (last_column < first_column) {
+            last_column = first_column;
+        }
+        const int32_t col_start = std::max(first_column, 0);
+        const int32_t col_end = std::min(last_column, static_cast<int32_t>(kWidth) - 1);
+        if (col_start > col_end) {
+            continue;
+        }
+
+        const double span = right.x - left.x;
+        const double inv_span = span > 1e-9 ? 1.0 / span : 0.0;
+        const bool const_w = left.inv_w == right.inv_w;
+        const double span_w = const_w ? 1.0 / left.inv_w : 0.0;
+        const double d_inv_w = right.inv_w - left.inv_w;
+        const double d_depth = right.depth - left.depth;
+        const double d_r = right.r - left.r;
+        const double d_g = right.g - left.g;
+        const double d_b = right.b - left.b;
+        const double d_s = right.s - left.s;
+        const double d_t = right.t - left.t;
+
+        const uint32_t row_offset = static_cast<uint32_t>(row) * kWidth;
+        uint32_t* const rgb6_row = rgb6_base + row_offset;
+        uint8_t* const alpha_row = alpha_base + row_offset;
+        uint32_t* const depth_row = depth_base + row_offset;
+        uint8_t* const opaque_id_row = opaque_id_base + row_offset;
+        uint8_t* const flags_row = flags_base + row_offset;
+        uint8_t* const coverage_row = coverage_base + row_offset;
+        uint32_t* const behind_rgb_row = behind_rgb_base + row_offset;
+        uint32_t* const behind_depth_row = behind_depth_base + row_offset;
+        uint8_t* const behind_alpha_row = behind_alpha_base + row_offset;
+
+        const bool row_outline = frame_edges && (row == poly.first_row || row == poly.last_row);
+#ifdef EMUGBDS_GPU3D_SSE2
+        const __m128d v_left_st = _mm_set_pd(left.t, left.s);
+        const __m128d v_d_st = _mm_set_pd(d_t, d_s);
+#endif
+        if constexpr (Format == 2u || Format == 3u || Format == 4u) {
+            if (use_pal_lut && !need_opaque_id && !need_flags) {
+                const uint8_t* const tex_data = poly.tex.tex_data;
+                const uint32_t tex_base = poly.tex.base;
+                const uint32_t width_shift = poly.tex.width_shift;
+                const int32_t width_mask = poly.tex.width_mask;
+                const int32_t height_mask = poly.tex.height_mask;
+                const uint8_t wrap_s = poly.tex.wrap_s;
+                const uint8_t wrap_t = poly.tex.wrap_t;
+                const bool transparent0 = poly.tex.transparent0;
+                const auto sample_idx = [&](int32_t u, int32_t v) noexcept -> uint32_t {
+                    const uint32_t texel = static_cast<uint32_t>((v << width_shift) + u);
+                    if constexpr (Format == 2u) {
+                        return (tex_data[(tex_base + (texel >> 2u)) & 0x7FFFFu] >> ((texel & 3u) * 2u)) & 3u;
+                    } else if constexpr (Format == 3u) {
+                        return (tex_data[(tex_base + (texel >> 1u)) & 0x7FFFFu] >> ((texel & 1u) * 4u)) & 15u;
+                    } else {
+                        return tex_data[(tex_base + texel) & 0x7FFFFu];
+                    }
+                };
+                const auto draw_edge = [&](int32_t column) noexcept {
+                    const double t = Clamp01((static_cast<double>(column) + 0.5 - left.x) * inv_span);
+                    const uint32_t depth = static_cast<uint32_t>(left.depth + d_depth * t);
+                    const bool depth_ok = depth < depth_row[column];
+                    bool behind_edge = false;
+                    if (!depth_ok) {
+                        if constexpr (!FrameAa) {
+                            return;
+                        } else {
+                            if (coverage_row[column] == 0u || depth >= behind_depth_row[column]) {
+                                return;
+                            }
+                            behind_edge = true;
+                        }
+                    }
+                    const double w = const_w ? span_w : 1.0 / (left.inv_w + d_inv_w * t);
+                    int32_t fs, ft;
+#ifdef EMUGBDS_GPU3D_SSE2
+                    FloorPair(v_left_st, v_d_st, t, w, fs, ft);
+#else
+                    fs = FastFloorToInt((left.s + d_s * t) * w);
+                    ft = FastFloorToInt((left.t + d_t * t) * w);
+#endif
+                    const int32_t u = WrapCoord(fs >> 4, width_mask, wrap_s);
+                    const int32_t v = WrapCoord(ft >> 4, height_mask, wrap_t);
+                    const uint32_t index = sample_idx(u, v);
+                    if (transparent0 && index == 0u) {
+                        return;
+                    }
+                    const uint32_t rgb = pal_rgb[index];
+                    if constexpr (FrameAa) {
+                        if (behind_edge) {
+                            behind_rgb_row[column] = rgb;
+                            behind_depth_row[column] = depth;
+                            behind_alpha_row[column] = 31u;
+                            return;
+                        }
+                        if (poly.antialias) {
+                            const double coverage = Clamp01(
+                                std::min(static_cast<double>(column + 1), right.x) - std::max(static_cast<double>(column), left.x));
+                            if (coverage < 1.0) {
+                                behind_rgb_row[column] = rgb6_row[column];
+                                behind_depth_row[column] = depth_row[column];
+                                behind_alpha_row[column] = alpha_row[column];
+                                coverage_row[column] = CoverageByte(coverage);
+                            } else {
+                                coverage_row[column] = 0u;
+                            }
+                        } else {
+                            coverage_row[column] = 0u;
+                        }
+                    }
+                    rgb6_row[column] = rgb;
+                    alpha_row[column] = 31u;
+                    depth_row[column] = depth;
+                };
+                if (col_start == first_column) {
+                    draw_edge(col_start);
+                }
+                const int32_t in_start = col_start == first_column ? col_start + 1 : col_start;
+                const int32_t in_end = col_end == last_column ? col_end - 1 : col_end;
+                if (in_start <= in_end) {
+                    const bool both_repeat = wrap_s == 1u && wrap_t == 1u;
+                    int32_t column = in_start;
+#ifdef EMUGBDS_GPU3D_SSE2
+                    if (column + 1 <= in_end) {
+                        const __m128d v_left_x = _mm_set1_pd(left.x);
+                        const __m128d v_inv_span = _mm_set1_pd(inv_span);
+                        const __m128d v_left_depth = _mm_set1_pd(left.depth);
+                        const __m128d v_d_depth = _mm_set1_pd(d_depth);
+                        const __m128d v_left_inv_w = _mm_set1_pd(left.inv_w);
+                        const __m128d v_d_inv_w = _mm_set1_pd(d_inv_w);
+                        const __m128d v_left_s = _mm_set1_pd(left.s);
+                        const __m128d v_d_s = _mm_set1_pd(d_s);
+                        const __m128d v_left_t = _mm_set1_pd(left.t);
+                        const __m128d v_d_t = _mm_set1_pd(d_t);
+                        const __m128d v_one = _mm_set1_pd(1.0);
+                        const __m128d v_two = _mm_set1_pd(2.0);
+                        const __m128d v_span_w = _mm_set1_pd(span_w);
+                        __m128d v_col = _mm_set_pd(static_cast<double>(column) + 1.5, static_cast<double>(column) + 0.5);
+                        const auto write_pix = [&](int32_t col, uint32_t d, int32_t fs, int32_t ft, bool ok, bool beh) noexcept {
+                            if (ok) {
+                                const int32_t u = both_repeat ? ((fs >> 4) & width_mask) : WrapCoord(fs >> 4, width_mask, wrap_s);
+                                const int32_t v = both_repeat ? ((ft >> 4) & height_mask) : WrapCoord(ft >> 4, height_mask, wrap_t);
+                                const uint32_t index = sample_idx(u, v);
+                                if (!(transparent0 && index == 0u)) {
+                                    rgb6_row[col] = pal_rgb[index];
+                                    alpha_row[col] = 31u;
+                                    depth_row[col] = d;
+                                    if constexpr (FrameAa) {
+                                        coverage_row[col] = 0u;
+                                    }
+                                }
+                            } else if constexpr (FrameAa) {
+                                if (beh) {
+                                    const int32_t u = both_repeat ? ((fs >> 4) & width_mask) : WrapCoord(fs >> 4, width_mask, wrap_s);
+                                    const int32_t v = both_repeat ? ((ft >> 4) & height_mask) : WrapCoord(ft >> 4, height_mask, wrap_t);
+                                    const uint32_t index = sample_idx(u, v);
+                                    if (!(transparent0 && index == 0u)) {
+                                        behind_rgb_row[col] = pal_rgb[index];
+                                        behind_depth_row[col] = d;
+                                        behind_alpha_row[col] = 31u;
+                                    }
+                                }
+                            }
+                        };
+                        for (; column + 1 <= in_end; column += 2, v_col = _mm_add_pd(v_col, v_two)) {
+                            const __m128d vt = _mm_mul_pd(_mm_sub_pd(v_col, v_left_x), v_inv_span);
+                            const __m128i vd = _mm_cvttpd_epi32(_mm_add_pd(v_left_depth, _mm_mul_pd(v_d_depth, vt)));
+                            const uint32_t d0 = static_cast<uint32_t>(_mm_cvtsi128_si32(vd));
+                            const uint32_t d1 = static_cast<uint32_t>(_mm_cvtsi128_si32(_mm_srli_si128(vd, 4)));
+                            const bool ok0 = d0 < depth_row[column];
+                            const bool ok1 = d1 < depth_row[column + 1];
+                            const bool beh0 = FrameAa && !ok0 && coverage_row[column] != 0u && d0 < behind_depth_row[column];
+                            const bool beh1 = FrameAa && !ok1 && coverage_row[column + 1] != 0u && d1 < behind_depth_row[column + 1];
+                            if (!(ok0 || ok1 || beh0 || beh1)) {
+                                continue;
+                            }
+                            const __m128d vw = const_w ? v_span_w : _mm_div_pd(v_one, _mm_add_pd(v_left_inv_w, _mm_mul_pd(v_d_inv_w, vt)));
+                            const __m128d vs = _mm_mul_pd(_mm_add_pd(v_left_s, _mm_mul_pd(v_d_s, vt)), vw);
+                            const __m128d vtv = _mm_mul_pd(_mm_add_pd(v_left_t, _mm_mul_pd(v_d_t, vt)), vw);
+                            int32_t fs0, fs1, ft0, ft1;
+                            Floor2(vs, fs0, fs1);
+                            Floor2(vtv, ft0, ft1);
+                            write_pix(column, d0, fs0, ft0, ok0, beh0);
+                            write_pix(column + 1, d1, fs1, ft1, ok1, beh1);
+                        }
+                    }
+#endif
+                    double col_center = static_cast<double>(column) + 0.5;
+                    for (; column <= in_end; ++column, col_center += 1.0) {
+                        const double t = (col_center - left.x) * inv_span;
+                        const uint32_t depth = static_cast<uint32_t>(left.depth + d_depth * t);
+                        if (depth >= depth_row[column]) {
+                            if constexpr (FrameAa) {
+                                if (coverage_row[column] != 0u && depth < behind_depth_row[column]) {
+                                    const double w = const_w ? span_w : 1.0 / (left.inv_w + d_inv_w * t);
+                                    int32_t fs, ft;
+#ifdef EMUGBDS_GPU3D_SSE2
+                                    FloorPair(v_left_st, v_d_st, t, w, fs, ft);
+#else
+                                    fs = FastFloorToInt((left.s + d_s * t) * w);
+                                    ft = FastFloorToInt((left.t + d_t * t) * w);
+#endif
+                                    const int32_t u = both_repeat ? ((fs >> 4) & width_mask) : WrapCoord(fs >> 4, width_mask, wrap_s);
+                                    const int32_t v = both_repeat ? ((ft >> 4) & height_mask) : WrapCoord(ft >> 4, height_mask, wrap_t);
+                                    const uint32_t index = sample_idx(u, v);
+                                    if (!(transparent0 && index == 0u)) {
+                                        behind_rgb_row[column] = pal_rgb[index];
+                                        behind_depth_row[column] = depth;
+                                        behind_alpha_row[column] = 31u;
+                                    }
+                                }
+                            }
+                            continue;
+                        }
+                        const double w = const_w ? span_w : 1.0 / (left.inv_w + d_inv_w * t);
+                        int32_t fs, ft;
+#ifdef EMUGBDS_GPU3D_SSE2
+                        FloorPair(v_left_st, v_d_st, t, w, fs, ft);
+#else
+                        fs = FastFloorToInt((left.s + d_s * t) * w);
+                        ft = FastFloorToInt((left.t + d_t * t) * w);
+#endif
+                        const int32_t u = both_repeat ? ((fs >> 4) & width_mask) : WrapCoord(fs >> 4, width_mask, wrap_s);
+                        const int32_t v = both_repeat ? ((ft >> 4) & height_mask) : WrapCoord(ft >> 4, height_mask, wrap_t);
+                        const uint32_t index = sample_idx(u, v);
+                        if (transparent0 && index == 0u) {
+                            continue;
+                        }
+                        rgb6_row[column] = pal_rgb[index];
+                        alpha_row[column] = 31u;
+                        depth_row[column] = depth;
+                        if constexpr (FrameAa) {
+                            coverage_row[column] = 0u;
+                        }
+                    }
+                }
+                if (col_end == last_column && col_end >= in_start) { // not already drawn as the left edge
+                    draw_edge(col_end);
+                }
+                continue;
+            }
+        }
+        double col_center = static_cast<double>(col_start) + 0.5;
+        for (int32_t column = col_start; column <= col_end; ++column, col_center += 1.0) {
+            const double t = Clamp01((col_center - left.x) * inv_span);
+            const uint32_t depth = static_cast<uint32_t>(left.depth + d_depth * t);
+            const bool depth_ok = depth < depth_row[column];
+            bool behind_edge = false;
+            if (!depth_ok) {
+                if constexpr (!FrameAa) {
+                    continue;
+                } else {
+                    if (coverage_row[column] == 0u || depth >= behind_depth_row[column]) {
+                        continue;
+                    }
+                    behind_edge = true;
+                }
+            }
+
+            uint32_t rgb;
+            if constexpr (Format == 0u) {
+                if (poly.flat_color) {
+                    rgb = flat_rgb;
+                } else {
+                    const double w = const_w ? span_w : 1.0 / (left.inv_w + d_inv_w * t);
+                    const int32_t red = Clamp63(static_cast<int32_t>((left.r + d_r * t) * w + 0.5));
+                    const int32_t green = Clamp63(static_cast<int32_t>((left.g + d_g * t) * w + 0.5));
+                    const int32_t blue = Clamp63(static_cast<int32_t>((left.b + d_b * t) * w + 0.5));
+                    rgb = static_cast<uint32_t>(red) | (static_cast<uint32_t>(green) << 8u) | (static_cast<uint32_t>(blue) << 16u);
+                }
+            } else {
+                const double w = const_w ? span_w : 1.0 / (left.inv_w + d_inv_w * t);
+                int32_t fs, ft;
+#ifdef EMUGBDS_GPU3D_SSE2
+                FloorPair(v_left_st, v_d_st, t, w, fs, ft);
+#else
+                fs = FastFloorToInt((left.s + d_s * t) * w);
+                ft = FastFloorToInt((left.t + d_t * t) * w);
+#endif
+                const int32_t u = WrapCoord(fs >> 4, poly.tex.width_mask, poly.tex.wrap_s);
+                const int32_t v = WrapCoord(ft >> 4, poly.tex.height_mask, poly.tex.wrap_t);
+                int32_t tr, tg, tb, ta;
+                SampleTexel<Format>(poly.tex, u, v, tr, tg, tb, ta);
+                if (ta == 0) {
+                    continue;
+                }
+                int32_t red, green, blue;
+                if (poly.flat_white) {
+                    red = tr;
+                    green = tg;
+                    blue = tb;
+                } else if (poly.flat_color) {
+                    red = ((tr + 1) * flat_r1 - 1) >> 6;
+                    green = ((tg + 1) * flat_g1 - 1) >> 6;
+                    blue = ((tb + 1) * flat_b1 - 1) >> 6;
+                } else {
+                    const int32_t vr = Clamp63(static_cast<int32_t>((left.r + d_r * t) * w + 0.5));
+                    const int32_t vg = Clamp63(static_cast<int32_t>((left.g + d_g * t) * w + 0.5));
+                    const int32_t vb = Clamp63(static_cast<int32_t>((left.b + d_b * t) * w + 0.5));
+                    red = ((tr + 1) * (vr + 1) - 1) >> 6;
+                    green = ((tg + 1) * (vg + 1) - 1) >> 6;
+                    blue = ((tb + 1) * (vb + 1) - 1) >> 6;
+                }
+                rgb = static_cast<uint32_t>(red) | (static_cast<uint32_t>(green) << 8u) | (static_cast<uint32_t>(blue) << 16u);
+            }
+
+            if constexpr (FrameAa) {
+                if (behind_edge) {
+                    behind_rgb_row[column] = rgb;
+                    behind_depth_row[column] = depth;
+                    behind_alpha_row[column] = 31u;
+                    continue;
+                }
+                if (poly.antialias && (column == first_column || column == last_column)) {
+                    const double coverage = Clamp01(
+                        std::min(static_cast<double>(column + 1), right.x) - std::max(static_cast<double>(column), left.x));
+                    if (coverage < 1.0) {
+                        behind_rgb_row[column] = rgb6_row[column];
+                        behind_depth_row[column] = depth_row[column];
+                        behind_alpha_row[column] = alpha_row[column];
+                        coverage_row[column] = CoverageByte(coverage);
+                    } else {
+                        coverage_row[column] = 0u;
+                    }
+                } else {
+                    coverage_row[column] = 0u;
+                }
+            }
+            rgb6_row[column] = rgb;
+            alpha_row[column] = 31u;
+            depth_row[column] = depth;
+            if (need_opaque_id) {
+                opaque_id_row[column] = uid;
+            }
+            if (need_flags) {
+                const bool outline = frame_edges && (row_outline || column == first_column || column == last_column);
+                flags_row[column] = static_cast<uint8_t>(poly.fog | (outline ? kEdge : 0u));
+            }
+        }
+        }
+        row += 16;
+    }
+}
+
+
+template <uint32_t Format>
+void Gpu3d::DrawGeneralPolygon(const PreparedPolygon& poly, uint16_t disp3dcnt, bool w_buffer, bool frame_aa, bool frame_edges,
+    bool need_opaque_id, bool need_flags, int32_t band, bool split) noexcept {
     const bool highlight = (disp3dcnt & 2u) != 0u;
     const int32_t alpha_ref = (disp3dcnt & 4u) != 0u ? frame_regs_[kAlphaTestRef] & 31 : 0;
     const bool blending = (disp3dcnt & 8u) != 0u;
-    const bool depth_equal = (attr & (1u << 14)) != 0u;
-    const bool update_translucent_depth = (attr & (1u << 11)) != 0u;
-    const bool shadow = mode == 3u;
-    const uint8_t fog = (attr & (1u << 15)) != 0u ? kFog : 0u;
-    const bool antialias = (disp3dcnt & (1u << 4)) != 0u && !wireframe && !polygon.translucent;
+    const uint8_t uid = static_cast<uint8_t>(poly.id);
 
-    int32_t first_row = static_cast<int32_t>(std::ceil(top - 0.5));
-    int32_t last_row = static_cast<int32_t>(std::ceil(bottom - 0.5)) - 1;
-    if (last_row < first_row) { // flat polygon or horizontal line: one row
-        first_row = last_row = static_cast<int32_t>(std::floor((top + bottom) / 2.0));
+    uint32_t* const rgb6_base = rgb6_.data();
+    uint8_t* const alpha_base = alpha_.data();
+    uint32_t* const depth_base = depth_.data();
+    int8_t* const translucent_id_base = translucent_id_.data();
+    uint8_t* const opaque_id_base = opaque_id_.data();
+    uint8_t* const flags_base = pixel_flags_.data();
+    uint8_t* const coverage_base = coverage_.data();
+    uint32_t* const behind_rgb_base = behind_rgb_.data();
+    uint32_t* const behind_depth_base = behind_depth_.data();
+    uint8_t* const behind_alpha_base = behind_alpha_.data();
+
+    int32_t row = poly.row_min;
+    if (split && ((row >> 4) & 1) != band) {
+        row = ((row >> 4) + 1) << 4;
     }
-    for (int32_t row = std::max(first_row, 0); row <= std::min(last_row, static_cast<int32_t>(kHeight) - 1); ++row) {
-        const double center = std::clamp(row + 0.5, top, bottom);
-        // Where the polygon's edges cross this row: the left-most and right-most crossings.
+    while (row <= poly.row_max) {
+        const int32_t strip_end = split ? std::min(poly.row_max, row | 15) : poly.row_max;
+        for (; row <= strip_end; ++row) {
+        const double center = std::clamp(row + 0.5, poly.top, poly.bottom);
         ScreenVertex left;
         ScreenVertex right;
-        bool found = false;
-        const auto take = [&](const ScreenVertex& point) {
-            if (!found || point.x < left.x) {
-                left = point;
-            }
-            if (!found || point.x > right.x) {
-                right = point;
-            }
-            found = true;
-        };
-        for (uint32_t i = 0u; i < polygon.count; ++i) {
-            const ScreenVertex& a = screen[i];
-            const ScreenVertex& b = screen[(i + 1u) % polygon.count];
-            if (a.y == b.y) {
-                if (a.y == center) { // an edge lying on the row: both ends
-                    take(a);
-                    take(b);
-                }
-            } else if ((a.y <= center && center <= b.y) || (b.y <= center && center <= a.y)) {
-                take(Lerp(a, b, (center - a.y) / (b.y - a.y)));
-            }
-        }
-        if (!found) {
+        if (!FindSpanEndpoints<Format>(poly.screen.data(), poly.count, center, poly.flat_color, w_buffer, left, right)) {
             continue;
         }
-        // Pixels whose centre is inside; anti-aliased polygons also take partly covered end pixels.
-        int32_t first_column = static_cast<int32_t>(antialias ? std::floor(left.x) : std::ceil(left.x - 0.5));
-        int32_t last_column = static_cast<int32_t>(antialias ? std::ceil(right.x) : std::ceil(right.x - 0.5)) - 1;
+        int32_t first_column = poly.antialias ? FastFloorToInt(left.x) : FastCeilToInt(left.x - 0.5);
+        int32_t last_column = (poly.antialias ? FastCeilToInt(right.x) : FastCeilToInt(right.x - 0.5)) - 1;
         if (last_column < first_column) {
-            last_column = first_column; // lines and dots still cover a pixel
+            last_column = first_column;
         }
+        const int32_t col_start = std::max(first_column, 0);
+        const int32_t col_end = std::min(last_column, static_cast<int32_t>(kWidth) - 1);
+        if (col_start > col_end) {
+            continue;
+        }
+
         const double span = right.x - left.x;
         const double inv_span = span > 1e-9 ? 1.0 / span : 0.0;
-        for (int32_t column = std::max(first_column, 0); column <= std::min(last_column, static_cast<int32_t>(kWidth) - 1); ++column) {
-            if (wireframe && column != first_column && column != last_column && row != first_row && row != last_row) {
-                continue; // wire-frame polygons draw only their outline
+        const bool const_w = left.inv_w == right.inv_w;
+        const double span_w = const_w ? 1.0 / left.inv_w : 0.0;
+        const double d_inv_w = right.inv_w - left.inv_w;
+        const double d_depth = right.depth - left.depth;
+        const double d_r = right.r - left.r;
+        const double d_g = right.g - left.g;
+        const double d_b = right.b - left.b;
+        const double d_s = right.s - left.s;
+        const double d_t = right.t - left.t;
+
+        const uint32_t row_offset = static_cast<uint32_t>(row) * kWidth;
+        uint32_t* const rgb6_row = rgb6_base + row_offset;
+        uint8_t* const alpha_row = alpha_base + row_offset;
+        uint32_t* const depth_row = depth_base + row_offset;
+        int8_t* const translucent_id_row = translucent_id_base + row_offset;
+        uint8_t* const opaque_id_row = opaque_id_base + row_offset;
+        uint8_t* const flags_row = flags_base + row_offset;
+        uint8_t* const coverage_row = coverage_base + row_offset;
+        uint32_t* const behind_rgb_row = behind_rgb_base + row_offset;
+        uint32_t* const behind_depth_row = behind_depth_base + row_offset;
+        uint8_t* const behind_alpha_row = behind_alpha_base + row_offset;
+
+        const bool row_outline = row == poly.first_row || row == poly.last_row;
+        const bool early_translucent_id = poly.vertex_alpha < 31 && poly.mode == 0u && !poly.shadow;
+#ifdef EMUGBDS_GPU3D_SSE2
+        const __m128d v_left_st = _mm_set_pd(left.t, left.s);
+        const __m128d v_d_st = _mm_set_pd(d_t, d_s);
+#endif
+        double col_center = static_cast<double>(col_start) + 0.5;
+        for (int32_t column = col_start; column <= col_end; ++column, col_center += 1.0) {
+            if (poly.wireframe && !row_outline && column != first_column && column != last_column) {
+                continue;
             }
-            const double t = std::clamp((column + 0.5 - left.x) * inv_span, 0.0, 1.0);
-            const auto at = [t](double from, double to) { return from + (to - from) * t; };
-            // Depth first: most of the work below is only needed for pixels that pass.
-            const double w = 1.0 / at(left.inv_w, right.inv_w);
-            const uint32_t depth = w_buffer ? static_cast<uint32_t>(std::clamp(w, 0.0, 16777215.0))
-                                            : static_cast<uint32_t>(at(left.depth, right.depth));
-            const uint32_t pixel = static_cast<uint32_t>(row) * kWidth + static_cast<uint32_t>(column);
-            const bool depth_ok = depth_equal ? (depth > depth_[pixel] ? depth - depth_[pixel] : depth_[pixel] - depth) <= 0x200u
-                                              : depth < depth_[pixel];
-            if (shadow) {
-                // GBATEK "DS 3D Shadow Polygons": ID 0 marks the stencil where it is in front; other IDs
-                // draw where the stencil is clear (clearing it) and over polygons with another ID.
-                uint8_t& flags = pixel_flags_[pixel];
-                if (id == 0) {
-                    flags = static_cast<uint8_t>(depth_ok ? flags | kStencil : flags);
+            if (early_translucent_id && translucent_id_row[column] == poly.id) {
+                continue;
+            }
+            const double t = Clamp01((col_center - left.x) * inv_span);
+            double w = 0.0;
+            uint32_t depth;
+            if (w_buffer) {
+                w = const_w ? span_w : 1.0 / (left.inv_w + d_inv_w * t);
+                depth = static_cast<uint32_t>(std::clamp(w, 0.0, 16777215.0));
+            } else {
+                depth = static_cast<uint32_t>(left.depth + d_depth * t);
+            }
+            const uint32_t cur_depth = depth_row[column];
+            const bool depth_ok = poly.depth_equal
+                ? (depth > cur_depth ? depth - cur_depth : cur_depth - depth) <= 0x200u
+                : depth < cur_depth;
+            if (poly.shadow) {
+                uint8_t& flags = flags_row[column];
+                if (poly.id == 0) {
+                    if (depth_ok) {
+                        flags = static_cast<uint8_t>(flags | kStencil);
+                    }
                     continue;
                 }
                 if ((flags & kStencil) != 0u) {
                     flags = static_cast<uint8_t>(flags & ~kStencil);
                     continue;
                 }
-                if (opaque_id_[pixel] == static_cast<uint8_t>(id)) {
+                if (opaque_id_row[column] == uid) {
                     continue;
                 }
             }
-            // Behind an anti-aliased edge, an opaque pixel can still become the surface the edge mixes with.
-            const bool behind_edge = !depth_ok && !polygon.translucent && !shadow && coverage_[pixel] != 0u &&
-                depth < behind_depth_[pixel];
+            const bool behind_edge = !depth_ok && frame_aa && !poly.translucent && !poly.shadow &&
+                coverage_row[column] != 0u && depth < behind_depth_row[column];
             if (!depth_ok && !behind_edge) {
                 continue;
             }
 
-            const double vertex_red = at(left.r, right.r) * w;
-            int32_t red = std::clamp(static_cast<int32_t>(vertex_red + 0.5), 0, 63);
-            int32_t green = std::clamp(static_cast<int32_t>(at(left.g, right.g) * w + 0.5), 0, 63);
-            int32_t blue = std::clamp(static_cast<int32_t>(at(left.b, right.b) * w + 0.5), 0, 63);
-            int32_t alpha = vertex_alpha;
-            if (mode == 2u) { // toon/highlight: red indexes the toon table
+            if (!w_buffer && (!poly.flat_color || Format != 0u)) {
+                w = const_w ? span_w : 1.0 / (left.inv_w + d_inv_w * t);
+            }
+            int32_t red, green, blue;
+            if (poly.flat_color) {
+                red = poly.flat_r;
+                green = poly.flat_g;
+                blue = poly.flat_b;
+            } else {
+                red = Clamp63(static_cast<int32_t>((left.r + d_r * t) * w + 0.5));
+                green = Clamp63(static_cast<int32_t>((left.g + d_g * t) * w + 0.5));
+                blue = Clamp63(static_cast<int32_t>((left.b + d_b * t) * w + 0.5));
+            }
+            int32_t alpha = poly.vertex_alpha;
+            int32_t toon_r = 0, toon_g = 0, toon_b = 0;
+            if (poly.mode == 2u) {
                 const uint32_t entry = kToonTable + static_cast<uint32_t>(red >> 1) * 2u;
                 const uint32_t toon = frame_regs_[entry] | (frame_regs_[entry + 1u] << 8u);
-                const int32_t toon_r = Expand5(toon & 31u);
-                const int32_t toon_g = Expand5((toon >> 5u) & 31u);
-                const int32_t toon_b = Expand5((toon >> 10u) & 31u);
+                toon_r = kExpand5[toon & 31u];
+                toon_g = kExpand5[(toon >> 5u) & 31u];
+                toon_b = kExpand5[(toon >> 10u) & 31u];
                 red = toon_r;
                 green = toon_g;
                 blue = toon_b;
             }
-            if (textured) {
-                int32_t tr = 0, tg = 0, tb = 0, ta = 0;
-                TexelColor(polygon, static_cast<int32_t>(std::floor(at(left.s, right.s) * w)),
-                    static_cast<int32_t>(std::floor(at(left.t, right.t) * w)), tr, tg, tb, ta);
-                if (mode == 1u) { // decal
+            if constexpr (Format != 0u) {
+                int32_t fs, ft;
+#ifdef EMUGBDS_GPU3D_SSE2
+                FloorPair(v_left_st, v_d_st, t, w, fs, ft);
+#else
+                fs = FastFloorToInt((left.s + d_s * t) * w);
+                ft = FastFloorToInt((left.t + d_t * t) * w);
+#endif
+                const int32_t u = WrapCoord(fs >> 4, poly.tex.width_mask, poly.tex.wrap_s);
+                const int32_t v = WrapCoord(ft >> 4, poly.tex.height_mask, poly.tex.wrap_t);
+                int32_t tr, tg, tb, ta;
+                SampleTexel<Format>(poly.tex, u, v, tr, tg, tb, ta);
+                if (poly.mode == 1u) { // decal
                     if (ta == 31) {
                         red = tr;
                         green = tg;
@@ -445,101 +1315,128 @@ void Gpu3d::DrawPolygon(const Polygon& polygon, uint16_t disp3dcnt, bool w_buffe
                         green = (tg * ta + green * (31 - ta)) / 31;
                         blue = (tb * ta + blue * (31 - ta)) / 31;
                     }
-                } else { // modulation, and toon/highlight with the table colour
-                    red = ((tr + 1) * (red + 1) - 1) / 64;
-                    green = ((tg + 1) * (green + 1) - 1) / 64;
-                    blue = ((tb + 1) * (blue + 1) - 1) / 64;
-                    alpha = ((ta + 1) * (alpha + 1) - 1) / 32;
+                } else {
+                    if (poly.mode == 0u && poly.flat_white) {
+                        red = tr;
+                        green = tg;
+                        blue = tb;
+                    } else {
+                        red = ((tr + 1) * (red + 1) - 1) >> 6;
+                        green = ((tg + 1) * (green + 1) - 1) >> 6;
+                        blue = ((tb + 1) * (blue + 1) - 1) >> 6;
+                    }
+                    alpha = ((ta + 1) * (alpha + 1) - 1) >> 5;
                 }
             }
-            if (mode == 2u && highlight) { // highlight shading adds the table colour once more
-                const uint32_t entry = kToonTable + static_cast<uint32_t>(std::clamp(static_cast<int32_t>(vertex_red + 0.5), 0, 63) >> 1) * 2u;
-                const uint32_t toon = frame_regs_[entry] | (frame_regs_[entry + 1u] << 8u);
-                red = std::min(red + Expand5(toon & 31u), 63);
-                green = std::min(green + Expand5((toon >> 5u) & 31u), 63);
-                blue = std::min(blue + Expand5((toon >> 10u) & 31u), 63);
+            if (poly.mode == 2u && highlight) {
+                red = std::min(red + toon_r, 63);
+                green = std::min(green + toon_g, 63);
+                blue = std::min(blue + toon_b, 63);
             }
             if (alpha <= alpha_ref || alpha == 0) {
-                continue; // alpha test (alpha 0 is never drawn)
+                continue;
             }
             const uint32_t rgb = static_cast<uint32_t>(red) | (static_cast<uint32_t>(green) << 8u) | (static_cast<uint32_t>(blue) << 16u);
             if (behind_edge) {
                 if (alpha == 31) {
-                    behind_rgb_[pixel] = rgb;
-                    behind_depth_[pixel] = depth;
-                    behind_alpha_[pixel] = 31u;
+                    behind_rgb_row[column] = rgb;
+                    behind_depth_row[column] = depth;
+                    behind_alpha_row[column] = 31u;
                 }
                 continue;
             }
             if (alpha < 31) {
-                if (translucent_id_[pixel] == id) {
-                    continue; // a translucent polygon does not blend twice over its own ID
+                if (translucent_id_row[column] == poly.id) {
+                    continue;
                 }
-                const uint32_t old_alpha = alpha5_[pixel];
+                const uint32_t old_alpha = alpha_row[column];
                 if (blending && old_alpha != 0u) {
-                    const uint32_t old = rgb6_[pixel];
-                    uint32_t mixed = 0u;
-                    for (uint32_t shift = 0u; shift < 24u; shift += 8u) {
-                        const uint32_t channel = (((rgb >> shift) & 0x3Fu) * static_cast<uint32_t>(alpha + 1) +
-                                                     ((old >> shift) & 0x3Fu) * static_cast<uint32_t>(31 - alpha)) / 32u;
-                        mixed |= channel << shift;
-                    }
-                    rgb6_[pixel] = mixed;
-                    alpha5_[pixel] = static_cast<uint8_t>(std::max<uint32_t>(static_cast<uint32_t>(alpha), old_alpha));
+                    const uint32_t old = rgb6_row[column];
+                    const uint32_t a1 = static_cast<uint32_t>(alpha + 1);
+                    const uint32_t a2 = static_cast<uint32_t>(31 - alpha);
+                    const uint32_t mr = (static_cast<uint32_t>(red) * a1 + (old & 0x3Fu) * a2) >> 5u;
+                    const uint32_t mg = (static_cast<uint32_t>(green) * a1 + ((old >> 8u) & 0x3Fu) * a2) >> 5u;
+                    const uint32_t mb = (static_cast<uint32_t>(blue) * a1 + ((old >> 16u) & 0x3Fu) * a2) >> 5u;
+                    rgb6_row[column] = mr | (mg << 8u) | (mb << 16u);
+                    alpha_row[column] = static_cast<uint8_t>(std::max<uint32_t>(static_cast<uint32_t>(alpha), old_alpha));
                 } else {
-                    rgb6_[pixel] = rgb;
-                    alpha5_[pixel] = static_cast<uint8_t>(alpha);
+                    rgb6_row[column] = rgb;
+                    alpha_row[column] = static_cast<uint8_t>(alpha);
                 }
-                if (update_translucent_depth) {
-                    depth_[pixel] = depth;
+                if (poly.update_translucent_depth) {
+                    depth_row[column] = depth;
                 }
-                translucent_id_[pixel] = id;
-                pixel_flags_[pixel] = static_cast<uint8_t>(pixel_flags_[pixel] & (fog | kEdge | kStencil)); // fog is ANDed
+                translucent_id_row[column] = poly.id;
+                if (need_flags) {
+                    flags_row[column] = static_cast<uint8_t>(flags_row[column] & (poly.fog | kEdge | kStencil));
+                }
             } else {
-                // Anti-aliasing: an edge pixel keeps how much of it is covered and what is behind it.
-                const double coverage = antialias
-                    ? std::clamp(std::min(column + 1.0, right.x) - std::max(static_cast<double>(column), left.x), 0.0, 1.0)
-                    : 1.0;
-                if (coverage < 1.0) {
-                    // What was there becomes the surface behind: the background, or the polygon on the
-                    // other side of a shared edge (which also only partly covers this pixel).
-                    behind_rgb_[pixel] = rgb6_[pixel];
-                    behind_depth_[pixel] = depth_[pixel];
-                    behind_alpha_[pixel] = alpha5_[pixel];
-                    coverage_[pixel] = static_cast<uint8_t>(std::clamp(std::lround(coverage * 255.0), 1L, 254L));
-                } else {
-                    coverage_[pixel] = 0u;
+                if (frame_aa) {
+                    if (poly.antialias && (column == first_column || column == last_column)) {
+                        const double coverage = Clamp01(
+                            std::min(static_cast<double>(column + 1), right.x) - std::max(static_cast<double>(column), left.x));
+                        if (coverage < 1.0) {
+                            behind_rgb_row[column] = rgb6_row[column];
+                            behind_depth_row[column] = depth_row[column];
+                            behind_alpha_row[column] = alpha_row[column];
+                            coverage_row[column] = CoverageByte(coverage);
+                        } else {
+                            coverage_row[column] = 0u;
+                        }
+                    } else {
+                        coverage_row[column] = 0u;
+                    }
                 }
-                rgb6_[pixel] = rgb;
-                alpha5_[pixel] = 31u;
-                depth_[pixel] = depth;
-                translucent_id_[pixel] = -1;
-                opaque_id_[pixel] = static_cast<uint8_t>(id);
-                const bool outline = column == first_column || column == last_column || row == first_row || row == last_row;
-                pixel_flags_[pixel] = static_cast<uint8_t>((pixel_flags_[pixel] & kStencil) | fog | (outline ? kEdge : 0u));
+                rgb6_row[column] = rgb;
+                alpha_row[column] = 31u;
+                depth_row[column] = depth;
+                if (poly.translucent) {
+                    translucent_id_row[column] = -1;
+                }
+                if (need_opaque_id) {
+                    opaque_id_row[column] = uid;
+                }
+                if (need_flags) {
+                    const bool outline = frame_edges && (row_outline || column == first_column || column == last_column);
+                    flags_row[column] = static_cast<uint8_t>((flags_row[column] & kStencil) | poly.fog | (outline ? kEdge : 0u));
+                }
             }
         }
+        }
+        row += 16;
     }
 }
 
-void Gpu3d::ResolveAntialiasing() noexcept {
-    for (uint32_t pixel = 0u; pixel < kWidth * kHeight; ++pixel) {
-        const uint32_t coverage = coverage_[pixel];
-        if (coverage == 0u) {
-            continue;
+
+void Gpu3d::ResolveAntialiasingBand(int32_t band, bool split) noexcept {
+    const uint8_t* const cov = coverage_.data();
+    const uint8_t* const behind_alpha = behind_alpha_.data();
+    const uint32_t* const behind_rgb = behind_rgb_.data();
+    uint32_t* const rgb6 = rgb6_.data();
+    uint8_t* const alpha = alpha_.data();
+    const uint32_t strip_rows = split ? 16u : kHeight;
+    const uint32_t strip_step = split ? 32u : kHeight;
+    const uint32_t first_strip = split ? static_cast<uint32_t>(band) * 16u : 0u;
+    for (uint32_t y0 = first_strip; y0 < kHeight; y0 += strip_step) {
+        const uint32_t start = y0 * kWidth;
+        const uint32_t end = start + strip_rows * kWidth;
+        for (uint32_t pixel = start; pixel < end; ++pixel) {
+            const uint32_t coverage = cov[pixel];
+            if (coverage == 0u) {
+                continue;
+            }
+            if (behind_alpha[pixel] == 0u) { // nothing behind: the edge becomes translucent
+                alpha[pixel] = static_cast<uint8_t>(std::max<uint32_t>(1u, (coverage * 31u + 127u) / 255u));
+                continue;
+            }
+            const uint32_t front = rgb6[pixel];
+            const uint32_t back = behind_rgb[pixel];
+            const uint32_t inv = 255u - coverage;
+            const uint32_t mr = ((front & 0x3Fu) * coverage + (back & 0x3Fu) * inv + 127u) / 255u;
+            const uint32_t mg = (((front >> 8u) & 0x3Fu) * coverage + ((back >> 8u) & 0x3Fu) * inv + 127u) / 255u;
+            const uint32_t mb = (((front >> 16u) & 0x3Fu) * coverage + ((back >> 16u) & 0x3Fu) * inv + 127u) / 255u;
+            rgb6[pixel] = mr | (mg << 8u) | (mb << 16u);
         }
-        if (behind_alpha_[pixel] == 0u) { // nothing behind: the edge becomes translucent
-            alpha5_[pixel] = static_cast<uint8_t>(std::max<uint32_t>(1u, (coverage * 31u + 127u) / 255u));
-            continue;
-        }
-        const uint32_t front = rgb6_[pixel];
-        const uint32_t back = behind_rgb_[pixel];
-        uint32_t mixed = 0u;
-        for (uint32_t shift = 0u; shift < 24u; shift += 8u) {
-            const uint32_t channel = (((front >> shift) & 0x3Fu) * coverage + ((back >> shift) & 0x3Fu) * (255u - coverage) + 127u) / 255u;
-            mixed |= channel << shift;
-        }
-        rgb6_[pixel] = mixed;
     }
 }
 
@@ -549,72 +1446,112 @@ void Gpu3d::MarkEdges() noexcept {
     // another ID and is farther away; beyond the screen the neighbour is the rear plane.
     const uint32_t clear_id = frame_regs_[kClearColor + 3u] & 63u; // CLEAR_COLOR bits 24-29
     const uint32_t clear_depth = Depth15((frame_regs_[kClearDepth] | (frame_regs_[kClearDepth + 1u] << 8u)) & 0x7FFFu);
-    std::vector<uint32_t> marked;
+    uint32_t edge_colors[8];
+    for (uint32_t i = 0u; i < 8u; ++i) {
+        const uint32_t entry = kEdgeColor + i * 2u;
+        edge_colors[i] = PackRgb5(frame_regs_[entry] | (frame_regs_[entry + 1u] << 8u));
+    }
+    const uint8_t* const flags = pixel_flags_.data();
+    const uint8_t* const opaque_id = opaque_id_.data();
+    const uint32_t* const depth = depth_.data();
+    uint32_t* const rgb6 = rgb6_.data();
     for (uint32_t y = 0u; y < kHeight; ++y) {
+        const uint32_t row_base = y * kWidth;
         for (uint32_t x = 0u; x < kWidth; ++x) {
-            const uint32_t pixel = y * kWidth + x;
-            if ((pixel_flags_[pixel] & kEdge) == 0u) {
+            const uint32_t pixel = row_base + x;
+            if ((flags[pixel] & kEdge) == 0u) {
                 continue;
             }
-            const auto differs = [&](int32_t nx, int32_t ny) {
-                const bool inside = nx >= 0 && ny >= 0 && nx < static_cast<int32_t>(kWidth) && ny < static_cast<int32_t>(kHeight);
-                const uint32_t other = inside ? static_cast<uint32_t>(ny) * kWidth + static_cast<uint32_t>(nx) : 0u;
-                const uint32_t other_id = inside ? opaque_id_[other] : clear_id;
-                const uint32_t other_depth = inside ? depth_[other] : clear_depth;
-                return other_id != opaque_id_[pixel] && depth_[pixel] < other_depth;
-            };
-            const int32_t ix = static_cast<int32_t>(x);
-            const int32_t iy = static_cast<int32_t>(y);
-            if (differs(ix - 1, iy) || differs(ix + 1, iy) || differs(ix, iy - 1) || differs(ix, iy + 1)) {
-                marked.push_back(pixel); // decided on the unmarked frame, applied afterwards
+            const uint8_t pid = opaque_id[pixel];
+            const uint32_t pd = depth[pixel];
+            const bool mark =
+                ((x > 0u ? opaque_id[pixel - 1u] : clear_id) != pid && pd < (x > 0u ? depth[pixel - 1u] : clear_depth)) ||
+                ((x + 1u < kWidth ? opaque_id[pixel + 1u] : clear_id) != pid && pd < (x + 1u < kWidth ? depth[pixel + 1u] : clear_depth)) ||
+                ((y > 0u ? opaque_id[pixel - kWidth] : clear_id) != pid && pd < (y > 0u ? depth[pixel - kWidth] : clear_depth)) ||
+                ((y + 1u < kHeight ? opaque_id[pixel + kWidth] : clear_id) != pid && pd < (y + 1u < kHeight ? depth[pixel + kWidth] : clear_depth));
+            if (mark) {
+                rgb6[pixel] = edge_colors[pid >> 3u];
             }
         }
-    }
-    for (uint32_t pixel : marked) {
-        const uint32_t entry = kEdgeColor + (opaque_id_[pixel] >> 3u) * 2u;
-        const uint32_t color = frame_regs_[entry] | (frame_regs_[entry + 1u] << 8u);
-        rgb6_[pixel] = static_cast<uint32_t>(Expand5(color & 31u)) | (static_cast<uint32_t>(Expand5((color >> 5u) & 31u)) << 8u) |
-            (static_cast<uint32_t>(Expand5((color >> 10u) & 31u)) << 16u);
     }
 }
 
 
-void Gpu3d::ApplyFog(uint16_t disp3dcnt) noexcept {
+void Gpu3d::ApplyFogBand(uint16_t disp3dcnt, int32_t band, bool split) noexcept {
     // Density from the 32-entry table at FOG_OFFSET + FOG_STEP * (n + 1), linear in between, then
     // (fog * density + pixel * (128 - density)) / 128 (GBATEK "Toon, Edge, Fog, Alpha-Blending").
     const uint32_t fog_color = frame_regs_[kFogColor] | (frame_regs_[kFogColor + 1u] << 8u);
     const int32_t fog_alpha = frame_regs_[kFogColor + 2u] & 31;
-    const int32_t fog_rgb[3] = {Expand5(fog_color & 31u), Expand5((fog_color >> 5u) & 31u), Expand5((fog_color >> 10u) & 31u)};
+    const int32_t fog_r = kExpand5[fog_color & 31u];
+    const int32_t fog_g = kExpand5[(fog_color >> 5u) & 31u];
+    const int32_t fog_b = kExpand5[(fog_color >> 10u) & 31u];
     const int32_t offset = (frame_regs_[kFogOffset] | (frame_regs_[kFogOffset + 1u] << 8u)) & 0x7FFF;
-    const int32_t step = 0x400 >> ((disp3dcnt >> 8u) & 15u);
+    const uint32_t fog_shift = (disp3dcnt >> 8u) & 15u;
+    const int32_t step = 0x400 >> fog_shift;
     const bool alpha_only = (disp3dcnt & (1u << 6)) != 0u;
-    const auto density_at = [&](int32_t n) { return static_cast<int32_t>(frame_regs_[kFogTable + static_cast<uint32_t>(n)] & 0x7Fu); };
-    for (uint32_t pixel = 0u; pixel < kWidth * kHeight; ++pixel) {
-        if ((pixel_flags_[pixel] & kFog) == 0u) {
-            continue;
-        }
-        const int32_t z = static_cast<int32_t>(depth_[pixel] >> 9u); // the 15-bit scale of FOG_OFFSET
-        int32_t density = density_at(31);
-        if (z < offset + step) {
-            density = density_at(0);
-        } else if (step > 0 && z < offset + step * 32) {
-            const int32_t n = (z - offset) / step - 1; // between boundaries n and n + 1
-            const int32_t into = (z - offset) - step * (n + 1);
-            density = density_at(n) + (density_at(n + 1) - density_at(n)) * into / step;
-        }
-        if (density == 127) {
-            density = 128;
-        }
-        if (!alpha_only) {
-            const uint32_t rgb = rgb6_[pixel];
-            uint32_t fogged = 0u;
-            for (uint32_t c = 0u; c < 3u; ++c) {
-                const int32_t channel = static_cast<int32_t>((rgb >> (c * 8u)) & 0x3Fu);
-                fogged |= static_cast<uint32_t>((fog_rgb[c] * density + channel * (128 - density)) / 128) << (c * 8u);
+    int32_t table[32];
+    for (uint32_t i = 0u; i < 32u; ++i) {
+        table[i] = static_cast<int32_t>(frame_regs_[kFogTable + i] & 0x7Fu);
+    }
+    const int32_t min_z = offset + step;
+    const int32_t max_z = offset + step * 32;
+    const uint32_t step_shift = 10u - fog_shift;
+    const int32_t step_mask = step - 1;
+    const uint8_t* const flags = pixel_flags_.data();
+    const uint32_t* const depth = depth_.data();
+    uint32_t* const rgb6 = rgb6_.data();
+    uint8_t* const alpha = alpha_.data();
+    const uint32_t strip_rows = split ? 16u : kHeight;
+    const uint32_t strip_step = split ? 32u : kHeight;
+    const uint32_t first_strip = split ? static_cast<uint32_t>(band) * 16u : 0u;
+    for (uint32_t y0 = first_strip; y0 < kHeight; y0 += strip_step) {
+        const uint32_t start = y0 * kWidth;
+        const uint32_t end = start + strip_rows * kWidth;
+        for (uint32_t pixel = start; pixel < end; ++pixel) {
+            if ((flags[pixel] & kFog) == 0u) {
+                continue;
             }
-            rgb6_[pixel] = fogged;
+            const int32_t z = static_cast<int32_t>(depth[pixel] >> 9u); // the 15-bit scale of FOG_OFFSET
+            int32_t density = table[31];
+            if (z < min_z) {
+                density = table[0];
+            } else if (step > 0 && z < max_z) {
+                const int32_t rel = z - offset;
+                const int32_t n = (rel >> step_shift) - 1;
+                const int32_t into = rel & step_mask;
+                density = table[n] + (table[n + 1] - table[n]) * into / step;
+            }
+            if (density == 127) {
+                density = 128;
+            }
+            const int32_t inv = 128 - density;
+            if (!alpha_only) {
+                const uint32_t rgb = rgb6[pixel];
+                const uint32_t r = static_cast<uint32_t>((fog_r * density + static_cast<int32_t>(rgb & 0x3Fu) * inv) >> 7);
+                const uint32_t g = static_cast<uint32_t>((fog_g * density + static_cast<int32_t>((rgb >> 8u) & 0x3Fu) * inv) >> 7);
+                const uint32_t b = static_cast<uint32_t>((fog_b * density + static_cast<int32_t>((rgb >> 16u) & 0x3Fu) * inv) >> 7);
+                rgb6[pixel] = r | (g << 8u) | (b << 16u);
+            }
+            alpha[pixel] = static_cast<uint8_t>((fog_alpha * density + static_cast<int32_t>(alpha[pixel]) * inv) >> 7);
         }
-        alpha5_[pixel] = static_cast<uint8_t>((fog_alpha * density + alpha5_[pixel] * (128 - density)) / 128);
+    }
+}
+
+
+void Gpu3d::ConvertColorBand(int32_t band, bool split) noexcept {
+    const uint32_t* const rgb_src = rgb6_.data();
+    uint16_t* const color_dst = color_.data();
+    const uint32_t strip_rows = split ? 16u : kHeight;
+    const uint32_t strip_step = split ? 32u : kHeight;
+    const uint32_t first_strip = split ? static_cast<uint32_t>(band) * 16u : 0u;
+    for (uint32_t y0 = first_strip; y0 < kHeight; y0 += strip_step) {
+        const uint32_t start = y0 * kWidth;
+        const uint32_t end = start + strip_rows * kWidth;
+        for (uint32_t i = start; i < end; ++i) {
+            const uint32_t rgb = rgb_src[i];
+            color_dst[i] = static_cast<uint16_t>(
+                ((rgb & 0x3Eu) >> 1u) | ((rgb & 0x3E00u) >> 4u) | ((rgb & 0x3E0000u) >> 7u));
+        }
     }
 }
 

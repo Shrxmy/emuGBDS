@@ -39,6 +39,33 @@ GBA and DS
 - `tools/smoke-test.py` boots every game in `roms/` headless (on copies) and checks it draws; CI
   builds and tests every push on Windows.
 
+Speed
+- About 1.7 to 1.8 times as fast in Pokemon Black and Shadow Dragon, 2.3 to 2.4 times in Devil
+  Survivor's 3D intro, and about 3 to 4 times in the GBA games measured, with the same picture.
+  The CPUs, both 2D engines, the GBA screen and the DS 3D renderer were all reworked; the 3D renderer
+  also uses a third thread on PCs with 4 or more logical CPUs. Numbers: `docs/PERFORMANCE.md`.
+- `tools/bench.py` measures every game in `roms/`, and `tools/sampleprof/` shows where the time goes.
+
+GBA accuracy
+- Games start in the state the GBA BIOS leaves behind, also without a BIOS file; some programs
+  crashed at once before.
+- ARM and Thumb corner cases (misaligned loads, empty register lists, PC as an operand, flag-only
+  compares with PC as destination), and the CPU's prefetch pipeline.
+- Reads past the end of the ROM return the address on the bus, as on hardware, instead of
+  repeating the ROM. Classic NES Series cartridges still see their ROM mirrored.
+- All 10 jsmolka test ROMs that report a result pass (with a GBA BIOS). `tools/accuracy-test.py`
+  runs the test ROMs you put in `tests/roms/` and compares their screens.
+
+Known issues
+- GBA: window positions, the display mode, palette and OBJs are read once per frame, so effects
+  that change them in the middle of the screen are missing (scrolling, affine and blend changes
+  per line work). Reads of unused memory and write-only registers do not return open-bus values.
+- GBA without a BIOS file: BIOS reads during an interrupt return the wrong protected value
+  (jsmolka's BIOS test 003).
+- DS: CPU caches are not modelled (cached memory counts as always hit), the 3D command FIFO never
+  stalls the CPU, and hardware sleep behaves like halt.
+- DS wireless: DS Download Play and Nintendo Wi-Fi Connection are not supported.
+
 ## 0.3.0
 
 DS

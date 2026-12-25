@@ -5,16 +5,119 @@
 // Memory goes through IBus; system-specific behavior goes through ICpuHost.
 
 #include "emugbds/arm/Bus.h"
+#include "emugbds/arm/CpuConstants.h"
 #include "emugbds/arm/CpuState.h"
 
 #include <cstdint>
+#include <cstring>
 #include <string>
+#ifdef _MSC_VER
+#include <intrin.h>
+#endif
 
 namespace emugbds::core {
 class StateStream;
 }
 
 namespace emugbds::arm {
+
+namespace detail {
+
+enum class ArmOp : uint8_t {
+    Unsupported,
+    Branch,
+    BranchLink,
+    BranchExchange,
+    SoftwareInterrupt,
+    Swap,
+    PsrTransfer,
+    HalfwordTransfer,
+    Multiply,
+    MultiplyLong,
+    BlockDataTransfer,
+    SingleDataTransferImm,
+    SingleDataTransferReg,
+    DpImmNoFlags,
+    DpImmFlags,
+    DpRegShiftImmNoFlags,
+    DpRegShiftImmFlags,
+    DpRegShiftReg,
+    V5Misc,
+    V5Coprocessor,
+};
+
+template <bool V5>
+constexpr std::array<ArmOp, 4096u> BuildArmDecodeTable() noexcept {
+    std::array<ArmOp, 4096u> table{};
+    for (uint32_t key = 0u; key < 4096u; ++key) {
+        const uint32_t hi = (key >> 4u) & 0xFFu; // bits 27-20
+        const uint32_t lo = key & 0xFu;          // bits 7-4
+        if constexpr (V5) {
+            if ((hi & 0xF9u) == 0x10u &&
+                ((hi == 0x12u && lo == 0x3u) ||
+                 (hi == 0x16u && lo == 0x1u) ||
+                 lo == 0x5u ||
+                 (lo & 0x9u) == 0x8u)) {
+                table[key] = ArmOp::V5Misc;
+                continue;
+            }
+            if ((hi & 0xF0u) == 0xE0u && (lo & 0x1u) == 0x1u) {
+                table[key] = ArmOp::V5Coprocessor;
+                continue;
+            }
+        }
+        if (hi == 0x12u && lo == 0x1u) {
+            table[key] = ArmOp::BranchExchange;
+            continue;
+        }
+        if ((hi & 0xF0u) == 0xA0u) {
+            table[key] = ArmOp::Branch;
+            continue;
+        }
+        if ((hi & 0xF0u) == 0xB0u) {
+            table[key] = ArmOp::BranchLink;
+            continue;
+        }
+        if ((hi & 0xF0u) == 0xF0u) {
+            table[key] = ArmOp::SoftwareInterrupt;
+            continue;
+        }
+        const uint32_t top2 = hi >> 6u;
+        if (top2 == 0x0u) {
+            if ((hi & 0xFBu) == 0x10u && lo == 0x9u) {
+                table[key] = ArmOp::Swap;
+            } else if (((hi & 0xFBu) == 0x10u && lo == 0x0u) ||
+                       ((hi & 0xFBu) == 0x12u && lo == 0x0u) ||
+                       (hi & 0xFBu) == 0x32u) {
+                table[key] = ArmOp::PsrTransfer;
+            } else if ((hi & 0xE0u) == 0x00u && (lo & 0x9u) == 0x9u && (lo & 0x6u) != 0u) {
+                table[key] = ArmOp::HalfwordTransfer;
+            } else if ((hi & 0xF8u) == 0x08u && lo == 0x9u) {
+                table[key] = ArmOp::MultiplyLong;
+            } else if ((hi & 0xFCu) == 0x00u && lo == 0x9u) {
+                table[key] = ArmOp::Multiply;
+            } else if ((hi & 0x20u) != 0u) {
+                table[key] = (hi & 0x01u) != 0u ? ArmOp::DpImmFlags : ArmOp::DpImmNoFlags;
+            } else if ((lo & 0x1u) != 0u) {
+                table[key] = ArmOp::DpRegShiftReg;
+            } else {
+                table[key] = (hi & 0x01u) != 0u ? ArmOp::DpRegShiftImmFlags : ArmOp::DpRegShiftImmNoFlags;
+            }
+        } else if (top2 == 0x1u) {
+            table[key] = (hi & 0x20u) == 0u ? ArmOp::SingleDataTransferImm : ArmOp::SingleDataTransferReg;
+        } else if ((hi & 0xE0u) == 0x80u) {
+            table[key] = ArmOp::BlockDataTransfer;
+        } else {
+            table[key] = ArmOp::Unsupported;
+        }
+    }
+    return table;
+}
+
+inline constexpr std::array<ArmOp, 4096u> kArmTableV4 = BuildArmDecodeTable<false>();
+inline constexpr std::array<ArmOp, 4096u> kArmTableV5 = BuildArmDecodeTable<true>();
+
+} // namespace detail
 
 enum class ArmArchitecture {
     V4T,  // ARM7TDMI
@@ -61,6 +164,14 @@ public:
     void Reset() noexcept;
     // Executes one instruction. Interrupts are the caller's job (see EnterException).
     bool Step(std::string& error);
+    // Same as Step without error-string plumbing on the hot path; inspect last_error() on false.
+    bool StepFast();
+    // Specialized step for ARMv4T with prefetch pipeline (GBA).
+    bool StepPrefetchFast();
+    // Runs a non-prefetch CPU slice (DS ARM9/ARM7) keeping fetch page and costs in locals.
+    template <bool V5, typename CheckIrq, typename CheckStop>
+    bool RunNoPrefetch(int64_t& balance, CheckIrq&& check_irq, CheckStop&& check_stop);
+    const std::string& last_error() const noexcept { return last_error_; }
 
     CpuState& state() noexcept { return cpu_; }
     const CpuState& state() const noexcept { return cpu_; }
@@ -96,56 +207,137 @@ private:
         bool overflow = false;
     };
 
-    bool ExecuteNext(std::string& error);
     // Multiplier timing: m = 1-4 by how many top bytes of the multiplier are all 0s or all 1s (GBATEK).
     static uint32_t MultiplyCycles(uint32_t multiplier) noexcept {
         const uint32_t top = multiplier ^ static_cast<uint32_t>(static_cast<int32_t>(multiplier) >> 31);
         return top < 0x100u ? 1u : top < 0x10000u ? 2u : top < 0x1000000u ? 3u : 4u;
     }
-    bool ExecuteThumbInstruction(uint16_t instruction, uint32_t pc, uint32_t fetch_pc, std::string& error);
-    bool ExecuteArmPsrTransfer(uint32_t instruction, uint32_t fetch_pc, uint32_t next_pc, std::string& error);
-    bool ExecuteArmDataProcessing(uint32_t instruction, uint32_t fetch_pc, uint32_t next_pc, std::string& error);
-    bool ExecuteArmSingleDataTransfer(uint32_t instruction, uint32_t fetch_pc, uint32_t next_pc, std::string& error);
-    bool ExecuteArmHalfwordTransfer(uint32_t instruction, uint32_t fetch_pc, uint32_t next_pc, std::string& error);
-    bool ExecuteArmMultiply(uint32_t instruction, uint32_t fetch_pc, uint32_t next_pc, std::string& error);
-    bool ExecuteArmMultiplyLong(uint32_t instruction, uint32_t fetch_pc, uint32_t next_pc, std::string& error);
-    bool ExecuteArmBlockDataTransfer(uint32_t instruction, uint32_t fetch_pc, uint32_t next_pc, std::string& error);
-    bool ExecuteArmSoftwareInterrupt(uint32_t instruction, uint32_t next_pc, std::string& error);
+    bool ExecuteThumbInstruction(uint16_t instruction, uint32_t pc, uint32_t fetch_pc);
+    bool ExecuteArmPsrTransfer(uint32_t instruction, uint32_t fetch_pc, uint32_t next_pc);
+    bool ExecuteArmDataProcessing(uint32_t instruction, uint32_t fetch_pc, uint32_t next_pc);
+    bool ExecuteArmDpImmNoFlags(uint32_t instruction, uint32_t fetch_pc, uint32_t next_pc);
+    bool ExecuteArmDpImmFlags(uint32_t instruction, uint32_t fetch_pc, uint32_t next_pc);
+    bool ExecuteArmDpRegShiftImmNoFlags(uint32_t instruction, uint32_t fetch_pc, uint32_t next_pc);
+    bool ExecuteArmDpRegShiftImmFlags(uint32_t instruction, uint32_t fetch_pc, uint32_t next_pc);
+    bool ExecuteArmSingleDataTransfer(uint32_t instruction, uint32_t fetch_pc, uint32_t next_pc);
+    bool ExecuteArmSingleDataTransferImm(uint32_t instruction, uint32_t fetch_pc, uint32_t next_pc);
+    bool ExecuteArmHalfwordTransfer(uint32_t instruction, uint32_t fetch_pc, uint32_t next_pc);
+    bool ExecuteArmMultiply(uint32_t instruction, uint32_t fetch_pc, uint32_t next_pc);
+    bool ExecuteArmMultiplyLong(uint32_t instruction, uint32_t fetch_pc, uint32_t next_pc);
+    bool ExecuteArmBlockDataTransfer(uint32_t instruction, uint32_t fetch_pc, uint32_t next_pc);
+    bool ExecuteArmSoftwareInterrupt(uint32_t instruction, uint32_t next_pc);
     bool ExecuteArmSwap(uint32_t instruction, uint32_t next_pc);
     // ARMv5TE: cond=1111 space (BLX immediate, PLD).
-    bool ExecuteArmUnconditional(uint32_t instruction, uint32_t fetch_pc, uint32_t next_pc, std::string& error);
+    bool ExecuteArmUnconditional(uint32_t instruction, uint32_t fetch_pc, uint32_t next_pc);
     // ARMv5TE: BLX reg, CLZ, QADD family, halfword multiplies, MRC/MCR. Sets handled when it decoded one.
     bool ExecuteArmV5Instruction(uint32_t instruction, uint32_t fetch_pc, uint32_t next_pc, bool& handled);
     // Writes a loaded value to PC; ARMv5 switches to Thumb when bit 0 is set, ARMv4 keeps the state.
-    void LoadPcInterworking(uint32_t value);
-    bool ExecuteSoftwareInterrupt(uint8_t swi_imm, uint32_t next_pc, bool from_thumb, std::string& error) {
-        return host_.OnSoftwareInterrupt(swi_imm, next_pc, from_thumb, error);
+    void LoadPcInterworking(uint32_t value) noexcept;
+    bool ExecuteSoftwareInterrupt(uint8_t swi_imm, uint32_t next_pc, bool from_thumb) {
+        return host_.OnSoftwareInterrupt(swi_imm, next_pc, from_thumb, last_error_);
     }
-    bool HandleUnsupportedArm(UnsupportedArmClass unsupported_class, uint32_t next_pc, std::string& error);
-    void RecordUnsupportedArm(UnsupportedArmClass unsupported_class);
+    bool HandleUnsupportedArm(UnsupportedArmClass unsupported_class, uint32_t next_pc);
+    void RecordUnsupportedArm(UnsupportedArmClass unsupported_class) noexcept;
     const char* DominantUnsupportedClassName() const noexcept;
-    bool DecodeArmOperand2(uint32_t instruction, uint32_t fetch_pc, uint32_t& operand2, bool& shifter_carry) const;
-    uint32_t DecodeShiftedRegister(uint32_t instruction, uint32_t fetch_pc, bool& shifter_carry) const;
-    uint32_t ReadArmRegister(uint32_t reg_index, uint32_t fetch_pc) const;
-    void WriteArmRegister(uint32_t reg_index, uint32_t value);
-    uint32_t ReadArmUserRegister(uint32_t reg_index, uint32_t fetch_pc) const;
-    void WriteArmUserRegister(uint32_t reg_index, uint32_t value);
-    uint32_t ReadThumbRegister(uint32_t reg_index, uint32_t fetch_pc) const;
-    void WriteThumbRegister(uint32_t reg_index, uint32_t value);
-    void SetNFlag(bool value);
-    void SetZFlag(bool value);
-    void SetCFlag(bool value);
-    void SetVFlag(bool value);
-    void SetNZFlags(uint32_t value);
-    bool ConditionPassed(uint32_t instruction) const;
-    static uint32_t Ror(uint32_t value, uint32_t amount);
-    static AddResult AddWithCarry(uint32_t lhs, uint32_t rhs, bool carry_in);
-    static uint32_t SignExtend24(uint32_t value);
-    static int32_t SignExtend(uint32_t value, uint32_t bits);
+    bool DecodeArmOperand2(uint32_t instruction, uint32_t fetch_pc, uint32_t& operand2, bool& shifter_carry) const noexcept;
+    uint32_t DecodeShiftedRegister(uint32_t instruction, uint32_t fetch_pc, bool& shifter_carry) const noexcept;
+    uint32_t ReadArmRegister(uint32_t reg_index, uint32_t fetch_pc) const noexcept {
+        return reg_index == 15u ? fetch_pc : cpu_.r[reg_index & 0xFu];
+    }
+    void WriteArmRegister(uint32_t reg_index, uint32_t value) noexcept {
+        if (reg_index == 15u) {
+            cpu_.r[15] = cpu_.thumb ? (value & ~1u) : (value & ~3u);
+            return;
+        }
+        cpu_.r[reg_index & 0xFu] = value;
+    }
+    uint32_t ReadArmUserRegister(uint32_t reg_index, uint32_t fetch_pc) const noexcept;
+    void WriteArmUserRegister(uint32_t reg_index, uint32_t value) noexcept;
+    uint32_t ReadThumbRegister(uint32_t reg_index, uint32_t fetch_pc) const noexcept {
+        return reg_index == 15u ? fetch_pc : cpu_.r[reg_index & 0xFu];
+    }
+    void WriteThumbRegister(uint32_t reg_index, uint32_t value) noexcept {
+        if (reg_index == 15u) {
+            cpu_.r[15] = value & ~1u;
+            return;
+        }
+        cpu_.r[reg_index & 0xFu] = value;
+    }
+    void SetNFlag(bool value) noexcept {
+        cpu_.cpsr = (cpu_.cpsr & ~(1u << 31)) | (value ? (1u << 31) : 0u);
+    }
+    void SetZFlag(bool value) noexcept {
+        cpu_.cpsr = (cpu_.cpsr & ~(1u << 30)) | (value ? (1u << 30) : 0u);
+    }
+    void SetCFlag(bool value) noexcept {
+        cpu_.cpsr = (cpu_.cpsr & ~(1u << 29)) | (value ? (1u << 29) : 0u);
+    }
+    void SetVFlag(bool value) noexcept {
+        cpu_.cpsr = (cpu_.cpsr & ~(1u << 28)) | (value ? (1u << 28) : 0u);
+    }
+    void SetNZFlags(uint32_t value) noexcept {
+        cpu_.cpsr = (cpu_.cpsr & 0x3FFFFFFFu) | (value & 0x80000000u) | (value == 0u ? (1u << 30) : 0u);
+    }
+    void SetNZCFlags(uint32_t value, bool carry) noexcept {
+        cpu_.cpsr = (cpu_.cpsr & 0x1FFFFFFFu) | (value & 0x80000000u) | (value == 0u ? (1u << 30) : 0u) |
+            (carry ? (1u << 29) : 0u);
+    }
+    void SetNZCVFlags(uint32_t value, bool carry, bool overflow) noexcept {
+        cpu_.cpsr = (cpu_.cpsr & 0x0FFFFFFFu) | (value & 0x80000000u) | (value == 0u ? (1u << 30) : 0u) |
+            (carry ? (1u << 29) : 0u) | (overflow ? (1u << 28) : 0u);
+    }
+    bool ConditionPassedCond(uint32_t cond) const noexcept {
+        static constexpr std::array<uint16_t, 16> kCondTable = {
+            0xF0F0u, 0x0F0Fu, 0xCCCCu, 0x3333u, 0xFF00u, 0x00FFu, 0xAAAAu, 0x5555u,
+            0x0C0Cu, 0xF3F3u, 0xAA55u, 0x55AAu, 0x0A05u, 0xF5FAu, 0xFFFFu, 0x0000u,
+        };
+        return ((kCondTable[cond & 0xFu] >> (cpu_.cpsr >> 28u)) & 1u) != 0u;
+    }
+    bool ConditionPassed(uint32_t instruction) const noexcept {
+        return ConditionPassedCond(instruction >> 28u);
+    }
+    static uint32_t Ror(uint32_t value, uint32_t amount) noexcept {
+#ifdef _MSC_VER
+        return _rotr(value, static_cast<int>(amount));
+#else
+        const uint32_t rotated = amount & 31u;
+        return rotated == 0u ? value : ((value >> rotated) | (value << (32u - rotated)));
+#endif
+    }
+    static uint32_t Ctz32(uint32_t mask) noexcept {
+#ifdef _MSC_VER
+        unsigned long idx = 0;
+        _BitScanForward(&idx, mask);
+        return static_cast<uint32_t>(idx);
+#else
+        return static_cast<uint32_t>(__builtin_ctz(mask));
+#endif
+    }
+    static uint32_t PopCount16(uint32_t mask) noexcept {
+        mask = mask - ((mask >> 1u) & 0x5555u);
+        mask = (mask & 0x3333u) + ((mask >> 2u) & 0x3333u);
+        mask = (mask + (mask >> 4u)) & 0x0F0Fu;
+        return (mask + (mask >> 8u)) & 0x1Fu;
+    }
+    static AddResult AddWithCarry(uint32_t lhs, uint32_t rhs, bool carry_in) noexcept {
+        const uint64_t wide = static_cast<uint64_t>(lhs) + static_cast<uint64_t>(rhs) + (carry_in ? 1ull : 0ull);
+        AddResult out;
+        out.value = static_cast<uint32_t>(wide);
+        out.carry = (wide >> 32u) != 0u;
+        out.overflow = (((lhs ^ out.value) & (rhs ^ out.value)) & 0x80000000u) != 0u;
+        return out;
+    }
+    static uint32_t SignExtend24(uint32_t value) noexcept {
+        return static_cast<uint32_t>(static_cast<int32_t>(value << 8u) >> 8u);
+    }
+    static int32_t SignExtend(uint32_t value, uint32_t bits) noexcept {
+        const uint32_t shift = 32u - bits;
+        return static_cast<int32_t>(value << shift) >> shift;
+    }
     static bool IsValidCpuMode(uint32_t mode) noexcept;
     static bool ModeHasSpsr(uint32_t mode) noexcept;
-    uint32_t CurrentMode() const noexcept;
-    bool CurrentModeIsPrivileged() const noexcept;
+    uint32_t CurrentMode() const noexcept { return cpu_.cpsr & kCpuModeMask; }
+    bool CurrentModeIsPrivileged() const noexcept { return CurrentMode() != kCpuModeUser; }
     void SaveBankedRegistersForMode(uint32_t mode) noexcept;
     void RestoreBankedRegistersForMode(uint32_t mode) noexcept;
     void SwitchCpuMode(uint32_t new_mode) noexcept;
@@ -158,103 +350,267 @@ private:
     // LDM, SWP, POP...) also costs one internal cycle, charged on its first data read.
     class TimedBus {
     public:
-        explicit TimedBus(IBus& bus) noexcept : bus_(bus) {}
-        uint8_t Read8(uint32_t address) const { ChargeRead(address, 1u); return bus_.Read8(address); }
-        uint16_t Read16(uint32_t address) const { ChargeRead(address, 2u); return bus_.Read16(address); }
-        uint32_t Read32(uint32_t address) const { ChargeRead(address, 4u); return bus_.Read32(address); }
+        explicit TimedBus(IBus& bus) noexcept : bus_(bus) {
+            times_ = bus_.access_times();
+            fast_ = bus_.fast_memory();
+            if (fast_ != nullptr) {
+                read_pages_ = fast_->read_pages;
+                write_pages_ = fast_->write_pages;
+            }
+        }
+        uint8_t Read8(uint32_t address) const {
+            ChargeRead<1u>(address);
+            return FastRead<uint8_t>(address);
+        }
+        uint16_t Read16(uint32_t address) const {
+            ChargeRead<2u>(address);
+            return FastRead<uint16_t>(address);
+        }
+        uint32_t Read32(uint32_t address) const {
+            ChargeRead<4u>(address);
+            return FastRead<uint32_t>(address);
+        }
         uint16_t Read16Unaligned(uint32_t address) const {
-            ChargeRead(address & ~1u, 2u);
-            return (address & 1u) == 0u ? bus_.Read16(address) : bus_.Read16Unaligned(address);
+            ChargeRead<2u>(address & ~1u);
+            if ((address & 1u) == 0u) {
+                return FastRead<uint16_t>(address);
+            }
+            return bus_.Read16Unaligned(address);
         }
         uint32_t Read32Unaligned(uint32_t address) const {
-            ChargeRead(address & ~3u, 4u);
-            return (address & 3u) == 0u ? bus_.Read32(address) : bus_.Read32Unaligned(address);
+            ChargeRead<4u>(address & ~3u);
+            if ((address & 3u) == 0u) {
+                return FastRead<uint32_t>(address);
+            }
+            return bus_.Read32Unaligned(address);
         }
-        void Write8(uint32_t address, uint8_t value) { Charge(address, 1u, false); bus_.Write8(address, value); }
-        void Write16(uint32_t address, uint16_t value) { Charge(address, 2u, false); bus_.Write16(address, value); }
-        void Write32(uint32_t address, uint32_t value) { Charge(address, 4u, false); bus_.Write32(address, value); }
+        void Write8(uint32_t address, uint8_t value) {
+            Charge<1u, false>(address);
+            FastWrite<uint8_t>(address, value);
+        }
+        void Write16(uint32_t address, uint16_t value) {
+            Charge<2u, false>(address);
+            FastWrite<uint16_t>(address, value);
+        }
+        void Write32(uint32_t address, uint32_t value) {
+            Charge<4u, false>(address);
+            FastWrite<uint32_t>(address, value);
+        }
         void Write16Unaligned(uint32_t address, uint16_t value) {
-            Charge(address & ~1u, 2u, false);
+            Charge<2u, false>(address & ~1u);
             if ((address & 1u) == 0u) {
-                bus_.Write16(address, value);
+                FastWrite<uint16_t>(address, value);
             } else {
                 bus_.Write16Unaligned(address, value);
             }
         }
         void Write32Unaligned(uint32_t address, uint32_t value) {
-            Charge(address & ~3u, 4u, false);
+            Charge<4u, false>(address & ~3u);
             if ((address & 3u) == 0u) {
-                bus_.Write32(address, value);
+                FastWrite<uint32_t>(address, value);
             } else {
                 bus_.Write32Unaligned(address, value);
             }
         }
         uint16_t Fetch16(uint32_t address) const {
             loaded_ = false; // a new instruction
-            Charge(address, 2u, true);
-            return bus_.Read16(address);
+            Charge<2u, true>(address);
+            return FastRead<uint16_t>(address);
         }
         uint32_t Fetch32(uint32_t address) const {
             loaded_ = false;
-            Charge(address, 4u, true);
-            return bus_.Read32(address);
+            Charge<4u, true>(address);
+            return FastRead<uint32_t>(address);
+        }
+        void ChargeCachedFetch4(uint32_t address, uint32_t seq_cost, uint32_t nonseq_cost) const noexcept {
+            loaded_ = false;
+            cycles_ += (address == next_) ? seq_cost : nonseq_cost;
+            next_ = address + 4u;
+        }
+        void ChargeCachedFetch2(uint32_t address, uint32_t seq_cost, uint32_t nonseq_cost) const noexcept {
+            loaded_ = false;
+            cycles_ += (address == next_) ? seq_cost : nonseq_cost;
+            next_ = address + 2u;
         }
         void ChargeFetch(uint32_t address, uint32_t width) const {
             loaded_ = false; // a new instruction
-            Charge(address, width, true);
+            if (width == 2u) {
+                Charge<2u, true>(address);
+            } else {
+                Charge<4u, true>(address);
+            }
         }
-        uint16_t CodeFetch16(uint32_t address) const { return bus_.Fetch16(address); }
-        uint32_t CodeFetch32(uint32_t address) const { return bus_.Fetch32(address); }
+        uint16_t CodeFetch16(uint32_t address) const {
+            if (read_pages_ != nullptr && (address >> 28u) == 0u && (address & 1u) == 0u) {
+                if (fast_->read_hole_size == 0u ||
+                    static_cast<uint32_t>(address - fast_->read_hole_start) >= fast_->read_hole_size) {
+                    if (const uint8_t* page = read_pages_[address >> FastMemory::kPageShift]) {
+                        uint16_t value;
+                        std::memcpy(&value, page + (address & FastMemory::kPageMask), sizeof(value));
+                        return value;
+                    }
+                }
+            }
+            return bus_.Fetch16(address);
+        }
+        uint32_t CodeFetch32(uint32_t address) const {
+            if (read_pages_ != nullptr && (address >> 28u) == 0u && (address & 3u) == 0u) {
+                if (fast_->read_hole_size == 0u ||
+                    static_cast<uint32_t>(address - fast_->read_hole_start) >= fast_->read_hole_size) {
+                    if (const uint8_t* page = read_pages_[address >> FastMemory::kPageShift]) {
+                        uint32_t value;
+                        std::memcpy(&value, page + (address & FastMemory::kPageMask), sizeof(value));
+                        return value;
+                    }
+                }
+            }
+            return bus_.Fetch32(address);
+        }
         // A taken branch refills the pipeline: one more (sequential) opcode fetch at the target.
-        void Refill(uint32_t target, uint32_t width) const { cycles_ += Cost(target + width, width, true, true); }
+        void Refill(uint32_t target, uint32_t width) const {
+            if (width == 2u) {
+                cycles_ += Cost<2u, true>(target + 2u, true);
+            } else {
+                cycles_ += Cost<4u, true>(target + 4u, true);
+            }
+        }
         void AddInternal(uint32_t cycles) const noexcept { cycles_ += cycles; }
         uint32_t TakeCycles() noexcept {
             const uint32_t cycles = cycles_ == 0u ? 1u : cycles_;
             cycles_ = 0u;
             return cycles;
         }
+        const FastMemory* fast_memory() const noexcept { return fast_; }
+        const AccessTimes* access_times() const noexcept { return times_; }
+        template <uint32_t Width>
+        uint32_t TableCodeCost(uint32_t address, bool sequential) const noexcept {
+            return TableCost<Width, true>(*times_, address, sequential);
+        }
+        const uint8_t* FastReadPage(uint32_t address) const noexcept {
+            if (read_pages_ == nullptr || (address >> 28u) != 0u) {
+                return nullptr;
+            }
+            if (fast_->read_hole_size != 0u &&
+                (address >> FastMemory::kPageShift) == (fast_->read_hole_start >> FastMemory::kPageShift)) {
+                return nullptr;
+            }
+            return read_pages_[address >> FastMemory::kPageShift];
+        }
+        uint8_t* FastWritePage(uint32_t address) const noexcept {
+            return (write_pages_ != nullptr && (address >> 28u) == 0u)
+                ? write_pages_[address >> FastMemory::kPageShift]
+                : nullptr;
+        }
+        bool HasAccessTable() const noexcept { return times_ != nullptr; }
+        void ChargeBlockRead(uint32_t start_address, uint32_t count) const noexcept {
+            if (!loaded_) {
+                loaded_ = true;
+                cycles_ += 1u;
+            }
+            cycles_ += TableCost<4u, false>(*times_, start_address, start_address == next_);
+            if (count > 1u) {
+                cycles_ += (count - 1u) * TableCost<4u, false>(*times_, start_address + 4u, true);
+            }
+            next_ = start_address + count * 4u;
+        }
+        void ChargeBlockWrite(uint32_t start_address, uint32_t count) const noexcept {
+            cycles_ += TableCost<4u, false>(*times_, start_address, start_address == next_);
+            if (count > 1u) {
+                cycles_ += (count - 1u) * TableCost<4u, false>(*times_, start_address + 4u, true);
+            }
+            next_ = start_address + count * 4u;
+        }
 
     private:
-        uint32_t Cost(uint32_t address, uint32_t width, bool sequential, bool code) const {
-            return times_ != nullptr ? TableCost(*times_, address, width, sequential, code)
-                                     : UntabledCost(address, width, sequential, code);
-        }
-        static uint32_t TableCost(const AccessTimes& times, uint32_t address, uint32_t width, bool sequential, bool code) {
-            if (address < times.itcm_end || (!code && address - times.dtcm_base < times.dtcm_size)) {
-                return times.tcm_cost;
-            }
-            return times.cost[(address >> 24u) & 0xFu][code ? 1 : 0][sequential ? 1 : 0][width == 4u ? 1 : 0];
-        }
-        // Looks the table up on first use (the table lives in the bus, so its address is stable);
-        // buses without one answer through AccessCycles.
-        uint32_t UntabledCost(uint32_t address, uint32_t width, bool sequential, bool code) const {
-            if (!times_checked_) {
-                times_checked_ = true;
-                times_ = bus_.access_times();
-                if (times_ != nullptr) {
-                    return TableCost(*times_, address, width, sequential, code);
+        template <typename T>
+        T FastRead(uint32_t address) const {
+            if (read_pages_ != nullptr && (address >> 28u) == 0u) {
+                if (fast_->read_hole_size == 0u ||
+                    static_cast<uint32_t>(address - fast_->read_hole_start) >= fast_->read_hole_size) {
+                    if constexpr (sizeof(T) == 1u) {
+                        if (const uint8_t* page = read_pages_[address >> FastMemory::kPageShift]) {
+                            return page[address & FastMemory::kPageMask];
+                        }
+                    } else if ((address & (sizeof(T) - 1u)) == 0u) {
+                        if (const uint8_t* page = read_pages_[address >> FastMemory::kPageShift]) {
+                            T value;
+                            std::memcpy(&value, page + (address & FastMemory::kPageMask), sizeof(T));
+                            return value;
+                        }
+                    }
                 }
             }
-            return bus_.AccessCycles(address, width, sequential, code);
+            if constexpr (sizeof(T) == 1u) {
+                return bus_.Read8(address);
+            } else if constexpr (sizeof(T) == 2u) {
+                return bus_.Read16(address);
+            } else {
+                return bus_.Read32(address);
+            }
         }
-        void Charge(uint32_t address, uint32_t width, bool code) const {
-            cycles_ += Cost(address, width, address == next_, code);
-            next_ = address + width;
+        template <typename T>
+        void FastWrite(uint32_t address, T value) {
+            if (write_pages_ != nullptr && (address >> 28u) == 0u) {
+                if constexpr (sizeof(T) == 1u) {
+                    if (uint8_t* page = write_pages_[address >> FastMemory::kPageShift]) {
+                        page[address & FastMemory::kPageMask] = value;
+                        return;
+                    }
+                } else if ((address & (sizeof(T) - 1u)) == 0u) {
+                    if (uint8_t* page = write_pages_[address >> FastMemory::kPageShift]) {
+                        std::memcpy(page + (address & FastMemory::kPageMask), &value, sizeof(T));
+                        return;
+                    }
+                }
+            }
+            if constexpr (sizeof(T) == 1u) {
+                bus_.Write8(address, value);
+            } else if constexpr (sizeof(T) == 2u) {
+                bus_.Write16(address, value);
+            } else {
+                bus_.Write32(address, value);
+            }
         }
-        void ChargeRead(uint32_t address, uint32_t width) const {
+        template <uint32_t Width, bool Code>
+        uint32_t Cost(uint32_t address, bool sequential) const {
+            return times_ != nullptr ? TableCost<Width, Code>(*times_, address, sequential)
+                                     : bus_.AccessCycles(address, Width, sequential, Code);
+        }
+        template <uint32_t Width, bool Code>
+        static uint32_t TableCost(const AccessTimes& times, uint32_t address, bool sequential) noexcept {
+            if constexpr (Code) {
+                if (address < times.itcm_end) {
+                    return times.tcm_cost;
+                }
+            } else {
+                if (address < times.itcm_end || address - times.dtcm_base < times.dtcm_size) {
+                    return times.tcm_cost;
+                }
+            }
+            return times.cost[(address >> 24u) & 0xFu][Code ? 1 : 0][sequential ? 1 : 0][Width == 4u ? 1 : 0];
+        }
+        template <uint32_t Width, bool Code>
+        void Charge(uint32_t address) const {
+            cycles_ += Cost<Width, Code>(address, address == next_);
+            next_ = address + Width;
+        }
+        template <uint32_t Width>
+        void ChargeRead(uint32_t address) const {
             if (!loaded_) {
                 loaded_ = true;
                 cycles_ += 1u; // the load's internal cycle
             }
-            Charge(address, width, false);
+            Charge<Width, false>(address);
         }
 
         IBus& bus_;
         mutable uint32_t cycles_ = 0u;
         mutable uint32_t next_ = 0xFFFFFFFFu; // the address a sequential access would use
         mutable bool loaded_ = false;
-        mutable const AccessTimes* times_ = nullptr;
-        mutable bool times_checked_ = false;
+        const AccessTimes* times_ = nullptr;
+        const FastMemory* fast_ = nullptr;
+        const uint8_t* const* read_pages_ = nullptr;
+        uint8_t* const* write_pages_ = nullptr;
     };
 
     TimedBus bus_;
@@ -270,6 +626,232 @@ private:
     uint64_t trace_frame_ = 0;
     uint64_t unknown_arm_instruction_count_ = 0;
     UnsupportedArmStats unsupported_arm_stats_{};
+    std::string last_error_;
 };
+
+template <bool V5, typename CheckIrq, typename CheckStop>
+bool ArmCpu::RunNoPrefetch(int64_t& balance, CheckIrq&& check_irq, CheckStop&& check_stop) {
+    constexpr auto& kArmTable = V5 ? detail::kArmTableV5 : detail::kArmTableV4;
+    const FastMemory* fast = bus_.fast_memory();
+    const AccessTimes* times = bus_.access_times();
+
+    uint32_t code_page_tag = 0xFFFFFFFFu;
+    const uint8_t* code_page = nullptr;
+    uint32_t code_seq_cost4 = 1u;
+    uint32_t code_nonseq_cost4 = 1u;
+    uint32_t code_seq_cost2 = 1u;
+    uint32_t code_nonseq_cost2 = 1u;
+    uint32_t code_rev = 0u;
+
+    cpu_.thumb = (cpu_.cpsr & kCpsrThumbBit) != 0u;
+
+    while (balance > 0) {
+        check_irq();
+
+        const uint32_t pc = cpu_.r[15];
+        bool ok = true;
+        if (cpu_.thumb) {
+            uint16_t thumb_instruction = 0u;
+            const uint32_t page_idx = pc >> FastMemory::kPageShift;
+            if (page_idx == code_page_tag && fast->revision == code_rev && (pc & 1u) == 0u) {
+                std::memcpy(&thumb_instruction, code_page + (pc & FastMemory::kPageMask), sizeof(thumb_instruction));
+                bus_.ChargeCachedFetch2(pc, code_seq_cost2, code_nonseq_cost2);
+            } else {
+                thumb_instruction = bus_.Fetch16(pc);
+                if (fast != nullptr && times != nullptr && (pc >> 28u) == 0u && fast->read_hole_size == 0u) {
+                    if (const uint8_t* p = fast->read_pages[page_idx]) {
+                        code_page = p;
+                        code_page_tag = page_idx;
+                        code_rev = fast->revision;
+                        code_seq_cost4 = bus_.TableCodeCost<4u>(pc, true);
+                        code_nonseq_cost4 = bus_.TableCodeCost<4u>(pc, false);
+                        code_seq_cost2 = bus_.TableCodeCost<2u>(pc, true);
+                        code_nonseq_cost2 = bus_.TableCodeCost<2u>(pc, false);
+                    }
+                }
+            }
+            ok = ExecuteThumbInstruction(thumb_instruction, pc, pc + 4u);
+            if (cpu_.r[15] != pc + 2u) {
+                pipeline_valid_ = false;
+                bus_.Refill(cpu_.r[15], cpu_.thumb ? 2u : 4u);
+            }
+        } else {
+            uint32_t instruction = 0u;
+            const uint32_t page_idx = pc >> FastMemory::kPageShift;
+            if (page_idx == code_page_tag && fast->revision == code_rev && (pc & 3u) == 0u) {
+                std::memcpy(&instruction, code_page + (pc & FastMemory::kPageMask), sizeof(instruction));
+                bus_.ChargeCachedFetch4(pc, code_seq_cost4, code_nonseq_cost4);
+            } else {
+                instruction = bus_.Fetch32(pc);
+                if (fast != nullptr && times != nullptr && (pc >> 28u) == 0u && fast->read_hole_size == 0u) {
+                    if (const uint8_t* p = fast->read_pages[page_idx]) {
+                        code_page = p;
+                        code_page_tag = page_idx;
+                        code_rev = fast->revision;
+                        code_seq_cost4 = bus_.TableCodeCost<4u>(pc, true);
+                        code_nonseq_cost4 = bus_.TableCodeCost<4u>(pc, false);
+                        code_seq_cost2 = bus_.TableCodeCost<2u>(pc, true);
+                        code_nonseq_cost2 = bus_.TableCodeCost<2u>(pc, false);
+                    }
+                }
+            }
+
+            const uint32_t fetch_pc = pc + 8u;
+            const uint32_t next_pc = pc + 4u;
+            const uint32_t cond = instruction >> 28u;
+
+            if (cond != 0xEu) {
+                if (cond == 0xFu) {
+                    if constexpr (V5) {
+                        ok = ExecuteArmUnconditional(instruction, fetch_pc, next_pc);
+                        if (cpu_.r[15] != next_pc) {
+                            pipeline_valid_ = false;
+                            bus_.Refill(cpu_.r[15], cpu_.thumb ? 2u : 4u);
+                        }
+                    } else {
+                        cpu_.r[15] = next_pc;
+                    }
+                    if (!ok) {
+                        return false;
+                    }
+                    balance -= bus_.TakeCycles();
+                    if (check_stop(balance)) {
+                        return true;
+                    }
+                    continue;
+                }
+                if (!ConditionPassedCond(cond)) {
+                    cpu_.r[15] = next_pc;
+                    balance -= bus_.TakeCycles();
+                    if (check_stop(balance)) {
+                        return true;
+                    }
+                    continue;
+                }
+            }
+
+            const uint32_t key = ((instruction >> 16u) & 0xFF0u) | ((instruction >> 4u) & 0xFu);
+            switch (kArmTable[key]) {
+            case detail::ArmOp::DpImmNoFlags:
+                ok = ExecuteArmDpImmNoFlags(instruction, fetch_pc, next_pc);
+                break;
+            case detail::ArmOp::DpImmFlags:
+                ok = ExecuteArmDpImmFlags(instruction, fetch_pc, next_pc);
+                break;
+            case detail::ArmOp::DpRegShiftImmNoFlags:
+                ok = ExecuteArmDpRegShiftImmNoFlags(instruction, fetch_pc, next_pc);
+                break;
+            case detail::ArmOp::DpRegShiftImmFlags:
+                ok = ExecuteArmDpRegShiftImmFlags(instruction, fetch_pc, next_pc);
+                break;
+            case detail::ArmOp::DpRegShiftReg:
+                ok = ExecuteArmDataProcessing(instruction, fetch_pc, next_pc);
+                break;
+            case detail::ArmOp::SingleDataTransferImm:
+                ok = ExecuteArmSingleDataTransferImm(instruction, fetch_pc, next_pc);
+                break;
+            case detail::ArmOp::SingleDataTransferReg:
+                ok = ExecuteArmSingleDataTransfer(instruction, fetch_pc, next_pc);
+                break;
+            case detail::ArmOp::Branch: {
+                const int32_t signed_offset = static_cast<int32_t>(instruction << 8u) >> 6;
+                cpu_.r[15] = fetch_pc + static_cast<uint32_t>(signed_offset);
+                break;
+            }
+            case detail::ArmOp::BranchLink: {
+                const int32_t signed_offset = static_cast<int32_t>(instruction << 8u) >> 6;
+                cpu_.r[14] = next_pc;
+                cpu_.r[15] = fetch_pc + static_cast<uint32_t>(signed_offset);
+                break;
+            }
+            case detail::ArmOp::BlockDataTransfer:
+                if (!ExecuteArmBlockDataTransfer(instruction, fetch_pc, next_pc)) {
+                    ok = HandleUnsupportedArm(UnsupportedArmClass::BlockTransfer, next_pc);
+                }
+                break;
+            case detail::ArmOp::BranchExchange:
+                if ((instruction & 0x0FFFFFF0u) == 0x012FFF10u) {
+                    const uint32_t target = ReadArmRegister(instruction & 0xFu, fetch_pc);
+                    const bool next_thumb = (target & 1u) != 0u;
+                    SetThumbState(next_thumb);
+                    cpu_.r[15] = next_thumb ? (target & ~1u) : (target & ~3u);
+                } else {
+                    ok = ExecuteArmDataProcessing(instruction, fetch_pc, next_pc);
+                }
+                break;
+            case detail::ArmOp::HalfwordTransfer:
+                if (!ExecuteArmHalfwordTransfer(instruction, fetch_pc, next_pc)) {
+                    ok = HandleUnsupportedArm(UnsupportedArmClass::Generic, next_pc);
+                }
+                break;
+            case detail::ArmOp::PsrTransfer:
+                if ((instruction & 0x0FBF0FFFu) == 0x010F0000u ||
+                    (instruction & 0x0FB0FFF0u) == 0x0120F000u ||
+                    (instruction & 0x0FB0F000u) == 0x0320F000u) {
+                    if (!ExecuteArmPsrTransfer(instruction, fetch_pc, next_pc)) {
+                        ok = HandleUnsupportedArm(UnsupportedArmClass::Generic, next_pc);
+                    }
+                } else {
+                    ok = ExecuteArmDataProcessing(instruction, fetch_pc, next_pc);
+                }
+                break;
+            case detail::ArmOp::Multiply:
+                if (!ExecuteArmMultiply(instruction, fetch_pc, next_pc)) {
+                    ok = HandleUnsupportedArm(UnsupportedArmClass::Multiply, next_pc);
+                }
+                break;
+            case detail::ArmOp::MultiplyLong:
+                if (!ExecuteArmMultiplyLong(instruction, fetch_pc, next_pc)) {
+                    ok = HandleUnsupportedArm(UnsupportedArmClass::Multiply, next_pc);
+                }
+                break;
+            case detail::ArmOp::Swap:
+                if ((instruction & 0x00000F00u) == 0u) {
+                    ok = ExecuteArmSwap(instruction, next_pc);
+                } else {
+                    ok = ExecuteArmDataProcessing(instruction, fetch_pc, next_pc);
+                }
+                break;
+            case detail::ArmOp::SoftwareInterrupt:
+                if (!ExecuteArmSoftwareInterrupt(instruction, next_pc)) {
+                    ok = HandleUnsupportedArm(UnsupportedArmClass::SoftwareInterrupt, next_pc);
+                }
+                break;
+            case detail::ArmOp::V5Misc:
+            case detail::ArmOp::V5Coprocessor:
+                if constexpr (V5) {
+                    bool handled = false;
+                    const bool v5_ok = ExecuteArmV5Instruction(instruction, fetch_pc, next_pc, handled);
+                    if (handled) {
+                        ok = v5_ok || HandleUnsupportedArm(UnsupportedArmClass::Generic, next_pc);
+                    } else {
+                        ok = ExecuteArmDataProcessing(instruction, fetch_pc, next_pc);
+                    }
+                } else {
+                    ok = HandleUnsupportedArm(UnsupportedArmClass::Generic, next_pc);
+                }
+                break;
+            case detail::ArmOp::Unsupported:
+            default:
+                ok = HandleUnsupportedArm(UnsupportedArmClass::Generic, next_pc);
+                break;
+            }
+
+            if (cpu_.r[15] != next_pc) {
+                pipeline_valid_ = false;
+                bus_.Refill(cpu_.r[15], cpu_.thumb ? 2u : 4u);
+            }
+        }
+
+        if (!ok) {
+            return false;
+        }
+        balance -= bus_.TakeCycles();
+        if (check_stop(balance)) {
+            return true;
+        }
+    }
+    return true;
+}
 
 } // namespace emugbds::arm

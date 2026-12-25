@@ -115,7 +115,8 @@ private:
 
     bool DirectBoot(std::string& error);
     // Runs the CPU for `cycles` of its own clock unless it halts; IRQs are taken between instructions.
-    bool RunCpu(arm::ArmCpu& cpu, int index, uint32_t cycles, std::string& error);
+    template <int Index>
+    bool RunCpu(arm::ArmCpu& cpu, uint32_t cycles, std::string& error);
     // Raises the LCD line-start and H-Blank events in (from, to] (frame-relative ARM7 cycles).
     void AdvanceLcd(uint32_t from, uint32_t to);
     bool ShouldRequestFirmwareSlot2Transition() const noexcept;

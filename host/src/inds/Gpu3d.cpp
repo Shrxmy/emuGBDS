@@ -94,7 +94,6 @@ void Gpu3d::Reset() {
     color_.fill(0u);
     alpha_.fill(0u);
     rgb6_.assign(kWidth * kHeight, 0u);
-    alpha5_.assign(kWidth * kHeight, 0u);
     depth_.assign(kWidth * kHeight, 0u);
     translucent_id_.assign(kWidth * kHeight, -1);
     opaque_id_.assign(kWidth * kHeight, 0u);

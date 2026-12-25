@@ -104,13 +104,73 @@ private:
     static Matrix Identity() noexcept;
 
     // Rendering
+    struct ScreenVertex {
+        double x = 0.0, y = 0.0;
+        double inv_w = 0.0;
+        double depth = 0.0; // 24-bit Z-buffer depth (linear on screen)
+        double r = 0.0, g = 0.0, b = 0.0, s = 0.0, t = 0.0;
+    };
+    struct TexInfo {
+        const uint8_t* tex_data = nullptr;
+        const uint8_t* pal_root = nullptr;
+        const uint8_t* pal_data = nullptr;
+        uint32_t base = 0u;
+        uint32_t pal_base = 0u;
+        int32_t width_mask = 0;
+        int32_t height_mask = 0;
+        uint32_t width_shift = 0u;
+        uint32_t format = 0u;
+        uint8_t wrap_s = 0u; // 0 = clamp, 1 = repeat, 2 = flip
+        uint8_t wrap_t = 0u;
+        bool transparent0 = false;
+    };
+    struct PreparedPolygon {
+        std::array<ScreenVertex, 11> screen{};
+        uint32_t count = 0u;
+        double top = 0.0;
+        double bottom = 0.0;
+        int32_t first_row = 0;
+        int32_t last_row = 0;
+        int32_t row_min = 0;
+        int32_t row_max = -1;
+        TexInfo tex{};
+        uint32_t mode = 0u;
+        int32_t vertex_alpha = 31;
+        int32_t flat_r = 0;
+        int32_t flat_g = 0;
+        int32_t flat_b = 0;
+        double sort_key = 0.0;
+        int8_t id = 0;
+        uint8_t fog = 0u;
+        bool wireframe = false;
+        bool depth_equal = false;
+        bool update_translucent_depth = false;
+        bool shadow = false;
+        bool antialias = false;
+        bool translucent = false;
+        bool flat_color = false;
+        bool flat_white = false;
+    };
+
     void Render(uint16_t disp3dcnt) noexcept;
-    void ClearFrame(uint16_t disp3dcnt) noexcept;
-    void DrawPolygon(const Polygon& polygon, uint16_t disp3dcnt, bool w_buffer) noexcept;
-    void TexelColor(const Polygon& polygon, int32_t s, int32_t t, int32_t& r, int32_t& g, int32_t& b, int32_t& a) const noexcept;
-    void ResolveAntialiasing() noexcept;
+    void RenderEmpty(uint16_t disp3dcnt) noexcept;
+    void RenderBand(int32_t band, bool split, uint16_t disp3dcnt, bool w_buffer, bool frame_aa, bool frame_edges,
+        bool frame_fog, bool has_translucent, bool need_opaque_id, bool need_flags, bool do_post) noexcept;
+    void ClearBand(int32_t band, bool split, uint16_t disp3dcnt, bool need_translucent_id, bool need_opaque_id,
+        bool need_flags, bool need_coverage) noexcept;
+    bool PreparePolygon(const Polygon& polygon, uint16_t disp3dcnt, int32_t alpha_ref, PreparedPolygon& out) const noexcept;
+    void DrawPreparedPolygon(const PreparedPolygon& poly, uint16_t disp3dcnt, bool w_buffer, bool frame_aa, bool frame_edges,
+        bool need_opaque_id, bool need_flags, int32_t band, bool split) noexcept;
+    template <uint32_t Format, bool FrameAa>
+    void DrawOpaquePolygon(const PreparedPolygon& poly, bool frame_edges, bool need_opaque_id, bool need_flags,
+        int32_t band, bool split) noexcept;
+    template <uint32_t Format>
+    void DrawGeneralPolygon(const PreparedPolygon& poly, uint16_t disp3dcnt, bool w_buffer, bool frame_aa, bool frame_edges,
+        bool need_opaque_id, bool need_flags, int32_t band, bool split) noexcept;
+    void ResolveAntialiasingBand(int32_t band, bool split) noexcept;
     void MarkEdges() noexcept;
-    void ApplyFog(uint16_t disp3dcnt) noexcept;
+    void ApplyFogBand(uint16_t disp3dcnt, int32_t band, bool split) noexcept;
+    void ConvertColorBand(int32_t band, bool split) noexcept;
 
     const VideoMemory& video_;
 
@@ -173,14 +233,6 @@ private:
     uint32_t frame_flags_ = 0;
     std::vector<uint8_t> texture_copy_;
     std::vector<uint8_t> palette_copy_;
-    uint8_t TextureByte(uint32_t address) const noexcept { return texture_copy_[address & 0x7FFFFu]; }
-    uint16_t Texture16(uint32_t address) const noexcept {
-        return static_cast<uint16_t>(TextureByte(address) | (TextureByte(address + 1u) << 8u));
-    }
-    uint16_t Palette16(uint32_t address) const noexcept {
-        const uint32_t low = address < 0x18000u ? address : address % 0x18000u;
-        return static_cast<uint16_t>(palette_copy_[low] | (palette_copy_[low + 1u < 0x18000u ? low + 1u : 0u] << 8u));
-    }
     // The render worker
     bool threaded_ = false;
     std::thread worker_;
@@ -189,6 +241,21 @@ private:
     bool worker_busy_ = false;  // a frame is waiting for or being rendered on the worker
     bool worker_stop_ = false;
     uint16_t worker_disp3dcnt_ = 0;
+    // Second render worker for scanline splitting on >= 4 logical CPUs
+    std::thread helper_;
+    std::mutex helper_mutex_;
+    std::condition_variable helper_cv_;
+    bool helper_busy_ = false;
+    bool helper_stop_ = false;
+    uint16_t helper_disp3dcnt_ = 0;
+    bool helper_w_buffer_ = false;
+    bool helper_frame_aa_ = false;
+    bool helper_frame_edges_ = false;
+    bool helper_frame_fog_ = false;
+    bool helper_has_translucent_ = false;
+    bool helper_need_opaque_id_ = false;
+    bool helper_need_flags_ = false;
+    bool helper_do_post_ = false;
 
     // Rendering registers (4000330h-40003BFh), the 1-dot depth (4000610h)
     std::array<uint8_t, 0x90> render_regs_{};
@@ -198,7 +265,6 @@ private:
     std::array<uint16_t, kWidth * kHeight> color_{};
     std::array<uint8_t, kWidth * kHeight> alpha_{};
     std::vector<uint32_t> rgb6_;      // 6-bit R, G, B packed (R | G << 8 | B << 16)
-    std::vector<uint8_t> alpha5_;
     std::vector<uint32_t> depth_;     // 24-bit
     std::vector<int8_t> translucent_id_; // polygon ID of the last translucent pixel, -1 if none
     std::vector<uint8_t> opaque_id_;     // polygon ID of the last opaque pixel (rear plane: clear ID)
@@ -209,6 +275,9 @@ private:
     std::vector<uint32_t> behind_rgb_;
     std::vector<uint32_t> behind_depth_;
     std::vector<uint8_t> behind_alpha_;
+    std::vector<PreparedPolygon> prepared_;
+    std::vector<uint32_t> opaque_indices_;
+    std::vector<uint32_t> translucent_indices_;
     static constexpr uint8_t kFog = 1u;      // fog applies to this pixel
     static constexpr uint8_t kEdge = 2u;     // on the outline of an opaque polygon (edge marking)
     static constexpr uint8_t kStencil = 4u;  // set by a shadow mask polygon

@@ -44,10 +44,9 @@ public:
 
 private:
     struct ObjPixel {
-        int32_t color = -1; // 15-bit colour, or -1 when transparent
+        int16_t color = -1; // 15-bit colour, or -1 when transparent
         uint8_t priority = 4;
-        bool blend = false; // semi-transparent or bitmap OBJ
-        uint8_t alpha = 0;  // bitmap OBJ EVA (1-16); 0 = semi-transparent OBJ using BLDALPHA
+        uint8_t blend_alpha = 0; // 0 = opaque, 1-16 = bitmap OBJ EVA, 0xFF = semi-transparent OBJ (BLDALPHA)
     };
 
     uint16_t Reg16(uint32_t offset) const noexcept {
@@ -63,9 +62,9 @@ private:
     void ComposeLine(uint32_t y, uint32_t control) noexcept;
     // Display capture of line y (engine A); `composed` says whether ComposeLine drew this line.
     void CaptureLine(uint32_t y, bool composed) noexcept;
-    void RenderTextBg(uint32_t bg, uint32_t y, std::array<int32_t, kWidth>& line) const noexcept;
-    void RenderAffineBg(uint32_t bg, uint32_t kind, uint32_t y, std::array<int32_t, kWidth>& line) const noexcept;
-    void RenderObjs(uint32_t y) noexcept;
+    bool RenderTextBg(uint32_t bg, uint32_t y, std::array<int16_t, kWidth>& line) const noexcept;
+    bool RenderAffineBg(uint32_t bg, uint32_t kind, uint32_t y, std::array<int16_t, kWidth>& line) const noexcept;
+    void RenderObjs(uint32_t y, uint32_t control) noexcept;
     // Compositing settings that are fixed for a whole line, read once instead of per pixel.
     struct LineSetup {
         uint16_t backdrop = 0;
@@ -74,19 +73,16 @@ private:
         uint32_t evb = 0;
         uint32_t evy = 0;
         bool windows = false;
-        std::array<uint8_t, kWidth> window{}; // per-pixel layer masks, when windows are on
         ChannelTable effect{};                 // BLDCNT brightness up/down by EVY
         uint32_t bg_count = 0;
         std::array<uint8_t, 4> bgs{};         // active BGs, by priority then number
         std::array<uint8_t, 4> bg_priority{};
     };
 
-    LineSetup SetupLine(uint32_t y) const noexcept;
+    LineSetup SetupLine(uint32_t y) noexcept;
     // Each pixel's visible layers (bits 0-3 BGs, 4 OBJ, 5 effects) on line y.
     void FillWindowMasks(uint32_t y, std::array<uint8_t, kWidth>& masks) const noexcept;
-    uint16_t Compose(uint32_t x, const LineSetup& setup) const noexcept;
-    // Compose for lines without windows or colour effects: the top layer's colour.
-    uint16_t TopColor(uint32_t x, const LineSetup& setup) const noexcept;
+    void ComposeBlendLine(const LineSetup& setup) noexcept;
 
     VideoMemory& memory_;
     int engine_;
@@ -95,14 +91,21 @@ private:
     std::array<uint8_t, kRegisterBytes> regs_{};
     std::array<int32_t, 2> ref_x_{}; // BG2/BG3 internal affine reference points
     std::array<int32_t, 2> ref_y_{};
-    std::array<std::array<int32_t, kWidth>, 4> bg_line_{};
+    std::array<std::array<int16_t, kWidth>, 4> bg_line_{};
     std::array<bool, 4> bg_active_{};
     std::array<ObjPixel, kWidth> obj_line_{};
     std::array<bool, kWidth> obj_window_{};
+    std::array<uint8_t, kWidth> window_mask_{};
+    bool obj_any_ = false;
+    uint8_t obj_pri_mask_ = 0; // bit p set if any OBJ on this line has priority p
     bool obj_blend_ = false; // a semi-transparent or bitmap OBJ was drawn on this line
+    bool obj_window_any_ = false;
     std::array<uint8_t, kWidth> bg0_alpha_{}; // 3D BG0: per-pixel alpha (31 = opaque)
     bool bg0_translucent_ = false;            // a 3D pixel on this line is translucent
     std::array<uint16_t, kWidth> composed_{};
+    uint32_t cached_master_bright_ = ~0u; // no 16-bit value: the first line always builds the table
+    bool cached_bright_identity_ = false;
+    ChannelTable cached_display_table_{};
     bool capturing_ = false; // a capture started at line 0 of this frame
     // Main memory display (engine A): DISP_MMEM_FIFO pixels, and the line taken from them.
     std::deque<uint16_t> mmem_fifo_;
