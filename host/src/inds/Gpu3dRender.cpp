@@ -1321,9 +1321,10 @@ void Gpu3d::DrawGeneralPolygon(const PreparedPolygon& poly, uint16_t disp3dcnt, 
                         green = tg;
                         blue = tb;
                     } else if (ta != 0) {
-                        red = (tr * ta + red * (31 - ta)) / 31;
-                        green = (tg * ta + green * (31 - ta)) / 31;
-                        blue = (tb * ta + blue * (31 - ta)) / 31;
+                        const int32_t ratio = ta * 2 + 1; // the texel's alpha in 6 bits
+                        red = (tr * ratio + red * (63 - ratio)) >> 6;
+                        green = (tg * ratio + green * (63 - ratio)) >> 6;
+                        blue = (tb * ratio + blue * (63 - ratio)) >> 6;
                     }
                 } else {
                     if (poly.mode == 0u && poly.flat_white) {

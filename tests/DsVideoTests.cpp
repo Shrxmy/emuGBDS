@@ -75,6 +75,95 @@ void TestIndsDisplayCapture(TestContext& t) {
         bus.engine(0).RenderLine(y, true, line.data());
     }
     t.Expect(bus.video().LcdcBank16(0u, 100u * 256u + 7u) == 0x9234u, "A+B capture blends by EVA/EVB");
+
+    // One bank can be shown and captured into at once (GBATEK: the captured picture is displayed "in the
+    // following frames"): the screen gets the old line, the bank the new one.
+    arm9.Write32(0x04000000u, 0x00020000u);        // VRAM display of bank A
+    arm9.Write16(0x05000000u, 0x001Fu);            // new backdrop: red
+    arm9.Write32(0x04000064u, 0x80300000u);
+    bus.engine(0).RenderLine(0u, true, line.data());
+    t.Expect(line[9] == 0xFF218CA5u, "VRAM display shows the bank as it was before this line's capture");
+    t.Expect(bus.video().LcdcBank16(0u, 9u) == 0x801Fu, "and the capture lands in it for the next frame");
+}
+
+// Polygon and vertex RAM (GBATEK "DS 3D Status", "DS 3D Display Control"): 2048 polygons, 6144 vertices.
+void TestIndsGpu3dMemory(TestContext& t) {
+    emugbds::inds::MemoryBus bus;
+    auto& arm9 = bus.arm9();
+    auto& gpu = bus.gpu3d();
+    const auto port = [&](uint32_t command, uint32_t value) { gpu.WriteWord(0x04000400u + command * 4u, value, 0xFFFFFFFFu); };
+    const auto settle = [&] { gpu.Advance(1u << 24); };
+    const auto vertex = [&](int32_t x, int32_t y, int32_t z = 0) {
+        port(0x23u, (static_cast<uint32_t>(x) & 0xFFFFu) | (static_cast<uint32_t>(y) << 16u));
+        port(0x23u, static_cast<uint32_t>(z) & 0xFFFFu);
+    };
+    const auto swap = [&] {
+        port(0x50u, 0u);
+        settle();
+        gpu.StartVBlank();
+        settle();
+    };
+    const auto count = [&] { settle(); return gpu.ReadWord(0x04000604u); }; // RAM_COUNT
+    const auto strip = [&](uint32_t type, uint32_t vertices) {
+        port(0x40u, type);
+        for (uint32_t i = 0u; i < vertices; ++i) {
+            vertex(static_cast<int32_t>(i / 2u % 8u) * 0x100, (i & 1u) != 0u ? 0x400 : 0);
+        }
+    };
+    port(0x29u, 0x001F00C0u); // solid, both sides
+    strip(3u, 8u);
+    t.Expect(count() == (3u | (8u << 16u)), "quads of a strip share vertices: 4 + (N - 1) * 2");
+    swap();
+    strip(2u, 6u);
+    t.Expect(count() == (4u | (6u << 16u)), "triangles of a strip share vertices: 3 + (N - 1)");
+    swap();
+    strip(1u, 8u);
+    t.Expect(count() == (2u | (8u << 16u)), "separate quads share nothing");
+    swap();
+    port(0x40u, 3u); // the second quad reaches past the right edge
+    for (const int32_t x : {0, 0x800, 0x1800}) {
+        vertex(x, 0);
+        vertex(x, 0x400);
+    }
+    t.Expect(count() == (2u | (8u << 16u)), "a clipped quad of a strip is stored on its own");
+    swap();
+
+    // Quads that fit only because the strip shares its vertices, then one more than polygon RAM holds.
+    port(0x40u, 3u);
+    for (uint32_t i = 0u; i < 2048u * 2u + 2u; ++i) {
+        vertex(static_cast<int32_t>(i % 16u) * 0x80, (i & 1u) != 0u ? 0x400 : 0);
+        if ((i & 63u) == 0u) {
+            settle();
+        }
+    }
+    t.Expect((count() & 0xFFFu) == 2048u, "a strip fills polygon RAM before vertex RAM");
+    t.Expect((arm9.Read16(0x04000060u) & 0x3000u) == 0u, "exactly full is not an overflow");
+    vertex(0, 0);
+    vertex(0, 0x400);
+    settle();
+    t.Expect((arm9.Read16(0x04000060u) & 0x3000u) == 0x2000u, "one polygon too many sets DISP3DCNT bit 13");
+    arm9.Write16(0x04000060u, 0x0009u);
+    t.Expect(arm9.Read16(0x04000060u) == 0x2009u, "writing 0 leaves the overflow flag");
+    arm9.Write16(0x04000060u, 0x3009u);
+    t.Expect(arm9.Read16(0x04000060u) == 0x0009u, "writing 1 acknowledges it, and never sets the underflow flag");
+    swap();
+
+    // DISP_1DOT_DEPTH hides polygons smaller than a dot beyond a W, unless POLYGON_ATTR bit 13 is set.
+    const auto dots = [&](uint32_t attr, uint16_t depth, int32_t size) {
+        gpu.WriteWord(0x04000610u, depth, 0x0000FFFFu);
+        port(0x29u, attr);
+        port(0x40u, 0u);
+        vertex(0x08, 0x08);
+        vertex(0x08 + size, 0x08);
+        vertex(0x08, 0x08 + size);
+        const uint32_t stored = count() & 0xFFFu;
+        swap();
+        return stored;
+    }; // identity matrices: W is 1.0, or 8 in the register's 12.3 format
+    t.Expect(dots(0x001F00C0u, 7u, 4) == 0u, "a dot beyond DISP_1DOT_DEPTH is hidden");
+    t.Expect(dots(0x001F00C0u, 8u, 4) == 1u, "a dot at that depth is not");
+    t.Expect(dots(0x001F20C0u, 7u, 4) == 1u, "nor one with POLYGON_ATTR bit 13 set");
+    t.Expect(dots(0x001F00C0u, 7u, 0x100) == 1u, "nor a larger polygon");
 }
 
 // The 3D engine driven through its registers (GBATEK "DS 3D Video"), with identity matrices so vertex
@@ -273,6 +362,17 @@ void TestIndsGpu3dEffects(TestContext& t) {
     quad((3u << 4) | (16u << 16) | kBothSides | id(1u), 0x0000u, -0x1000, -0x1000, 0x1000, 0x1000, 0);
     frame(1u, 1u << 3);
     t.Expect(gpu.color(192u, 96u) == 0x7FFFu, "a shadow is not cast on polygons with its own ID");
+
+    // Decal blending works on 6-bit values, over 64: (Rt*At + Rv*(63-At)) / 64.
+    video.SetBankControl(0u, 0x80u);
+    std::fill_n(video.CpuPointer(true, 0x06800000u), 64u, uint8_t{1u << 3}); // A5I3 texels: alpha 1, colour 0
+    video.SetBankControl(0u, 0x83u);
+    video.SetBankControl(4u, 0x83u); // palette: all black
+    port(0x2Au, 6u << 26);
+    quad(kSolid | kBothSides | (1u << 4), 8u, -0x1000, -0x1000, 0x1000, 0x1000, 0);
+    frame(0u, 1u);
+    t.Expect(gpu.color(128u, 96u) == 7u, "a decal texel mixes with the vertex colour in 6 bits");
+    port(0x2Au, 0u);
 
     // Anti-aliasing: a white square whose left edge is at x = 64.5 covers half of pixel 64.
     quad(kSolid | kBothSides, 0x7FFFu, -0x07F0, -0x0800, 0x0800, 0x0800, 0);
@@ -550,6 +650,7 @@ std::vector<NamedTest> DsVideoTests() {
         {"inds_display_capture", &TestIndsDisplayCapture},
         {"inds_gpu3d", &TestIndsGpu3d},
         {"inds_gpu3d_effects", &TestIndsGpu3dEffects},
+        {"inds_gpu3d_memory", &TestIndsGpu3dMemory},
         {"inds_engine2d_mosaic", &TestIndsEngine2dMosaic},
         {"inds_engine2d_direct_bitmap", &TestIndsEngine2dDirectBitmap},
         {"inds_main_memory_display", &TestIndsMainMemoryDisplay},

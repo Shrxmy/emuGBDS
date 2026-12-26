@@ -124,7 +124,8 @@ uint32_t Gpu3d::ReadWord(uint32_t address) const noexcept {
         }
         return (testing ? 1u : 0u) | (stacking ? 1u << 14 : 0u) | (box_result_ ? 1u << 1 : 0u) | ((position_sp_ & 31u) << 8u) | ((projection_sp_ & 1u) << 13u) |
             (stack_error_ ? 1u << 15 : 0u) | (entries << 16u) | (fifo_less_than_half() ? 1u << 25 : 0u) |
-            (fifo_empty() ? 1u << 26 : 0u) | ((swap_pending_ || busy_ > 0 || !fifo_.empty()) ? 1u << 27 : 0u) | gxstat_control_;
+            (fifo_empty() ? 1u << 26 : 0u) | ((swap_pending_ || busy_ > 0 || !fifo_.empty()) ? 1u << 27 : 0u) |
+            (gxstat_control_ & ~kRamOverflow);
     }
     if (address == 0x04000604u) { // RAM_COUNT
         return static_cast<uint32_t>(geometry_.size()) | (geometry_vertices_ << 16u);
@@ -160,7 +161,7 @@ void Gpu3d::WriteWord(uint32_t address, uint32_t value, uint32_t mask) noexcept 
     }
     if (address == kGxStat) {
         if ((mask & 0xC0000000u) != 0u) {
-            gxstat_control_ = value & 0xC0000000u;
+            gxstat_control_ = (gxstat_control_ & kRamOverflow) | (value & 0xC0000000u);
         }
         if ((mask & value & (1u << 15)) != 0u) { // acknowledge a stack error
             stack_error_ = false;
@@ -664,7 +665,6 @@ void Gpu3d::SubmitVertex(int32_t x, int32_t y, int32_t z) noexcept {
                 std::swap(corners[0], corners[1]);
             }
             FinishPolygon(corners, 3u);
-            ++polygon_index_in_strip_;
             strip_[0] = strip_[1];
             strip_[1] = strip_[2];
             strip_count_ = 2u;
@@ -683,11 +683,27 @@ void Gpu3d::SubmitVertex(int32_t x, int32_t y, int32_t z) noexcept {
 }
 
 
+// A polygon of 0x0 dots with every vertex beyond DISP_1DOT_DEPTH (GBATEK: in W, 12.3 fixed point).
+bool Gpu3d::HiddenDot(const std::array<Vertex, 10>& polygon, uint32_t count) const noexcept {
+    for (uint32_t i = 0u; i < count; ++i) {
+        if (std::min(polygon[i].w >> 9, 0x7FFF) <= one_dot_depth_) {
+            return false;
+        }
+    }
+    const int64_t width = static_cast<int64_t>(viewport_[2]) - viewport_[0] + 1;
+    const int64_t height = static_cast<int64_t>(viewport_[3]) - viewport_[1] + 1;
+    const auto dot = [&](const Vertex& v) { // w is positive here: it is beyond the depth above
+        return std::pair{(v.x + int64_t{v.w}) * width / (2 * int64_t{v.w}), (v.y + int64_t{v.w}) * height / (2 * int64_t{v.w})};
+    };
+    const auto first = dot(polygon[0]);
+    return std::all_of(polygon.begin() + 1, polygon.begin() + count, [&](const Vertex& v) { return dot(v) == first; });
+}
+
+
 void Gpu3d::FinishPolygon(const std::array<Vertex, 4>& corners, uint32_t count) noexcept {
     const uint32_t attr = active_attr_;
-    if (geometry_.size() >= kMaxPolygons) {
-        return; // Polygon RAM full
-    }
+    const bool shares = primitive_ >= 2u && (polygon_index_in_strip_ & kStripShared) != 0u;
+    polygon_index_in_strip_ = (polygon_index_in_strip_ + 1u) & ~kStripShared;
     if ((attr & (1u << 12)) == 0u) { // far-plane intersecting polygons are hidden
         for (uint32_t i = 0u; i < count; ++i) {
             if (corners[i].z > corners[i].w) {
@@ -701,6 +717,7 @@ void Gpu3d::FinishPolygon(const std::array<Vertex, 4>& corners, uint32_t count) 
     std::array<Vertex, 10> polygon{};
     std::array<Vertex, 10> next{};
     uint32_t size = count;
+    bool clipped = false;
     std::copy(corners.begin(), corners.begin() + count, polygon.begin());
     for (uint32_t plane = 0u; plane < 6u && size != 0u; ++plane) {
         const auto distance = [plane](const Vertex& v) -> int64_t {
@@ -717,6 +734,7 @@ void Gpu3d::FinishPolygon(const std::array<Vertex, 4>& corners, uint32_t count) 
                 next[out++] = a;
             }
             if ((da >= 0) != (db >= 0) && out < next.size()) {
+                clipped = true;
                 const double t = static_cast<double>(da) / static_cast<double>(da - db);
                 const auto lerp = [t](int32_t from, int32_t to) {
                     return static_cast<int32_t>(from + (static_cast<double>(to) - from) * t);
@@ -740,10 +758,6 @@ void Gpu3d::FinishPolygon(const std::array<Vertex, 4>& corners, uint32_t count) 
     if (size < 3u) {
         return; // entirely outside the view volume
     }
-    if (geometry_vertices_ + size > kMaxVertices) {
-        return; // Vertex RAM full (counted after clipping, which can add vertices)
-    }
-
     // Front faces are anticlockwise on screen (y up); line segments have no sides.
     double area = 0.0;
     for (uint32_t i = 0u; i < size; ++i) {
@@ -759,6 +773,19 @@ void Gpu3d::FinishPolygon(const std::array<Vertex, 4>& corners, uint32_t count) 
         return;
     }
 
+    if ((attr & (1u << 13)) == 0u && HiddenDot(polygon, size)) {
+        return;
+    }
+    // Vertex RAM is counted after clipping, which can add vertices and takes a polygon out of its strip.
+    const uint32_t vertices = shares && !clipped ? size - 2u : size;
+    if (geometry_.size() >= kMaxPolygons || geometry_vertices_ + vertices > kMaxVertices) {
+        gxstat_control_ |= kRamOverflow;
+        return;
+    }
+    if (!clipped) {
+        polygon_index_in_strip_ |= kStripShared;
+    }
+
     Polygon stored;
     std::copy(polygon.begin(), polygon.begin() + size, stored.vertices.begin());
     stored.count = size;
@@ -771,7 +798,7 @@ void Gpu3d::FinishPolygon(const std::array<Vertex, 4>& corners, uint32_t count) 
     // Shadow polygons are drawn with the translucent ones (they are meant to have alpha 1-30).
     stored.translucent = (alpha != 0u && alpha != 31u) || format == 1u || format == 6u || ((attr >> 4u) & 3u) == 3u;
     geometry_.push_back(stored);
-    geometry_vertices_ += size;
+    geometry_vertices_ += vertices;
 }
 
 

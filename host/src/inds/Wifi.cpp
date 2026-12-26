@@ -1119,6 +1119,8 @@ void Wifi::SyncState(core::StateStream& s) {
     s.Require(tx_.slot <= TxSlot::None && tx_last_slot_ <= TxSlot::None && cycle_remainder_ < kCyclesPerSecond);
     if (s.loading()) {
         transmitted_.clear();
+        sent_.clear();
+        next_exchange_us_ = now_us_ + kQuantumUs; // now_us_ jumped, and the other consoles did not
     }
 }
 

@@ -31,7 +31,7 @@ public:
     static constexpr uint32_t kRegisterBytes = 0x70u;
 
     // `gpu3d` is the 3D engine whose picture engine A shows as BG0 (nullptr for engine B).
-    Engine2d(VideoMemory& memory, int engine, const Gpu3d* gpu3d) noexcept : memory_(memory), engine_(engine), gpu3d_(gpu3d) {}
+    Engine2d(VideoMemory& memory, int engine, Gpu3d* gpu3d) noexcept : memory_(memory), engine_(engine), gpu3d_(gpu3d) {}
     uint16_t disp3dcnt() const noexcept { return Reg16(0x60u); }
     void Reset() noexcept;
     // offset = address - engine base (word aligned); mask selects byte lanes.
@@ -61,6 +61,8 @@ private:
     uint32_t dispcnt() const noexcept { return Reg32(0x00u); }
 
     void DrawLine(uint32_t y, bool enabled, uint32_t* out) noexcept;
+    // The line as the screen gets it: composed_, a VRAM bank, main memory pixels or white, with master brightness.
+    void ShowLine(uint32_t y, bool enabled, uint32_t control, uint32_t display_mode, uint32_t* out) noexcept;
     // Layers and effects of line y into composed_ (15-bit colours, before master brightness).
     void ComposeLine(uint32_t y, uint32_t control) noexcept;
     // Display capture of line y (engine A); `composed` says whether ComposeLine drew this line.
@@ -89,7 +91,7 @@ private:
 
     VideoMemory& memory_;
     int engine_;
-    const Gpu3d* gpu3d_;
+    Gpu3d* gpu3d_;
     uint8_t hidden_layers_ = 0;
     bool unseen_ = false;
     std::array<uint8_t, kRegisterBytes> regs_{};

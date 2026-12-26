@@ -108,9 +108,10 @@ uint32_t Engine2d::ReadWord(uint32_t offset) const noexcept {
     case 0x0Cu: // BG2CNT, BG3CNT
     case 0x48u: // WININ, WINOUT
     case 0x50u: // BLDCNT, BLDALPHA
-    case 0x60u: // DISP3DCNT
     case 0x64u: // DISPCAPCNT
         return Reg32(offset);
+    case 0x60u: // DISP3DCNT; bit 12 (rendering underflow) stays 0: the renderer is never behind
+        return Reg32(offset) | (gpu3d_ != nullptr && gpu3d_->ram_overflow() ? 1u << 13 : 0u);
     case 0x6Cu:
         return Reg16(offset); // MASTER_BRIGHT
     default:
@@ -126,6 +127,12 @@ void Engine2d::WriteWord(uint32_t offset, uint32_t value, uint32_t mask) noexcep
     for (uint32_t lane = 0u; lane < 4u; ++lane) {
         if ((mask & (0xFFu << (lane * 8u))) != 0u) {
             regs_[offset + lane] = static_cast<uint8_t>(value >> (lane * 8u));
+        }
+    }
+    if (offset == 0x60u) { // DISP3DCNT bits 12-13 are flags that writing 1 acknowledges
+        regs_[0x61u] &= 0xCFu;
+        if (gpu3d_ != nullptr && (value & mask & (1u << 13)) != 0u) {
+            gpu3d_->AcknowledgeRamOverflow();
         }
     }
     // DISP_MMEM_FIFO takes two pixels per word (usually from main memory display DMA).
@@ -194,6 +201,9 @@ void Engine2d::DrawLine(uint32_t y, bool enabled, uint32_t* out) noexcept {
     if (compose) {
         ComposeLine(y, control);
     }
+    if (!unseen_) {
+        ShowLine(y, enabled, control, display_mode, out); // before the capture, which may write to the bank on show
+    }
     if (capturing_) {
         CaptureLine(y, compose);
         if (y == kHeight - 1u) {
@@ -201,10 +211,10 @@ void Engine2d::DrawLine(uint32_t y, bool enabled, uint32_t* out) noexcept {
             regs_[kCaptureControl + 3u] &= 0x7Fu;
         }
     }
-    if (unseen_) {
-        return;
-    }
+}
 
+
+void Engine2d::ShowLine(uint32_t y, bool enabled, uint32_t control, uint32_t display_mode, uint32_t* out) noexcept {
     const uint16_t bright = Reg16(kMasterBright);
     if (bright != cached_master_bright_) {
         cached_display_table_ = DisplayTable(bright);

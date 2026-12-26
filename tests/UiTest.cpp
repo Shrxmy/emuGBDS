@@ -1064,7 +1064,12 @@ void Stalls(const fs::path& rom) {
     const auto stall = [&](bool drawing, int milliseconds) {
         const uint64_t covered = app.covered_;
         const ImGuiID id = drawing ? ImGui::AddContextHook(ImGui::GetCurrentContext(), &hook) : 0u;
-        if (!drawing) {
+        if (drawing) {
+            // The injected delay lives in the draw callback. Force this frame through
+            // both the catch-up and GPU-busy checks so the callback always runs.
+            app.behind_ = false;
+            app.presented_ = {};
+        } else {
             PostThreadMessageW(GetCurrentThreadId(), WM_APP, 0u, 0);
         }
         g_stall = milliseconds;

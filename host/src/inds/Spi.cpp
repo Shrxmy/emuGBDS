@@ -12,6 +12,10 @@ constexpr uint16_t kIrqEnable = 1u << 14;
 constexpr uint16_t kEnable = 1u << 15;
 constexpr uint16_t kDeviceMask = 3u << 8;
 
+// Writable bits of the power management registers (GBATEK "DS Power Management Device", DS Lite).
+// Register 1 is the battery status; register 4 has fixed upper bits.
+constexpr std::array<uint8_t, 5> kPowerWritable = {0x7Du, 0x00u, 0x01u, 0x03u, 0x07u};
+
 // Flash instructions (ST M45PE20-compatible)
 constexpr uint8_t kFlashWriteEnable = 0x06u;
 constexpr uint8_t kFlashWriteDisable = 0x04u;
@@ -171,6 +175,10 @@ uint8_t Spi::FirmwareTransfer(uint8_t out, std::vector<uint8_t>& firmware) {
 
 
 void Spi::PushMicrophoneSamples(const int16_t* samples, size_t count) {
+    if ((power_registers_[2] & 1u) == 0u) {
+        mic_samples_.clear(); // the amplifier is off: what is said now must not be heard later
+        return;
+    }
     mic_samples_.insert(mic_samples_.end(), samples, samples + count);
     while (mic_samples_.size() > 8192u) {
         mic_samples_.pop_front(); // the game reads slower than they arrive: keep the newest
@@ -196,7 +204,9 @@ uint8_t Spi::TouchscreenTransfer(uint8_t out) noexcept {
         uint16_t value = 0u;
         if (channel == 6u) {
             // AUX: the microphone, centred on the middle of the range.
-            if (mic_blow_) {
+            if ((power_registers_[2] & 1u) == 0u) {
+                mic_last_ = 0; // the amplifier is off, as it is until a program turns it on
+            } else if (mic_blow_) {
                 mic_noise_ = static_cast<uint16_t>((mic_noise_ >> 1u) ^ ((mic_noise_ & 1u) != 0u ? 0xB400u : 0u));
                 const int32_t level = (mic_noise_ & 0x8000u) != 0u ? -28000 : 28000;
                 mic_last_ = static_cast<int16_t>(level + static_cast<int32_t>(mic_noise_ & 0x0FFFu));
@@ -209,7 +219,8 @@ uint8_t Spi::TouchscreenTransfer(uint8_t out) noexcept {
             value = static_cast<uint16_t>(0x800 + mic_last_ / 16);
         } else {
             // shortcut: only X (5), Y (1) and AUX (6) are measured; pressure and temperature read 0.
-            value = !pen_down_ ? 0u : channel == 5u ? adc_x_ : channel == 1u ? adc_y_ : 0u;
+            // Released, Y floats to FFFh and X to 0.
+            value = channel == 1u ? (pen_down_ ? adc_y_ : uint16_t{0xFFFu}) : channel == 5u && pen_down_ ? adc_x_ : uint16_t{0u};
         }
         sample_8bit_ = (out & 0x08u) != 0u;
         sample_ = sample_8bit_ ? static_cast<uint16_t>(value >> 4u) : value;
@@ -224,16 +235,11 @@ uint8_t Spi::PowerTransfer(uint8_t out) {
         power_index_ = out;
         return 0u;
     }
-    const uint32_t index = power_index_ & 0x7Fu;
-    if (index >= power_registers_.size()) {
-        return 0u;
-    }
+    const uint32_t index = std::min(power_index_ & 7u, 4u); // mirrored every 8; 5-7 mirror 4
     if ((power_index_ & 0x80u) != 0u) {
         return power_registers_[index]; // Register 1: battery good (0)
     }
-    if (index != 1u) {
-        power_registers_[index] = out;
-    }
+    power_registers_[index] = static_cast<uint8_t>((power_registers_[index] & ~kPowerWritable[index]) | (out & kPowerWritable[index]));
     return 0u;
 }
 

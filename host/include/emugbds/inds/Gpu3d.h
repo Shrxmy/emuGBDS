@@ -76,6 +76,9 @@ public:
     bool fifo_less_than_half() const noexcept { return fifo_entries() < kFifoEntries / 2u; }
     bool fifo_empty() const noexcept { return fifo_entries() == 0u; }
     uint32_t irq_mode() const noexcept { return (gxstat_control_ >> 30u) & 3u; }
+    // DISP3DCNT bit 13: a polygon was dropped because polygon or vertex RAM was full.
+    bool ram_overflow() const noexcept { return (gxstat_control_ & kRamOverflow) != 0u; }
+    void AcknowledgeRamOverflow() noexcept { gxstat_control_ &= ~kRamOverflow; }
 
 private:
     using Matrix = std::array<int32_t, 16>; // 4x4, row-major, 20.12 fixed point
@@ -111,7 +114,9 @@ private:
     void ApplyToCurrent(const Matrix& m, bool multiply, bool vector_too) noexcept;
     void UpdateClipMatrix() noexcept;
     void SubmitVertex(int32_t x, int32_t y, int32_t z) noexcept;
+    // Clips, culls and stores a polygon. In a strip, one stored whole shares two vertices with the next.
     void FinishPolygon(const std::array<Vertex, 4>& corners, uint32_t count) noexcept;
+    bool HiddenDot(const std::array<Vertex, 10>& polygon, uint32_t count) const noexcept;
     void SetNormal(uint32_t parameter) noexcept;
     void BoxTest(const uint32_t* parameters) noexcept;
     static Matrix Multiply(const Matrix& a, const Matrix& b) noexcept;
@@ -209,7 +214,8 @@ private:
     uint32_t projection_sp_ = 0;
     uint32_t texture_sp_ = 0;
     bool stack_error_ = false;
-    uint32_t gxstat_control_ = 0; // GXSTAT bits 30-31
+    static constexpr uint32_t kRamOverflow = 1u; // kept in an unused bit, so the state layout stays the same
+    uint32_t gxstat_control_ = 0; // GXSTAT bits 30-31, and kRamOverflow
 
     // Vertex state
     uint32_t polygon_attr_ = 0;       // POLYGON_ATTR as written
@@ -223,7 +229,8 @@ private:
     std::array<int16_t, 3> last_vertex_{};     // for VTX_XY/XZ/YZ/DIFF
     std::array<Vertex, 4> strip_{};
     uint32_t strip_count_ = 0;
-    uint32_t polygon_index_in_strip_ = 0;
+    static constexpr uint32_t kStripShared = 1u << 31; // the strip's previous polygon was stored unclipped
+    uint32_t polygon_index_in_strip_ = 0;              // and kStripShared, for the same reason as above
     std::array<uint32_t, 4> viewport_{0u, 0u, 255u, 191u};
     // Lighting
     std::array<std::array<int32_t, 3>, 4> light_vector_{};

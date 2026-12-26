@@ -105,15 +105,12 @@ std::array<uint8_t, HleBios::kArm9ImageSize> BuildArm9Image() noexcept {
         emit(0xE3A04301u); // MOV   r4, #0x04000000         (r4 = I/O base)
         emit(0xE3A03001u); // MOV   r3, #1
         emit(0xE5843208u); // STR   r3, [r4, #0x208]        (IME = 1)
-        emit(0xE59C3000u); // LDR   r3, [r12]               (check existing IRQ flags)
-        emit(0xE1130001u); // TST   r3, r1
-        emit(0xE1C33001u); // BIC   r3, r3, r1
-        emit(0xE58C3000u); // STR   r3, [r12]
-        const uint32_t br_to_wait = pc;
-        emit(0u);          // BEQ   wait_loop (patched below)
-        emit(0xE3500000u); // CMP   r0, #0                  (discard_old == 0?)
-        const uint32_t br_to_done = pc;
-        emit(0u);          // BEQ   done (patched below)
+        // The NDS9 BIOS waits for one IRQ even when r0 = 0 and the flag is already set (GBATEK
+        // "IntrWait", "NDS9: BUG"); r0 only decides whether that old flag then still counts.
+        emit(0xE3500000u); // CMP   r0, #0
+        emit(0x159C3000u); // LDRNE r3, [r12]
+        emit(0x11C33001u); // BICNE r3, r3, r1
+        emit(0x158C3000u); // STRNE r3, [r12]
 
         const uint32_t wait_loop = pc;
         emit(0xE3A03001u); // MOV   r3, #1
@@ -131,13 +128,9 @@ std::array<uint8_t, HleBios::kArm9ImageSize> BuildArm9Image() noexcept {
         emit(0xE1C33001u); // BIC   r3, r3, r1
         emit(0xE58C3000u); // STR   r3, [r12]
 
-        const uint32_t done = pc;
         emit(0xE8BD5018u); // LDMFD sp!, {r3, r4, r12, lr}
         emit(0xE16FF003u); // MSR   spsr_cxsf, r3
         emit(0xE1B0F00Eu); // MOVS  pc, lr
-
-        WriteWord(image, br_to_wait, EncodeBranch(kCondEq, br_to_wait, wait_loop));
-        WriteWord(image, br_to_done, EncodeBranch(kCondEq, br_to_done, done));
     }
 
     return image;
@@ -834,10 +827,14 @@ uint32_t PitchTableLookup(uint32_t index) noexcept {
 }
 
 uint32_t VolumeTableLookup(uint32_t index) noexcept {
-    // GBATEK: index 0..2D3h -> 00h..7Fh (unsigned); -72.3 dB to 0.0 dB in 0.1 dB steps.
+    // GBATEK: index 0..2D3h -> 00h..7Fh (unsigned); -72.3 dB to 0.0 dB in 0.1 dB steps. The value goes with a
+    // SOUNDxCNT volume divider: below -24, -12 and -6 dB it's scaled up for /16, /4 and /2, so quiet
+    // sounds keep their precision. Ranges and rounding measured by calling SWI 1Ch on a console BIOS.
     const uint32_t clamped = std::min(index, 0x2D3u);
+    const double divider = clamped < 483u ? 16.0 : clamped < 603u ? 4.0 : clamped < 663u ? 2.0 : 1.0;
     const double linear = std::pow(10.0, (static_cast<double>(clamped) - 723.0) / 200.0);
-    return static_cast<uint32_t>(std::clamp<long>(std::lround(linear * 127.0), 0L, 127L));
+    const long volume = std::lround(linear * divider * 128.0);
+    return static_cast<uint32_t>(volume >= 127 ? volume - 1 : volume);
 }
 
 } // namespace

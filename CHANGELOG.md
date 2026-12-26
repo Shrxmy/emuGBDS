@@ -13,6 +13,18 @@ GBA accuracy
   follow the hardware.
 - Timer 0 ignores its count-up bit, and changing a running timer's prescaler keeps its phase in range.
 
+DS accuracy
+- H-Blank starts 1606 cycles into a line, 70 later than before. Games that draw their random numbers from
+  the console's timing can take another course: in Pokemon Black's first battle, the hits differ.
+- 3D: polygons that share a strip share their vertices in polygon memory, clipped and hidden ones take none, and
+  the "memory full" flag works. One-dot polygons far away can be hidden, and decal textures blend in 6-bit steps.
+- Capturing into the VRAM bank on display shows the old picture, not the one being captured.
+- Playing without BIOS files: the sound volume table is right for quiet sounds (they came out up to 16 times too quiet), and
+  the ARM9's IntrWait waits for an interrupt as the console's does.
+- The microphone is silent while its amplifier is off. The touchscreen reports a lifted pen as the hardware does,
+  and the power chip keeps only the bits it has.
+- Loading a state no longer leaves local wireless silent or makes it send in a burst.
+
 Save states
 - New states preserve CPU fetch timing and pending instructions. The emulator still reads states
   from 0.4 and 0.5. Keep a copy of older states if you plan to go back, since older builds cannot

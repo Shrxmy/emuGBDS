@@ -595,6 +595,12 @@ void TestIndsHleBiosSwis(TestContext& t) {
     emit7(EncodeLdrLiteralAt(0u, pc7, 0x8Cu));    // r0 = 0x2D3
     emit7(encode_nds_swi(0x1Cu));                 // GetVolumeTable(0x2D3) -> 0x7F
     emit7(EncodeStrReg(0u, 4u, 0x08u));
+    emit7(EncodeLdrLiteralAt(0u, pc7, 0x90u));    // r0 = 482: the last entry for the /16 divider
+    emit7(encode_nds_swi(0x1Cu));
+    emit7(EncodeStrReg(0u, 4u, 0x14u));
+    emit7(EncodeLdrLiteralAt(0u, pc7, 0x94u));    // r0 = 483: the first for /4
+    emit7(encode_nds_swi(0x1Cu));
+    emit7(EncodeStrReg(0u, 4u, 0x18u));
     emit7(EncodeMovImm(0u, 0u));
     emit7(encode_nds_swi(0x08u));                 // SoundBias(0) -> 0x000
     emit7(EncodeLdrhImm(0u, 5u, 0u));
@@ -610,6 +616,8 @@ void TestIndsHleBiosSwis(TestContext& t) {
     a7(0x84u, 0x04000504u);
     a7(0x88u, 0x000002FFu);
     a7(0x8Cu, 0x000002D3u);
+    a7(0x90u, 482u);
+    a7(0x94u, 483u);
 
     WriteFile(nds, BuildDualCpuNdsRom(arm9, arm7));
     emugbds::inds::Core core;
@@ -658,6 +666,8 @@ void TestIndsHleBiosSwis(TestContext& t) {
     t.Expect(read32(0x02010100u) == 0x7FF5u, "ARM7 SWI 1Ah GetSineTable(3Fh) == 7FF5h");
     t.Expect(read32(0x02010104u) == 0xFF8Au, "ARM7 SWI 1Bh GetPitchTable(2FFh) == FF8Ah");
     t.Expect(read32(0x02010108u) == 0x7Fu, "ARM7 SWI 1Ch GetVolumeTable(2D3h) == 7Fh");
+    t.Expect(read32(0x02010114u) == 127u && read32(0x02010118u) == 32u,
+             "GetVolumeTable is scaled for the volume divider that goes with each range");
     t.Expect(read32(0x0201010Cu) == 0x000u && read32(0x02010110u) == 0x200u,
              "ARM7 SWI 08h SoundBias updates SOUNDBIAS");
     t.Expect(core.arm7_cpu().unsupported_arm_stats().software_interrupt == 1u,
@@ -702,20 +712,24 @@ void TestIndsHleBiosIrqAndIntrWait(TestContext& t) {
     emit9(EncodeStrReg(0u, 5u, 4u));              // store check bits (expect 0)
     emit9(EncodeLdrReg(0u, 5u, 0u));              // r0 = counter (expect >= 2)
     emit9(EncodeStrReg(0u, 5u, 8u));
-    // Test IntrWait(0, 0x10) with bit 4 pre-set in [DTCM+3FF8h]: must return immediately and clear bit 4.
+    // Test IntrWait(0, 0x10) with bit 4 pre-set in [DTCM+3FF8h]: the NDS9 BIOS still waits for one IRQ of
+    // any kind (GBATEK "IntrWait", "NDS9: BUG"), then returns and clears bit 4.
     emit9(EncodeMovImm(1u, 0x10u));
     emit9(EncodeStrReg(1u, 4u, 0u));              // [DTCM+3FF8h] = 0x10
     emit9(EncodeMovImm(0u, 0u));                  // r0 = 0 (no discard)
     emit9(encode_nds_swi(0x04u));                 // IntrWait(0, 0x10)
-    emit9(EncodeLdrReg(0u, 4u, 0u));              // r0 = [DTCM+3FF8h] (expect 0)
+    emit9(EncodeLdrReg(0u, 4u, 0u));              // r0 = [DTCM+3FF8h] (expect bit 4 clear)
     emit9(EncodeStrReg(0u, 5u, 0x0Cu));
+    emit9(EncodeLdrReg(0u, 5u, 0u));              // r0 = counter: one more than before
+    emit9(EncodeStrReg(0u, 5u, 0x14u));
     emit9(EncodeMovImm(0u, 0x99u));
     emit9(EncodeStrReg(0u, 5u, 0x10u));           // done marker
     emit9(spin);
 
-    // ARM9 IRQ handler at 0x020000B0 (r0 = 0x04000000 on entry from built-in BIOS):
+    // ARM9 IRQ handler at 0x020000B0. It loads its own I/O base: the console's ARM9 BIOS leaves another value in r0.
     uint32_t h9 = 0xB0u;
     const auto emit_h9 = [&](uint32_t w) { a9(h9, w); h9 += 4u; };
+    emit_h9(EncodeLdrLiteralAt(0u, h9, 0x10Cu));  // r0 = 0x04000000 (I/O base)
     emit_h9(EncodeLdrReg(1u, 0u, 0x214u));        // r1 = IF
     emit_h9(EncodeStrReg(1u, 0u, 0x214u));        // acknowledge IF
     emit_h9(EncodeLdrLiteralAt(2u, h9, 0x100u));  // r2 = DTCM + 3FF8h
@@ -802,11 +816,44 @@ void TestIndsHleBiosIrqAndIntrWait(TestContext& t) {
     t.Expect(read32(0x02020010u) == 0x99u, "ARM9 completed IRQ + VBlankIntrWait + IntrWait without BIOS files");
     t.Expect(read32(0x02020004u) == 0u, "ARM9 VBlankIntrWait cleared [DTCM+3FF8h] check bit");
     t.Expect(read32(0x02020008u) >= 2u, "ARM9 VBlankIntrWait discarded old flag and waited for a new VBlank");
-    t.Expect(read32(0x0202000Cu) == 0u, "ARM9 IntrWait(0, mask) cleared pre-set check bit and returned");
+    t.Expect((read32(0x0202000Cu) & 0x10u) == 0u, "ARM9 IntrWait(0, mask) cleared the pre-set check bit");
+    t.Expect(read32(0x02020014u) == read32(0x02020008u) + 1u, "but waited for one IRQ first, as the NDS9 BIOS does");
 
     t.Expect(read32(0x0202010Cu) == 0x77u, "ARM7 completed IRQ + VBlankIntrWait without BIOS files");
     t.Expect(read32(0x02020104u) == 0u, "ARM7 VBlankIntrWait cleared [0380FFF8h] check bit");
     t.Expect(read32(0x02020108u) >= 2u, "ARM7 VBlankIntrWait discarded old flag and waited for a new VBlank");
+    std::filesystem::remove_all(dir);
+}
+
+// The H-Blank flag is 0 for 1606 cycles (1613 on the ARM7), 70 more than the 256 visible dots take (GBATEK
+// "DISPSTAT/VCOUNT"). Timer 0 counts them from one falling edge to the next rising one.
+void TestIndsHBlankFlagLength(TestContext& t) {
+    const auto dir = MakeTempRoot() / "inds-hblank";
+    const auto nds = dir / "hblank.nds";
+    const auto wait = [](uint32_t cond) { // LDRH r1, [r0, #4] / TST r1, #2 / B<cond> to the LDRH
+        return std::array<uint32_t, 3>{0xE1D010B4u, 0xE3110002u, (EncodeBranchRelativeWords(-4) & 0x0FFFFFFFu) | cond << 28u};
+    };
+    std::vector<uint32_t> arm7{0xE3A00301u, 0xE3A02502u, 0xE2803C01u}; // r0 = I/O, r2 = 800000h (timer on), r3 = timers
+    for (uint32_t cond : {0x0u, 0x1u}) { // until 1 (EQ loops), then until 0 (NE loops)
+        for (uint32_t word : wait(cond)) {
+            arm7.push_back(word);
+        }
+    }
+    arm7.push_back(EncodeStrReg(2u, 3u, 0u));
+    for (uint32_t word : wait(0x0u)) {
+        arm7.push_back(word);
+    }
+    arm7.push_back(0xE1D310B0u);              // LDRH r1, [r3]
+    arm7.push_back(EncodeBranchRelativeWords(-2));
+    WriteFile(nds, BuildDualCpuNdsRom({EncodeBranchRelativeWords(-2)}, arm7));
+    emugbds::inds::Core core;
+    if (!BootSyntheticDs(t, core, nds)) {
+        return;
+    }
+    std::string error;
+    t.Expect(core.RunFrame(error), "H-Blank ROM runs a frame");
+    const int cycles = static_cast<int>(core.arm7().r[1]);
+    t.Expect(cycles > 1570 && cycles < 1660, "the H-Blank flag stays 0 for about 1606 cycles, got " + std::to_string(cycles));
     std::filesystem::remove_all(dir);
 }
 
@@ -1023,7 +1070,8 @@ void TestIndsKeysAndTouch(TestContext& t) {
     t.Expect(convert(0xD1u) == 1600u, "touchscreen X conversion inverts the firmware calibration");
     t.Expect(convert(0x91u) == 1200u, "touchscreen Y conversion inverts the firmware calibration");
     core.SetTouch(false, 0u, 0u);
-    t.Expect((arm7.Read16(0x04000136u) & 0x40u) != 0u && convert(0xD1u) == 0u, "lifting the pen reads as up and 0");
+    t.Expect((arm7.Read16(0x04000136u) & 0x40u) != 0u && convert(0xD1u) == 0u && convert(0x91u) == 0xFFFu,
+        "lifting the pen reads as up, X 000h and Y FFFh");
 }
 
 void TestIndsCoreDirectNdsBoot(TestContext& t) {
@@ -1080,6 +1128,7 @@ std::vector<NamedTest> DsTests() {
         {"keypad_interrupts", &TestKeypadInterrupts},
         {"inds_lid_and_sleep", &TestIndsLidAndSleep},
         {"inds_timer_within_slice", &TestIndsTimerWithinSlice},
+        {"inds_hblank_flag_length", &TestIndsHBlankFlagLength},
         {"inds_haltcnt_gba_mode_transition", &TestIndsHaltcntGbaModeTransition},
         {"inds_core_firmware_slot2_transition", &TestIndsCoreFirmwareSlot2Transition},
         {"inds_core_real_firmware_boot", &TestIndsCoreRealFirmwareBoot},

@@ -108,6 +108,16 @@ def test_script(args, record, rom, tmp) -> list[str]:
         for old in [*out.glob("*.ppm"), *out.glob("*.state")]:
             old.unlink()
     play(args.exe, rom, script, out, tmp / record["id"], bios=not args.no_bios)
+    if args.keep:
+        # A state leaves the cartridge save out, and some games write theirs at the first start: keep it as it was then.
+        for frame, name in commands(script, "save"):
+            work = tmp / f"{record['id']}-{name}-save"
+            play(args.exe, rom, script, work / "out", work / "run", bios=not args.no_bios, frames=frame)
+            snapshot = out / f"{name}.sav"
+            if (work / "run" / "game.sav").is_file():
+                shutil.copy2(work / "run" / "game.sav", snapshot)
+            else:
+                snapshot.unlink(missing_ok=True)
     actual = pictures(out)
     if args.update:
         record["pictures"] = actual
@@ -124,7 +134,7 @@ def test_states(args, record, rom, tmp) -> list[str]:
         out = args.out.resolve() / "states" / f"{record['id']}-{name}"
         shutil.rmtree(out, ignore_errors=True)
         play(args.exe, rom, script, out, tmp / f"{record['id']}-{name}", bios=not args.no_bios,
-             state=folder / f"{name}.state", first=frame + 1)
+             state=folder / f"{name}.state", first=frame + 1, save=folder / f"{name}.sav")
         later = {shot: picture_hash(folder / f"{shot}.ppm") for at, shot in commands(script, "shot") if at > frame}
         failures += [f"from {name}: {line}" for line in compare(later, pictures(out))]
     return failures

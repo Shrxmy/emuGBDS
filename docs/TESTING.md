@@ -78,5 +78,6 @@ long. Run `--update` after an emulation change only when you have looked at the 
 - A picture is one frame. A glitch between two shots goes unseen.
 - DS state bytes are counted, not judged. GBA states must match byte for byte, on a second run and after a load. States
   from 0.4 and 0.5 lack whether the next opcode fetch is sequential, so a game loaded from one can be a few cycles off.
-- A state leaves out the cartridge save. To test a restart with `--states`, put the state checkpoint
-  before the in-game save so the resumed script recreates the save before resetting.
+- A state leaves out the cartridge save. `--keep` therefore puts the save of that moment next to it (`map.sav`), and
+  `--states` starts with it: Pokemon Black formats its chip at the first start. Folders kept before 0.6.0 lack these files.
+  To test a restart, put the state checkpoint before the in-game save so the resumed script saves again before the reset.

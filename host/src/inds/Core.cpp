@@ -21,7 +21,8 @@ constexpr uint64_t kFirmwareSlot2TransitionFrames = 2u;
 // the ARM9 runs at twice that rate.
 constexpr uint32_t kArm7CyclesPerFrame = 560190u;
 constexpr uint32_t kCyclesPerLine = 2130u;   // 355 dots x 6
-constexpr uint32_t kHBlankStartCycle = 1536u; // after 256 visible dots
+// The flag, IRQ and DMA come 70 cycles after the 256 visible dots (1613 on the ARM7, in the same slice): GBATEK "DISPSTAT/VCOUNT".
+constexpr uint32_t kHBlankStartCycle = 1606u;
 constexpr uint32_t kSliceCycles = 32u;
 constexpr uint32_t kIrqVectorOffset = 0x18u;
 

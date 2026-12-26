@@ -6,9 +6,8 @@
 // master volume and SOUNDBIAS; and the two capture units that write the mixer
 // (or channel 0/2) back to memory. Output is stereo int16 at 32768 Hz.
 // shortcut: channels are point-sampled once per output sample (the hardware
-// mixes at 1.05 MHz), the ch(a)+ch(b) capture addition mode and the capture
-// bugs are not emulated, and Manual repeat mode plays like Loop (GBATEK does
-// not describe it).
+// mixes at 1.05 MHz), and Manual repeat mode plays like Loop (GBATEK does not
+// describe it).
 
 #include <array>
 #include <cstdint>

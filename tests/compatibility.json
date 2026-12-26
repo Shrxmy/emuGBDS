@@ -50,17 +50,22 @@
     "system": "DS",
     "sha256": "734c95b1abecd41e997136e118b417443cb32bee32237dc210d80a65ca35a87c",
     "status": "In-game",
-    "build": "0.5.1 emulation",
+    "build": "0.6.0 in development",
     "date": "2026-12-27",
-    "evidence": "Script: new game, prologue 1, moving Marth, ending turns, suspending, console off and on, resuming the map.",
-    "limits": "Two turns of the first map, with buttons. Combat, chapter saves, touch control, wireless and sound were not checked.",
+    "evidence": "Script: new game, prologue 1, moving Marth, ending turns, suspending, console off and on, resuming the map. Then with the pen only: moving, waiting, and a fight won with the damage the forecast shows.",
+    "limits": "Four turns and one fight of the first map. Chapter saves, wireless and sound were not checked.",
     "pictures": {
+      "attack": "c8b3cfac2ca05be24b1ae43127c251fd031131cfc493f5e1cf349c380eeaf59b",
+      "forecast": "76db2f2e4cbbe26ba82b5a44024a501bfafac09b221a0139921dc68a72f30866",
       "move": "6affa70df931467cdc60e8e249c2c4f26b8107d69b85a755092e62869b236398",
       "next-turn": "43285d63456eb41d8ff222a19c9f86ec591051b6765a952abdafd3fcbdc69a9e",
       "resume": "2f5b9a43aa86b82e4c59d39b9d516347618e8cfd5e17aabf14a6a8f5d12b1d32",
       "resumed-map": "f0e741068fbeafb2e206c12aeeb1417fc17c4fe0f6e53ea69048dd6e3b67d3c2",
       "story": "80f9a1915b8f18c9fd7224e8a1a4a50943184be70b85a21d2503a7567264e67d",
-      "suspend": "8c68f30e04b956cba07215ae9d5a10fada47e3f1352480737bb6b94ea4249eca"
+      "suspend": "8c68f30e04b956cba07215ae9d5a10fada47e3f1352480737bb6b94ea4249eca",
+      "touch-move": "ce2352f279aaaf0957cfc9b6f8dcad61cb7d6e3ce233f9f1afe38f5b7a68ac1c",
+      "turn": "e0cb3b5ad10b6cdfea2f532c0228a802d24ec58af802898e6323232ee900fd26",
+      "won": "b845662d4c85e02772c327e1566ea45c503fa0307da8be6ad534eb2141615985"
     }
   },
   {
@@ -69,17 +74,22 @@
     "system": "DS",
     "sha256": "2e40416b8e8183d936084c7be0adeaab4fa3f786a68f90d7291ab77d340f0c1d",
     "status": "In-game",
-    "build": "0.5.1 emulation",
+    "build": "0.6.0 in development",
     "date": "2026-12-27",
-    "evidence": "Script: new game, the 3D town and room, choosing Tepig, the first battle won.",
-    "limits": "The first battle only. Saving in the game, walking outside, wireless and sound were not checked.",
+    "evidence": "Script: new game, the 3D town and room, choosing Tepig, the first two battles won, a save from the touch menu, console off and on, Continue, walking in the room.",
+    "limits": "The first room only. Walking outside, wireless and sound were not checked. The fights turn on the console's timing, so a timing fix can change how they go.",
     "pictures": {
-      "after": "bd254aaeaeadaa07b107d6ab30e4af50ef2388eca3e3a604bae100c0db9e9025",
+      "after": "a85c802ef008fe0bed942b3904d4334b838541c2f6cf1c837a40e8298f7b6df9",
       "battle": "ef661341d19ab03c8f69c46bdd749ee9b91a21cbecae1c0ad08e032d9b870c2e",
       "choose": "2a7febcdde7d447308f1e78d98f4f94dc69581116a7404542ac569feebdd6143",
-      "fainted": "c83e80b24ca3c0213acf26a8a7ab14b304259d356ba704810a81d7361303a32c",
+      "continue": "021f3974603138d6f7d2302c30588153c151fafa678828db6d6c373b80485fc4",
       "intro": "c333a58b9fa23a4da0a7f18c304f0caf0376926dfd61aca123057ecc524ba2d0",
-      "town": "5470189b306bd3757b5e14b993e05f2dc2162402434d4b9b67d56ab8d2cad9cd"
+      "menu": "a8bc552056114027d83b04e8c6e96d7378cdef725ff3874d53045eae03fd6927",
+      "saved": "d2b2e1280593b2246e4344bb4e6837888c82ea7c6c0f600cfbe284dcd856e2db",
+      "saving": "0100c2819edf0fb515ad88a5ad8bc2008a224cdb976f52ce26395675db409d14",
+      "town": "5470189b306bd3757b5e14b993e05f2dc2162402434d4b9b67d56ab8d2cad9cd",
+      "walk": "7d9cb4b3472c003dfb32f99b7b68f158d056fd99c791199c077768f8ba6c7833",
+      "won": "1c77f21aaa34955c3f0cb61461c5e4881754c9f00901fa1dbe8b509278f3132a"
     }
   },
   {
@@ -131,10 +141,10 @@
     "test_rom": true,
     "sha256": "f905e16510b00500d432b62dbfafc33e9a7179187475981fe74d9e691a96069a",
     "status": "Verified",
-    "build": "0.5.1 emulation",
+    "build": "0.6.0 in development",
     "date": "2026-12-27",
     "evidence": "Script: all 23 tests that judge themselves (ARMv4, ARMv5, IPC, math unit, WRAM, VRAM, TCM) say OK.",
-    "limits": "Its two initial-state pages only list values, which nobody compared with a console. The ROM calls itself unfinished.",
+    "limits": "Its two initial-state pages only list values. The TCM places and sizes, IPC and interrupt values are what the hardware documentation says or plain zeros; nobody compared the rest, such as the ITCM enable bit (CP15 control 52078h), with a console. The ROM calls itself unfinished.",
     "pictures": {
       "armv4-conditions": "ad6bdbf0c9af6aa4ef53cf90b29dbcc748ede4c85e68d372035e78f0562668af",
       "armv5-blx": "ad6bdbf0c9af6aa4ef53cf90b29dbcc748ede4c85e68d372035e78f0562668af",

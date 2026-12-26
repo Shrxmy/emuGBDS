@@ -87,6 +87,16 @@ void TestIndsSpiDevices(TestContext& t) {
     exchange(kPowerLast, 0x05u);
     exchange(kPowerHold, 0x80u); // read register 0
     t.Expect(exchange(kPowerLast, 0u) == 0x05u, "SPI power management registers read back");
+    const auto power = [&](uint8_t index, uint8_t out) {
+        exchange(kPowerHold, index);
+        return exchange(kPowerLast, out);
+    };
+    power(0x04u, 0x02u);
+    t.Expect(power(0x84u, 0u) == 0x42u, "the DS Lite backlight register keeps its fixed bits");
+    power(0x02u, 0xFFu);
+    power(0x03u, 0xFFu);
+    t.Expect(power(0x82u, 0u) == 0x01u && power(0x83u, 0u) == 0x03u, "bits the microphone registers do not have read 0");
+    t.Expect(power(0x86u, 0u) == 0x42u && power(0x8Bu, 0u) == 0x03u, "power management registers mirror as on a DS Lite");
 
     arm7.Write32(0x04000210u, 1u << 23);
     exchange(0x8000u | 0x4000u | 0x0200u, 0x90u); // touchscreen, IRQ enabled
@@ -782,6 +792,19 @@ void TestIndsWifiLink(TestContext& t) {
     t.Expect(r16(consoles[1], 0x4400u + 12u + 22u) == static_cast<uint16_t>(r16(consoles[1], 0x8210u) << 4u),
         "a reply carries W_TX_SEQNO");
 
+    // Loading a state moves the console's clock back (or on); the air goes on at once either way.
+    const auto sync = [&](emugbds::core::StateStream& s) { consoles[1].SyncState(s); };
+    std::vector<uint8_t> state;
+    std::string error;
+    emugbds::core::StateStream::Save(sync, state);
+    run(200000u);
+    t.Expect(emugbds::core::StateStream::Load(sync, state, error), "a wifi state loads");
+    run(600u);
+    const uint16_t before_load = r16(consoles[1], 0x8054u);
+    w16(consoles[1], 0x805Au, before_load);
+    send({0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF});
+    t.Expect(r16(consoles[1], 0x8054u) != before_load, "a console hears the others right after loading an older state");
+
     // Channels: with the firmware's table, a frame only reaches a console tuned to the same channel.
     std::vector<uint8_t> firmware(0x200u, 0u);
     firmware[0x40u] = 2u;
@@ -974,8 +997,15 @@ void TestIndsMicrophone(TestContext& t) {
     };
     constexpr uint8_t kAux12 = 0xE4u; // start, channel 6, 12-bit, single-ended
     constexpr uint8_t kAux8 = 0xECu;  // the same in 8-bit mode
-    t.Expect(convert(kAux12, false) == 0x800u && convert(kAux8, true) == 0x80u, "a silent microphone reads mid-scale");
     const int16_t loud[2] = {16000, -16000};
+    bus.io().spi().PushMicrophoneSamples(loud, 2u);
+    bus.io().spi().SetMicrophoneBlow(true);
+    t.Expect(convert(kAux12, false) == 0x800u, "the microphone amplifier is off after power-up: nothing is heard");
+    bus.io().spi().SetMicrophoneBlow(false);
+    t.Expect(convert(kAux12, false) == 0x800u && convert(kAux12, false) == 0x800u, "neither blowing nor sound");
+    exchange(0x8000u | 0x0800u, 0x02u); // power management register 2: amplifier on
+    exchange(0x8000u, 0x01u);
+    t.Expect(convert(kAux12, false) == 0x800u && convert(kAux8, true) == 0x80u, "a silent microphone reads mid-scale");
     bus.io().spi().PushMicrophoneSamples(loud, 2u);
     t.Expect(convert(kAux12, false) == 0xBE8u, "a microphone sample reads as an offset from mid-scale");
     t.Expect(convert(kAux8, true) == 0x41u, "8-bit conversions take the top 8 bits");

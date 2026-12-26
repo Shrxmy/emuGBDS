@@ -75,6 +75,15 @@ Goal: an in-house DS core that plays commercial games.
     timer reads, lid and sleep mode, and sound channel addition and capture bugs.
     Next: DS Download Play; ARM9 interpreter speed, the limit in every DS game
     measured; and a test ROM for what rockwrestler leaves out (its tests all pass, see `docs/COMPATIBILITY.md`).
+12. Since 0.5.1: H-Blank length, polygon memory and its overflow, capture to the bank on display, and the
+    BIOS volume table and ARM9 IntrWait. Still missing or simplified:
+    - Interrupts and the LCD are handled every 32 ARM7 cycles, cartridge reads and firmware writes take no time, and
+      the ARM7 is not held while the ARM9 waits for the 3D FIFO.
+    - ARM9 DMA mode 3 (start of display), windows with Y1 = 1-6 reaching into V-Blank, and VRAM banks mapped
+      over each other are not as on the hardware.
+    - Touch pressure and temperature, the microphone's gain, and the speaker switch for headphones. The sample
+      phase of the microphone is not in save states.
+    - Without BIOS files: GetBootProcs, and calls a console does not know stop the game with an error.
 
 ## Phase 4: Runtime and Tooling
 
