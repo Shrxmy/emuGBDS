@@ -1,6 +1,6 @@
 #include "emugbds/inds/Rtc.h"
 
-#include <ctime>
+#include "emugbds/core/ConsoleClock.h"
 
 namespace emugbds::inds {
 namespace {
@@ -146,13 +146,7 @@ uint8_t* Rtc::ParameterByte(uint32_t index) noexcept {
 
 
 void Rtc::LatchDateTime() noexcept {
-    const std::time_t now = std::time(nullptr);
-    std::tm local{};
-#ifdef _WIN32
-    localtime_s(&local, &now);
-#else
-    localtime_r(&now, &local);
-#endif
+    const std::tm local = core::ConsoleLocalTime();
     int hour = local.tm_hour;
     const bool pm = hour >= 12;
     if ((status1_ & k24Hour) == 0u) {

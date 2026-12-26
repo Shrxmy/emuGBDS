@@ -1,0 +1,33 @@
+# New game to the new house, save in the game, switch the console off and on, continue from that save.
+300-4400/60 a start
+620 shot title
+4440-4560/60 a
+4600 start
+4500 shot name
+4640-7000/60 a
+7200 shot truck
+7300-7400 right       # out of the truck
+7450-9900/40 a
+9000 save house
+10000-10030 up
+10090 shot walk
+10100+4 start
+10160+4 down
+10200+4 down
+10260+4 a
+10350-10900/60 a
+10800 shot saved
+11000 reset
+11300-11740/60 a start
+11700 shot continue
+11900-11960 left
+12000-12030 up
+12200 shot walk-again
+# for --soak: walk about, open and close the menu
+12300 loop 600
+12300+40 left
+12360+40 right
+12420+4 start
+12480+4 b
+12540+30 up
+12570+30 down

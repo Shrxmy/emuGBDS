@@ -1,0 +1,18 @@
+# New game to the end of the first battle (3D rooms, 3D battle, both screens). No save in the game.
+300-9900/60 a
+2000 shot intro
+7000 shot town
+9000 save room
+10000+8 down
+10060-17600/40 a
+10600 shot choose
+13800 shot battle
+16400 shot fainted
+17200 shot after
+# for --soak: talk, look around, walk
+17600 loop 800
+17600-18390/40 a
+17610+30 left
+17810+30 down
+18010+30 right
+18210+30 up

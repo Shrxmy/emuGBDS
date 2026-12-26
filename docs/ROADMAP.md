@@ -65,8 +65,7 @@ Goal: an in-house DS core that plays commercial games.
 11. Done in 0.5.0: ARM9 cache timing, the 3D command FIFO's size and speed, exact
     timer reads, lid and sleep mode, and sound channel addition and capture bugs.
     Next: DS Download Play; ARM9 interpreter speed, the limit in every DS game
-    measured; and running the armwrestler and rockwrestler menus (only their first
-    screens are checked so far).
+    measured; and a test ROM for what rockwrestler leaves out (its tests all pass, see `docs/COMPATIBILITY.md`).
 
 ## Phase 4: Runtime and Tooling
 
@@ -83,6 +82,8 @@ Goal: better debugging speed and confidence.
 1. Add optional trace channels (`cpu`, `irq`, `dma`, `swi`, `video`).
 2. Add per-frame debug snapshot dumps for reproducible bug reports.
 3. Done in 0.5.0: tests split by subsystem, UI tests on the real app, optional endurance tests.
+4. Done: scripted play from power-on with pictures and states, states checked across builds, long
+   headless runs, and compatibility records (`docs/TESTING.md`).
 
 ## Definition of "Playable Enough" Milestone
 

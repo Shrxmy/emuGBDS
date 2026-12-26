@@ -1,0 +1,25 @@
+# armwrestler-gba-fixed: every result page of its ARM and Thumb tests. Start runs the marked test and goes on.
+300+4 start
+330 shot arm-alu-1
+340+4 start
+370 shot arm-alu-2
+380+4 start
+410 shot arm-load-1
+420+4 start
+450 shot arm-load-2
+460+4 start
+490 shot arm-ldm-stm
+# back in the menu; Thumb is three down
+500+4 start
+540+4 down
+560+4 down
+580+4 down
+610+4 start
+640 shot thumb-alu
+650+4 start
+680 shot thumb-ldr-str
+690+4 start
+720 shot thumb-ldm-stm
+# for --soak: the Thumb pages and the menu, again and again
+800 loop 160
+800-959/40 start

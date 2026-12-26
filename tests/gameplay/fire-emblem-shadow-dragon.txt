@@ -1,0 +1,28 @@
+# New game, prologue map: move Marth, end the turn, suspend, switch the console off and on, resume, play on.
+300-4760/60 a
+2400 shot story
+4800 a
+4900 a
+5000+4 right
+5030+4 right
+5060+4 right
+5090 shot move
+5100 a
+5200 a
+5400 save map
+5450+4 up             # an empty tile, for the system menu
+5500 a
+5560+4 down
+5590+4 down
+5620+4 down
+5660 a
+5760+4 left           # No -> Yes
+5795 shot suspend
+5800 a
+6200 reset
+6500-7800/60 a
+6800 shot resume
+7150 shot resumed-map
+7800 shot next-turn
+# for --soak: select, move, wait, next turn
+7200 loop 600

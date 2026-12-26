@@ -1,7 +1,7 @@
 #include "emugbds/ingba/CartRtc.h"
-#include "emugbds/core/StateStream.h"
 
-#include <ctime>
+#include "emugbds/core/ConsoleClock.h"
+#include "emugbds/core/StateStream.h"
 
 namespace emugbds::ingba {
 namespace {
@@ -108,13 +108,7 @@ uint8_t CartRtc::ParameterByte(uint32_t index) const noexcept {
 
 
 void CartRtc::LatchDateTime() noexcept {
-    const std::time_t now = std::time(nullptr);
-    std::tm local{};
-#ifdef _WIN32
-    localtime_s(&local, &now);
-#else
-    localtime_r(&now, &local);
-#endif
+    const std::tm local = core::ConsoleLocalTime();
     int hour = local.tm_hour;
     const bool pm = hour >= 12;
     if ((control_ & k24Hour) == 0u) {

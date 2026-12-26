@@ -1,0 +1,28 @@
+# New game, Lyn's prologue: name and settings, story, move Lyn next to the bandit, attack, see the damage.
+300 start
+420-560/60 start
+600 a
+600 shot title-menu
+700 a
+900-1100/60 start
+1160 a
+1220-5400/40 a
+2100 shot story
+5700-5820/30 left     # the marked tile
+5800 save map
+5880 shot move
+5900 a
+6000-7560/60 a
+7620+4 left           # beside the bandit
+7680-8700/60 a
+8100 shot attack
+8280 shot battle
+8640 shot battle-end
+9000 shot after
+# for --soak: talk, look around, walk
+9000 loop 800
+9000-9790/60 a
+9010+30 left
+9210+30 down
+9410+30 right
+9610+30 up

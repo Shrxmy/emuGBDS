@@ -5,7 +5,8 @@ If you are new to this codebase, read in this order:
 1. `docs/ARCHITECTURE.md`
 2. `docs/CODEBASE_TOUR.md`
 3. `docs/WORKFLOW.md`
-4. `docs/ROADMAP.md`
+4. `docs/TESTING.md` (scripted play, states across builds, long runs) and `docs/COMPATIBILITY.md`
+5. `docs/ROADMAP.md`
 
 ## Quick Start
 

@@ -123,6 +123,7 @@ set(EMUGBDS_WINDOW_SOURCES
 
 # The interactive app's settings file and session wrapper (no SDL needed).
 set(EMUGBDS_FRONTEND_SOURCES
+    host/src/frontend/InputScript.cpp
     host/src/frontend/LogFile.cpp
     host/src/frontend/SaveSlots.cpp
     host/src/frontend/Session.cpp
@@ -254,6 +255,8 @@ if(BUILD_TESTING)
             SKIP_RETURN_CODE 77) # no OpenGL 3 on this machine
     endif()
 
+    find_package(Python3 COMPONENTS Interpreter)
+
     # Minutes to an hour, on real windows: not for every ctest run. With this on, `ctest -L long` runs only them.
     option(EMUGBDS_LONG_TESTS "Also add the endurance tests" OFF)
     if(EMUGBDS_LONG_TESTS AND WIN32 AND SDL2_FOUND)
@@ -262,7 +265,6 @@ if(BUILD_TESTING)
         set_tests_properties(long_switching PROPERTIES
             FIXTURES_REQUIRED EMUGBDS_CLI_FIXTURES
             SKIP_RETURN_CODE 77 TIMEOUT 1800 LABELS long)
-        find_package(Python3 COMPONENTS Interpreter)
         if(Python3_FOUND)
             add_test(NAME long_endurance COMMAND Python3::Interpreter
                 "${CMAKE_CURRENT_SOURCE_DIR}/tools/endurance-test.py" --exe $<TARGET_FILE:emugbds> --minutes 45)
@@ -286,6 +288,20 @@ if(BUILD_TESTING)
     set_tests_properties(cli_load_state_missing PROPERTIES
         FIXTURES_REQUIRED EMUGBDS_CLI_FIXTURES
         PASS_REGULAR_EXPRESSION "Could not load the state")
+
+    file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/test-script.txt" "2+2 a\n4 save cli-script\n5 shot cli-script\n")
+    add_test(
+        NAME cli_script
+        COMMAND emugbds "${EMUGBDS_TEST_FIXTURE_DIR}/test.gba" --no-bios-gba
+            --script "${CMAKE_CURRENT_BINARY_DIR}/test-script.txt" --script-out "${EMUGBDS_TEST_FIXTURE_DIR}")
+    set_tests_properties(cli_script PROPERTIES
+        FIXTURES_REQUIRED EMUGBDS_CLI_FIXTURES
+        PASS_REGULAR_EXPRESSION "Completed 5 frame\\(s\\) in mode GBA\\.")
+
+    if(Python3_FOUND)
+        add_test(NAME compatibility_records COMMAND Python3::Interpreter
+            "${CMAKE_CURRENT_SOURCE_DIR}/tools/compatibility.py" --check)
+    endif()
 
     add_test(
         NAME cli_ds_slot2_transition

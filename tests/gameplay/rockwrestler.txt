@@ -1,0 +1,125 @@
+# rockwrestler: every test in its six menus. A opens a menu or runs a test (it prints OK, or what went wrong),
+# B goes back with the cursor where it was: the "menu" shots show that the last test of each was really reached. The two "initial" pages list register values and do not judge them.
+60 a
+85 a
+135 shot armv4-conditions
+140 b
+168 shot menu-armv4
+170 b
+195 down
+210 a
+235 a
+285 shot armv5-clz
+290 b
+320 down
+335 a
+385 shot armv5-qadd
+390 b
+420 down
+435 a
+485 shot armv5-qdadd
+490 b
+520 down
+535 a
+585 shot armv5-smulxy
+590 b
+620 down
+635 a
+685 shot armv5-smlaxy
+690 b
+720 down
+735 a
+785 shot armv5-smulwy
+790 b
+820 down
+835 a
+885 shot armv5-smlawy
+890 b
+920 down
+935 a
+985 shot armv5-smlalxy
+990 b
+1020 down
+1035 a
+1085 shot armv5-blx
+1090 b
+1120 down
+1135 a
+1185 shot armv5-load-pc
+1190 b
+1220 down
+1235 a
+1285 shot armv5-ldm-stm
+1290 b
+1318 shot menu-armv5
+1320 b
+1345 down
+1360 a
+1385 a
+1435 shot ipc-sync
+1440 b
+1470 down
+1485 a
+1535 shot ipc-fifo
+1540 b
+1570 down
+1585 a
+1635 shot ipc-fifo-irq
+1640 b
+1668 shot menu-ipc
+1670 b
+1695 down
+1710 a
+1735 a
+1785 shot math-sqrt32
+1790 b
+1820 down
+1835 a
+1885 shot math-sqrt64
+1890 b
+1920 down
+1935 a
+1985 shot math-div32-32
+1990 b
+2020 down
+2035 a
+2085 shot math-div64-32
+2090 b
+2120 down
+2135 a
+2185 shot math-div64-64
+2190 b
+2218 shot menu-math
+2220 b
+2245 down
+2260 a
+2285 a
+2335 shot memory-wramcnt
+2340 b
+2370 down
+2385 a
+2435 shot memory-vramcnt
+2440 b
+2470 down
+2485 a
+2535 shot memory-tcm
+2540 b
+2568 shot menu-memory
+2570 b
+2595 down
+2610 a
+2635 a
+2685 shot initial-ipc-irq
+2690 b
+2720 down
+2735 a
+2785 shot initial-cp15
+2790 b
+2818 shot menu-initial
+2820 b
+# for --soak: up and down the menus, running tests
+2860 loop 330
+2860-3189/110 a
+2915-3189/110 b
+2885 down
+2995 up

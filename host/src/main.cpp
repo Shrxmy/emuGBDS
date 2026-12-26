@@ -1,5 +1,6 @@
 #include "emugbds/boot/BootPolicy.h"
 #include "emugbds/core/HostPerformance.h"
+#include "emugbds/frontend/InputScript.h"
 #include "emugbds/frontend/SaveSlots.h"
 #include "emugbds/frontend/Session.h"
 
@@ -7,6 +8,7 @@
 #include <charconv>
 #include <cstdint>
 #include <filesystem>
+#include <fstream>
 #include <iomanip>
 #include <iostream>
 #include <map>
@@ -31,6 +33,9 @@ struct CliOptions {
     uint64_t frames = 1;
     std::optional<std::filesystem::path> load_state;
     std::filesystem::path frame_stats;
+    std::filesystem::path script;
+    std::filesystem::path script_out = ".";
+    uint64_t script_from = 1;
     bool frames_explicit = false;
     GbaBackend gba_backend = GbaBackend::Auto;
     bool interactive = false;
@@ -43,8 +48,8 @@ void PrintUsage() {
     std::cout
         << "emuGBDS " EMUGBDS_VERSION " - unified DS/GBA host prototype\n"
         << "Usage:\n"
-        << "  emugbds [--mode auto|ds|gba] [--gba-core auto|internal] [--nds <rom.nds>] [--gba <rom.gba>] [--slot2 <rom.gba>] [--bios-gba <bios.bin>] [--no-bios-gba] [--bios-nds7 <biosnds7.bin>] [--bios-nds9 <biosnds9.bin>] [--firmware-nds <firmware.bin>] [--boot-mode auto|ds-firmware|direct] [--ds-menu] [--trace-transition] [--frames N] [--load-state <file>] [--interactive] [--uncapped] [--debug-stats] [--frame-stats <out.json>] [--version] [rom.gba|rom.nds]\n"
-        << "Without --frames the window opens (with --frames N it runs N frames headless, unless --interactive; --load-state starts a headless run from a state; --frame-stats writes how evenly the window's frames came).\n";
+        << "  emugbds [--mode auto|ds|gba] [--gba-core auto|internal] [--nds <rom.nds>] [--gba <rom.gba>] [--slot2 <rom.gba>] [--bios-gba <bios.bin>] [--no-bios-gba] [--bios-nds7 <biosnds7.bin>] [--bios-nds9 <biosnds9.bin>] [--firmware-nds <firmware.bin>] [--boot-mode auto|ds-firmware|direct] [--ds-menu] [--trace-transition] [--frames N] [--load-state <file>] [--script <input.txt>] [--script-out <folder>] [--script-from N] [--interactive] [--uncapped] [--debug-stats] [--frame-stats <out.json>] [--version] [rom.gba|rom.nds]\n"
+        << "Without --frames the window opens (with --frames N it runs N frames headless, unless --interactive; --load-state starts a headless run from a state; --script plays recorded input headless, see docs/TESTING.md; --frame-stats writes how evenly the window's frames came).\n";
 }
 
 bool ParseMode(const std::string& text, emugbds::core::ModeHint& out_mode) {
@@ -231,6 +236,14 @@ bool ParseArgs(const std::vector<std::string>& argv, CliOptions& options, std::s
             options.load_state = std::filesystem::u8path(argv[static_cast<size_t>(++i)]);
             continue;
         }
+        if (arg == "--script" || arg == "--script-out") {
+            if (i + 1 >= argc) {
+                error = "Missing value for " + arg;
+                return false;
+            }
+            (arg == "--script" ? options.script : options.script_out) = std::filesystem::u8path(argv[static_cast<size_t>(++i)]);
+            continue;
+        }
         if (arg == "--frame-stats") {
             if (i + 1 >= argc) {
                 error = "Missing value for --frame-stats";
@@ -239,18 +252,19 @@ bool ParseArgs(const std::vector<std::string>& argv, CliOptions& options, std::s
             options.frame_stats = std::filesystem::u8path(argv[static_cast<size_t>(++i)]);
             continue;
         }
-        if (arg == "--frames") {
+        if (arg == "--frames" || arg == "--script-from") {
             if (i + 1 >= argc) {
-                error = "Missing value for --frames";
+                error = "Missing value for " + arg;
                 return false;
             }
+            uint64_t& value = arg == "--frames" ? options.frames : options.script_from;
             const std::string& number = argv[static_cast<size_t>(++i)];
-            const auto [end, result] = std::from_chars(number.data(), number.data() + number.size(), options.frames);
+            const auto [end, result] = std::from_chars(number.data(), number.data() + number.size(), value);
             if (result != std::errc{} || end != number.data() + number.size()) {
-                error = "Invalid --frames value";
+                error = "Invalid " + arg + " value";
                 return false;
             }
-            options.frames_explicit = true;
+            options.frames_explicit = options.frames_explicit || arg == "--frames";
             continue;
         }
         if (!arg.empty() && arg[0] != '-') {
@@ -332,10 +346,19 @@ static int Main(const std::vector<std::string>& argv) {
     const bool has_rom = options.boot.nds_rom_path.has_value() || options.boot.gba_rom_path.has_value() ||
         options.boot.slot2_rom_path.has_value();
 #if EMUGBDS_HAS_SDL2
-    if (!options.frames_explicit) {
+    if (!options.frames_explicit && options.script.empty()) {
         options.interactive = true; // double-clicked or "Open with": headless runs always give --frames
     }
 #endif
+
+    emugbds::frontend::InputScript script;
+    if (!options.script.empty()) {
+        std::ifstream file(options.script);
+        if (options.interactive || !script.Parse(file, error)) {
+            std::cerr << "Input script: " << (options.interactive ? "cannot be combined with --interactive" : error) << '\n';
+            return 1;
+        }
+    }
 
     std::unique_ptr<emugbds::frontend::Session> session;
     uint64_t executed_frames = 0;
@@ -381,8 +404,14 @@ static int Main(const std::vector<std::string>& argv) {
                 return 1;
             }
         }
+        if (!options.script.empty() &&
+            !emugbds::frontend::RunScript(session, script, options.script_from, options.frames_explicit ? options.frames : 0u,
+                                          options.script_out, executed_frames, error)) {
+            std::cerr << "Input script stopped: " << error << '\n';
+            return 1;
+        }
         emugbds::runtime::TickResult tick_result{};
-        for (uint64_t frame = 0; frame < options.frames; ++frame) {
+        for (uint64_t frame = 0; options.script.empty() && frame < options.frames; ++frame) {
             if (!session->kernel().Tick(tick_result, error)) {
                 std::cerr << "Execution stopped on frame " << frame << ": " << error << '\n';
                 return 1;

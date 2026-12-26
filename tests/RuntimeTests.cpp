@@ -1,4 +1,5 @@
 #include "TestSupport.h"
+#include "emugbds/core/ConsoleClock.h"
 
 namespace emugbds::tests {
 namespace {
@@ -309,12 +310,109 @@ void TestRuntimeKernelProvidesGbaVideo(TestContext& t) {
     }
 }
 
+
+void TestInputScript(TestContext& t) {
+    using emugbds::frontend::InputScript;
+    using emugbds::input::GbaKey;
+    using emugbds::input::GbaKeyMask;
+    std::string error;
+    const auto parse = [&](const char* text, InputScript& script) {
+        std::istringstream input(text);
+        return script.Parse(input, error);
+    };
+
+    InputScript script;
+    t.Expect(parse("# comment\n10 a\n20-22 right b # both\n30+2 touch 255 191\n40-60/10 start\n61 shot end\n61 load in\n", script),
+        "a script with every form of range is read: " + error);
+    const auto keys = [&](uint64_t frame) { return script.InputAt(frame).gba_press_mask; };
+    t.Expect(keys(9) == 0u && keys(10) == GbaKeyMask(GbaKey::A) && keys(11) == 0u, "one frame holds for one frame");
+    t.Expect(keys(19) == 0u && keys(20) == (GbaKeyMask(GbaKey::Right) | GbaKeyMask(GbaKey::B)) && keys(22) == keys(20) && keys(23) == 0u,
+        "a range includes both ends");
+    t.Expect(script.InputAt(31).touch_down && script.InputAt(31).touch_x == 255u && !script.InputAt(32).touch_down,
+        "N+COUNT touches for COUNT frames");
+    t.Expect(keys(43) != 0u && keys(44) == 0u && keys(50) != 0u && keys(60) != 0u && keys(61) == 0u, "a period taps again and again");
+    t.Expect((script.InputAt(23).gba_release_mask & keys(20)) == keys(20), "what is not held is released");
+    t.Expect(script.last_frame() == 61u && script.commands().size() == 2u && script.commands()[0].action == InputScript::Action::Load,
+        "commands are sorted: a state loads before the frame, the picture comes after it");
+
+    t.Expect(parse("5 up\n10 loop 4\n11 a\n", script), "a loop is read");
+    t.Expect(keys(5) != 0u && keys(11) != 0u && keys(12) == 0u && keys(15) != 0u && keys(4011) != 0u && keys(4012) == 0u,
+        "the input from the loop's frame on repeats for ever");
+
+    for (const char* bad : {"", "# nothing\n", "0 a", "5-4 a", "5+0 a", "x a", "5", "5 jump", "5/2 a", "5-9/0 a", "5 touch 256 0", "5 touch 1",
+                            "5 shot", "5 shot ../x", "5 shot a b", "5-9 save x", "5 loop 0", "5 loop 2\n6 loop 2", "99999999999999999999 a",
+                            "1-18446744073709551615 a", "5 reset now"}) {
+        error.clear();
+        t.Expect(!parse(bad, script) && !error.empty(), std::string("refused: ") + bad);
+    }
+    t.Expect(!parse("1 a\n2 b\n3 jump\n", script) && error.find("line 3") != std::string::npos, "an error names its line");
+}
+
+
+// A script's state, loaded in a second run, has to end in the same machine as going straight on.
+void TestRunScript(TestContext& t) {
+    const auto dir = MakeTempRoot() / "input-script";
+    std::vector<uint8_t> rom = BuildSyntheticGbaRom();
+    WriteLe32(rom, 0x00, 0xE3A01404u); // MOV r1, #0x04000000
+    WriteLe32(rom, 0x04, 0xE2811E13u); // ADD r1, r1, #0x130 (KEYINPUT)
+    WriteLe32(rom, 0x08, 0xE1D120B0u); // LDRH r2, [r1]
+    WriteLe32(rom, 0x0C, 0xE0800002u); // ADD r0, r0, r2: r0 depends on every frame's keys
+    WriteLe32(rom, 0x10, EncodeBranchRelativeWords(-4));
+    WriteFile(dir / "keys.gba", rom);
+
+    std::string error;
+    const auto play = [&](const char* text, const char* folder, const std::vector<uint8_t>* start, uint64_t first = 1u) {
+        std::filesystem::create_directories(dir / folder);
+        if (start != nullptr) {
+            WriteFile(dir / folder / "in.state", *start);
+        }
+        emugbds::runtime::BootConfig config;
+        config.gba_rom_path = dir / "keys.gba";
+        auto session = emugbds::frontend::Session::Start(config, error);
+        std::istringstream input(text);
+        emugbds::frontend::InputScript script;
+        uint64_t ran = 0;
+        const bool ok = session != nullptr && script.Parse(input, error) &&
+            emugbds::frontend::RunScript(session, script, first, 0u, dir / folder, ran, error);
+        return ok ? ran : 0u;
+    };
+    const auto read = [&](const char* file) {
+        std::vector<uint8_t> bytes;
+        emugbds::core::ReadWholeFile(dir / file, bytes, error);
+        return bytes;
+    };
+    t.Expect(play("2-3 a\n3 save mid\n5 b\n6 save end\n6 shot end\n", "one", nullptr) == 6u, "the script runs to its last line: " + error);
+    t.Expect(play("2-3 a\n3 save mid\n5 b\n6 save end\n6 shot end\n", "two", nullptr) == 6u, "and again: " + error);
+    t.Expect(emugbds::core::fixed_console_time == 0, "a finished script restores the console clock");
+    t.Expect(play("2 a\n", "invalid", nullptr, 0u) == 0u, "frame zero is invalid");
+    t.Expect(play("2 a\n", "invalid", nullptr, 3u) == 0u && error.find("frame range") != std::string::npos,
+        "starting past the script end reports an error");
+    const std::vector<uint8_t> middle = read("one/mid.state");
+    const std::vector<uint8_t> end = read("one/end.state");
+    t.Expect(!end.empty() && end == read("two/end.state"), "the same script gives the same machine");
+    t.Expect(read("one/end.ppm").size() == 15u + 240u * 160u * 3u, "the picture is written");
+    t.Expect(play("4 load in\n5 b\n6 save end\n", "three", &middle) == 6u && read("three/end.state") == end,
+        "a loaded state continues to the same machine: " + error);
+    // Not compared with `end`: a GBA state leaves out whether the next opcode fetch is sequential, so a new
+    // core is a few cycles off after loading one.
+    t.Expect(play("2 shot early\n4 load in\n5 b\n6 save end\n", "four", &middle, 4u) == 3u && !read("four/end.state").empty() &&
+            !std::filesystem::exists(dir / "four" / "early.ppm"),
+        "a script goes on from the frame after a state: " + error);
+    t.Expect(play("5 up\n6 save end\n", "four", nullptr) == 6u && read("four/end.state") != end, "other keys give another machine");
+    t.Expect(play("2 a\n4 reset\n5 save end\n", "five", nullptr) == 5u, "the console restarts: " + error);
+    t.Expect(play("2 save end\n", "six", nullptr) == 2u && read("five/end.state") == read("six/end.state"), "a restarted console is like a new one");
+    t.Expect(play("2 load missing\n", "one", nullptr) == 0u && error.find("frame 2, missing") != std::string::npos,
+        "a state that is not there stops the script");
+}
+
 } // namespace
 
 std::vector<NamedTest> RuntimeTests() {
     return {
         {"firmware_and_slot2_save_in_memory", &TestFirmwareAndSlot2SaveInMemory},
         {"save_states", &TestSaveStates},
+        {"input_script", &TestInputScript},
+        {"run_script", &TestRunScript},
         {"runtime_kernel_inject_input_to_gba", &TestRuntimeKernelInjectInputToGba},
         {"runtime_kernel_provides_gba_video", &TestRuntimeKernelProvidesGbaVideo},
         {"runtime_kernel_slot2_switch", &TestRuntimeKernelSlot2Switch},

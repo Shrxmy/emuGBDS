@@ -8,6 +8,7 @@
 #include "emugbds/core/Types.h"
 #include "emugbds/cores/InHouseDsCoreAdapter.h"
 #include "emugbds/cores/InHouseGbaCoreAdapter.h"
+#include "emugbds/frontend/InputScript.h"
 #include "emugbds/frontend/SaveSlots.h"
 #include "emugbds/frontend/Settings.h"
 #include "emugbds/input/GbaKeys.h"
@@ -37,6 +38,7 @@
 #include <iostream>
 #include <memory>
 #include <optional>
+#include <sstream>
 #include <string>
 #include <string_view>
 #include <vector>

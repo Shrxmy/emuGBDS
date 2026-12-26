@@ -34,9 +34,12 @@ python tools/smoke-test.py                                       # every game in
 python tools/accuracy-test.py                                    # test ROMs, with your GBA BIOS
 python tools/accuracy-test.py --no-bios                          # and without
 python tools/compare-frames.py --ref old\emugbds.exe --exe new\emugbds.exe  # the games' pictures are the same
+python tools/play-test.py                                        # plays the recorded scripts, see TESTING.md
 python tools/bench.py --exe old\emugbds.exe --exe new\emugbds.exe --max-loss 5 --json build/report.json
 python tools/resource-test.py old\emugbds.exe new\emugbds.exe    # CPU and memory of real windows
 ```
+
+Save states between builds and long scripted runs: [TESTING.md](TESTING.md).
 
 The long ones are off by default (about an hour, real windows, `pip install psutil`):
 

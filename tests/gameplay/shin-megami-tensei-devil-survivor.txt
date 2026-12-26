@@ -1,0 +1,23 @@
+# New game, names, story and its first choice, the mail, the map where the player picks a place and an action.
+300-10680/60 a
+2800 shot story
+10740+4 start         # the names are typed; the nickname is next
+10800-11200/40 a
+11300+4 start
+11380 shot names
+11400-26000/40 a
+15100-20100/120 up    # the questions start with nothing selected
+17000 save story
+17050 shot talk
+20300-20900 down      # the mail has to be read to its end
+20290 shot mail
+22500 shot map
+24000 shot actions
+26000 shot look-around
+# for --soak: talk, look around, walk
+26000 loop 800
+26000-26790/40 a
+26010+30 left
+26210+30 down
+26410+30 right
+26610+30 up
