@@ -48,7 +48,7 @@ bool RuntimeKernel::Boot(const BootConfig& config, std::string& error) {
             state_ = RuntimeState::Error;
             return false;
         }
-        if (!config.nds_rom_path.has_value() && !slot2_rom_path_.has_value()) {
+        if (!config.nds_rom_path.has_value() && !slot2_rom_path_.has_value() && !config.ds_menu) {
             error = "DS mode requires --nds <path> or --slot2 <path> for firmware Slot-2 boot";
             state_ = RuntimeState::Error;
             return false;

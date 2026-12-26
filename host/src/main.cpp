@@ -392,9 +392,9 @@ static int Main(const std::vector<std::string>& argv) {
             std::cerr << "Boot failed: " << error << '\n';
             return 1;
         }
-        if (const emugbds::runtime::BootConfig& started = session->config();
-            started.save_in_memory || started.slot2_save_in_memory || started.firmware_save_in_memory) {
-            std::cerr << "Another emuGBDS has a save of this game open; this run will not write it.\n";
+        const auto& started = session->config();
+        if (started.save_in_memory || started.slot2_save_in_memory || started.firmware_save_in_memory) {
+            std::cerr << "A save is shared with another game or open in another window. Changes to it will stay in memory only.\n";
         }
         if (options.load_state.has_value()) {
             std::vector<uint8_t> state;

@@ -165,14 +165,51 @@ void TestSessionLocks(TestContext& t) {
     second.reset();
     t.Expect(ReadBytes(dir / "game.sav") == std::vector<uint8_t>(0x8000u, 0x11u), "and the save is as it was");
 
-    // The same .sav for both cartridges of one DS: only one of them may write it.
+    // Neither cartridge may overwrite an ambiguous save, even when launched alone.
     WriteFile(dir / "game.nds", BuildSyntheticNdsRom());
     emugbds::runtime::BootConfig both;
     both.nds_rom_path = dir / "game.nds";
     both.slot2_rom_path = dir / "game.gba";
     both.ds_boot_mode = emugbds::core::DsBootMode::Direct;
     const std::unique_ptr<Session> ds = Session::Start(both, error);
-    t.Expect(ds && !ds->config().save_in_memory && ds->config().slot2_save_in_memory, "two cartridges with one save do not fight over it");
+    t.Expect(!ds && error.find("same save") != std::string::npos, "refuse two cartridges sharing one save");
+    both.slot2_rom_path.reset();
+    for (const auto& single : {config, both}) {
+        const auto alone = Session::Start(single, error);
+        t.Expect(alone && alone->config().save_in_memory && alone->battery().path().empty(), "a shared save is protected even when launched alone");
+    }
+    t.Expect(ReadBytes(dir / "game.sav") == std::vector<uint8_t>(0x8000u, 0x11u), "neither cartridge overwrites the shared save");
+}
+
+// What may sit in Slot-2 beside a DS card.
+void TestSlot2Check(TestContext& t) {
+    using namespace emugbds::boot;
+    const auto dir = FreshFolder("slot2-check");
+    std::vector<uint8_t> gba = BuildSyntheticGbaRom();
+    const std::string id = "SRAM_V113";
+    std::copy(id.begin(), id.end(), gba.begin() + 0x1000);
+    WriteFile(dir / "pair.gba", gba);
+    WriteFile(dir / "Pair.nds", BuildSyntheticNdsRom());
+    WriteFile(dir / "other.nds", BuildSyntheticNdsRom());
+    t.Expect(CheckSlot2(dir / "other.nds", dir / "pair.gba").empty() && CheckSlot2(std::nullopt, dir / "pair.gba").empty(),
+        "a GBA cartridge goes in with a DS card and alone");
+    t.Expect(CheckSlot2(dir / "gone.nds", dir / "gone.gba").find("Cannot find") == 0u, "a missing one does not");
+#ifdef _WIN32
+    t.Expect(CheckSlot2(dir / "Pair.nds", dir / "." / "pair.gba").find("overwrite each other") != std::string::npos,
+        "two ROMs with one .sav do not go together, however their names are written");
+    t.Expect(SharedSaveWarning(dir / "pair.gba").find("Pair.nds") == std::string::npos && !SharedSaveWarning(dir / "pair.gba").empty() &&
+        SharedSaveWarning(dir / "other.nds").empty(), "and each alone comes with a warning");
+#endif
+    WriteFile(dir / "pair.sav", std::vector<uint8_t>(0x2000u, 1u)); // a DS EEPROM's size; the GBA core would fill it up to 32 KB
+    t.Expect(CheckSlot2(dir / "other.nds", dir / "pair.gba").find("does not fit") != std::string::npos, "nor does one beside another game's save");
+    WriteFile(dir / "pair.sav", std::vector<uint8_t>(0x8000u, 1u));
+    t.Expect(CheckSlot2(dir / "other.nds", dir / "pair.gba").empty(), "its own save is fine");
+
+    std::vector<uint8_t> ds = BuildSyntheticNdsRom();
+    ds[0x15Cu] = 0x56u;
+    ds[0x15Du] = 0xCFu;
+    WriteFile(dir / "wrong.gba", ds);
+    t.Expect(CheckSlot2(std::nullopt, dir / "wrong.gba").find("is a DS ROM") != std::string::npos, "a DS ROM named .gba is recognized");
 }
 
 void TestSaveWriteFailure(TestContext& t) {
@@ -494,6 +531,7 @@ std::vector<NamedTest> FrontendTests() {
         {"save_ownership", &TestSaveOwnership},
         {"save_vault", &TestSaveVault},
         {"session_locks", &TestSessionLocks},
+        {"slot2_check", &TestSlot2Check},
         {"save_write_failure", &TestSaveWriteFailure},
         {"file_checks", &TestFileChecks},
         {"frame_stats", &TestFrameStats},

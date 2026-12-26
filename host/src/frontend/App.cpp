@@ -159,6 +159,9 @@ void App::Frame() {
     if (emulate) {
         SetUnseen(unseen_);
         RunEmulation(frame_begin);
+        if (std::exchange(became_gba_, false)) {
+            EnterGbaMode(); // before its first picture, which sizes the window
+        }
     }
     if (!even || hidden) {
         shown_ = {};

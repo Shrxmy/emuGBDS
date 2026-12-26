@@ -74,6 +74,9 @@ private:
     void* handle_ = nullptr;
 };
 
+// Whether two games keep their in-game save in the same file: Game.nds and Game.gba both have Game.sav.
+bool SameSave(const std::filesystem::path& a, const std::filesystem::path& b);
+
 // The save files one emulation run may write. Copies share the locks, and the last one lets go: keeping
 // a copy while a game restarts means no other window can take its save in between.
 class SaveLocks {

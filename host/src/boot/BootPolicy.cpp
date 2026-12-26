@@ -1,10 +1,14 @@
 #include "emugbds/boot/BootPolicy.h"
 
+#include "emugbds/core/RomImage.h"
+#include "emugbds/core/SaveFile.h"
 #include "emugbds/gba/GbaCartridgeHeader.h"
+#include "emugbds/ingba/Backup.h"
 #include "emugbds/nds/NdsCartridgeHeader.h"
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <cstdint>
 #include <fstream>
 #include <string_view>
@@ -47,6 +51,14 @@ void DropUnusable(std::optional<std::filesystem::path>& path, const char* what, 
     path.reset();
 }
 
+// The DS header's logo checksum, the same in every licensed ROM (GBATEK "DS Cartridge Header", 15Ch).
+bool IsNdsRom(std::ifstream& input) {
+    std::array<char, 2> checksum{};
+    input.clear();
+    input.seekg(0x15C);
+    return input.read(checksum.data(), checksum.size()) && checksum == std::array<char, 2>{'\x56', '\xCF'};
+}
+
 } // namespace
 
 std::optional<std::filesystem::path> DetectDefaultGbaBios(const std::vector<std::filesystem::path>& extra_roots) {
@@ -84,7 +96,14 @@ RomCheck CheckRom(const std::filesystem::path& rom, bool nds) {
             return check;
         }
     }
+    gba::GbaCartridgeHeaderInfo gba_header;
+    const bool gba_rom = gba::InspectGbaCartridgeHeader(rom, gba_header, check.error) && gba_header.logo_valid && gba_header.fixed_byte_valid;
+    check.error.clear(); // too short for one: said below
     if (nds) {
+        if (gba_rom) {
+            check.error = name + " is a GBA ROM, not a DS one. Give it the ending .gba to play it.";
+            return check;
+        }
         nds::NdsCartridgeHeaderInfo header;
         if (size < 0x200u || !nds::InspectNdsCartridgeHeader(rom, header, check.error)) {
             check.error = name + " is too small to be a DS ROM (" + std::to_string(size) + " bytes). Copy it again from your own cartridge.";
@@ -99,13 +118,61 @@ RomCheck CheckRom(const std::filesystem::path& rom, bool nds) {
         }
         return check;
     }
-    gba::GbaCartridgeHeaderInfo header;
-    if (size < 0xC0u || !gba::InspectGbaCartridgeHeader(rom, header, check.error)) {
+    if (size < 0xC0u) {
         check.error = name + " is too small to be a GBA ROM (" + std::to_string(size) + " bytes). Copy it again from your own cartridge.";
-    } else if (!header.fixed_byte_valid) {
+    } else if (!gba_header.fixed_byte_valid && IsNdsRom(input)) {
+        check.error = name + " is a DS ROM, not a GBA one. Give it the ending .nds to play it.";
+    } else if (!gba_header.fixed_byte_valid) {
         check.warning = name + " has no valid GBA header, so it may be damaged or not a GBA game.";
     }
     return check;
+}
+
+
+std::string CheckSlot2(const std::optional<std::filesystem::path>& nds, const std::filesystem::path& gba) {
+    const std::string name = gba.filename().u8string();
+    std::error_code error;
+    if (!std::filesystem::is_regular_file(gba, error)) {
+        return "Cannot find " + gba.u8string() + ". It may have been moved, or its drive is not connected.";
+    }
+    if (const RomCheck check = CheckRom(gba, false); !check.error.empty()) {
+        return check.error;
+    }
+    const std::filesystem::path save = std::filesystem::path(gba).replace_extension(".sav");
+    const std::string save_name = save.filename().u8string();
+    if (nds.has_value() && core::SameSave(*nds, gba)) {
+        return nds->filename().u8string() + " and " + name + " would both save to " + save_name +
+            " and overwrite each other. Rename one of the ROMs, together with the .sav that belongs to it.";
+    }
+    const uint64_t size = std::filesystem::file_size(save, error);
+    if (error) {
+        return {}; // no save yet
+    }
+    core::RomImage image;
+    std::string problem;
+    if (!image.Load(gba, problem)) {
+        return problem;
+    }
+    const ingba::BackupType chip = ingba::Backup::Detect(image);
+    if (chip != ingba::BackupType::None && !ingba::Backup::ValidSize(chip, size)) {
+        return save_name + " (" + std::to_string(size) + " bytes) does not fit the save chip of " + name +
+            ". It may belong to another game, so it is not touched.";
+    }
+    return {};
+}
+
+
+std::string SharedSaveWarning(const std::filesystem::path& rom) {
+    std::string extension = rom.extension().u8string();
+    std::transform(extension.begin(), extension.end(), extension.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    const std::filesystem::path other = std::filesystem::path(rom).replace_extension(extension == ".nds" ? ".gba" : ".nds");
+    std::error_code error;
+    if (!std::filesystem::is_regular_file(other, error)) {
+        return {};
+    }
+    return rom.filename().u8string() + " and " + other.filename().u8string() + " share one save file, " +
+        std::filesystem::path(rom).replace_extension(".sav").filename().u8string() +
+        ". In-game saves for this cartridge will stay in memory and be lost on close. Rename one ROM and its own .sav before playing.";
 }
 
 

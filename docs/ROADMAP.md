@@ -73,7 +73,7 @@ Goal: an in-house DS core that plays commercial games.
     or more (`docs/PERFORMANCE.md`).
 11. Done in 0.5.0: ARM9 cache timing, the 3D command FIFO's size and speed, exact
     timer reads, lid and sleep mode, and sound channel addition and capture bugs.
-    Next: DS Download Play; ARM9 interpreter speed, the limit in every DS game
+    Next: DS Download Play (`docs/DUAL_SLOT.md` says what is missing); ARM9 interpreter speed, the limit in every DS game
     measured; and a test ROM for what rockwrestler leaves out (its tests all pass, see `docs/COMPATIBILITY.md`).
 12. Since 0.5.1: H-Blank length, polygon memory and its overflow, capture to the bank on display, and the
     BIOS volume table and ARM9 IntrWait. Still missing or simplified:

@@ -808,7 +808,7 @@ void SafeSwitching(const fs::path& gba, const fs::path& nds) {
     ui.app.settings_.gba_bios.clear();
 
     ui.app.settings_.nds_firmware = bad.u8string();
-    ui.app.StartDsMenu();
+    ui.app.StartDs(true);
     ui.Frames(2);
     Expect(ui.session != nullptr && ui.app.error_.find("firmware") != std::string::npos, "the DS menu without its files says which are missing");
     ui.Click("Error", "BIOS files...");
@@ -925,6 +925,229 @@ void ShortcutsAndLayout(const fs::path& gba, const fs::path& nds) {
         Expect(ui.session != nullptr, "and the program works");
     }
     fs::remove(g_home / "emugbds.ini.bad");
+}
+
+// The DS slots window: what goes in, what is remembered, and what is refused.
+void CartridgeSlots(const fs::path& roms) {
+    const fs::path folder = roms / "slots";
+    fs::create_directories(folder);
+    for (const char* name : {"one.nds", "two.nds", "clash.nds"}) {
+        fs::copy_file(roms / "ds.nds", folder / name);
+    }
+    for (const char* name : {"red.gba", "blue.gba", "clash.gba"}) {
+        fs::copy_file(roms / "ui.gba", folder / name);
+    }
+    std::vector<uint8_t> writer = Bytes(folder / "one.nds"); // a DS game that writes to the cartridge, as Pal Park does
+    const std::array<uint32_t, 4> code = {
+        0xE3A0040Au, // MOV  R0, #0A000000h
+        0xE3A01042u, // MOV  R1, #42h
+        0xE5C01010u, // STRB R1, [R0, #10h]
+        0xEAFFFFFEu, // B    .
+    };
+    std::memcpy(writer.data() + 0x400, code.data(), sizeof(code));
+    Write(folder / "one.nds", writer);
+    fs::remove(g_home / "emugbds.ini");
+    {
+        Ui ui;
+        App& app = ui.app;
+        const auto pair = [&app](const char* nds) {
+            const auto found = app.settings_.slot2_carts.find((fs::path(nds)).u8string());
+            return found == app.settings_.slot2_carts.end() ? std::string() : FileName(found->second);
+        };
+        const std::string one = (folder / "one.nds").u8string();
+        const std::string two = (folder / "two.nds").u8string();
+        const std::string clash = (folder / "clash.nds").u8string();
+        const auto enabled = [&ui](const char* label) {
+            const Item* item = ui.Find("Cartridge slots", label);
+            return item != nullptr && item->enabled;
+        };
+        ui.Room();
+        ui.Click("##MainMenuBar", "File");
+        ui.Click("##Menu", "Cartridge slots...");
+        Expect(app.show_carts_ && !enabled("Play DS game") && !enabled("Play GBA game") && !enabled("Eject###eject1"), "both slots start empty");
+        ui.Shot("slots-empty");
+        ui.Click("Cartridge slots", "Insert...###insert1");
+        Expect(ui.Find("Insert DS card", "Cancel") != nullptr, "Insert opens the file browser");
+        ui.Click("Insert DS card", "Cancel");
+
+        app.SetSlot(1, folder / "one.nds");
+        app.SetSlot(2, folder / "red.gba");
+        ui.Frames(2);
+        Expect(pair(one.c_str()) == "red.gba" && enabled("Play DS game") && enabled("Play GBA game"), "a pair is remembered and can start");
+        ui.Shot("slots-pair");
+        app.settings_.theme = Theme::Light;
+        app.ApplyLook();
+        ui.Shot("slots-pair-light");
+        app.settings_.theme = Theme::Dark;
+        app.ApplyLook();
+
+        app.SetSlot(1, folder / "two.nds");
+        Expect(!app.carts_[1] && pair(two.c_str()).empty(), "another DS game does not get the first one's cartridge");
+        app.SetSlot(1, folder / "one.nds");
+        Expect(app.carts_[1] == folder / "red.gba", "which goes back in with its own game");
+
+        app.SetSlot(2, folder / "one.nds");
+        ui.Frames(2);
+        Expect(app.error_.find("does not fit into Slot-2") != std::string::npos && app.carts_[1] == folder / "red.gba", "a DS game is refused in Slot-2");
+        ui.Click("Error", "OK");
+        app.SetSlot(1, folder / "gone.nds");
+        ui.Frames(2);
+        Expect(app.error_.find("Cannot open") == 0u && app.carts_[0] == folder / "one.nds", "and so is a file that is not there");
+        ui.Click("Error", "OK");
+
+        // One .sav for both.
+        app.SetSlot(2, std::nullopt);
+        Expect(pair(one.c_str()).empty(), "ejecting ends the pairing");
+        app.SetSlot(1, folder / "clash.nds");
+        app.SetSlot(2, folder / "clash.gba");
+        ui.Frames(2);
+        Expect(!enabled("Play DS game") && !enabled("Start DS menu") && app.cart_views_[1].error.find("clash.sav") != std::string::npos &&
+            pair(clash.c_str()).empty(), "two games with one save file cannot start together, and are not remembered");
+        ui.Shot("slots-same-save");
+        ui.Click("Cartridge slots", "Eject###eject2");
+        Expect(!app.carts_[1] && enabled("Play DS game"), "without the GBA one the DS game can");
+
+        // Starting, and changing cartridges while it runs.
+        app.SetSlot(1, folder / "one.nds");
+        app.SetSlot(2, folder / "red.gba");
+        ui.Frames(2);
+        ui.Click("Cartridge slots", "Play DS game");
+        Expect(ui.session && !app.show_carts_ && ui.session->config().slot2_rom_path == folder / "red.gba" && app.GameName() == "one" &&
+            ui.session->ds().core().memory().HasSlot2Rom(), "Play starts the DS game with the cartridge in Slot-2");
+        const Session* running = ui.session.get();
+        app.OpenCarts();
+        app.SetSlot(2, folder / "blue.gba");
+        ui.Frames(2);
+        Expect(ui.session.get() == running && ui.session->config().slot2_rom_path == folder / "red.gba", "changing it leaves the running game alone");
+        ui.Shot("slots-running");
+        app.ResetGame();
+        Expect(app.carts_[1] == folder / "blue.gba", "and a restart keeps what was put in");
+        ui.Frames(2);
+        ui.Click("Cartridge slots", "Play DS game");
+        Expect(ui.session && ui.session->config().slot2_rom_path == folder / "blue.gba", "it goes in with the next start");
+        app.CloseGame();
+        Expect(fs::exists(folder / "blue.sav") && Bytes(folder / "blue.sav").at(0x10) == 0x42u && !fs::exists(folder / "one.sav") &&
+            Bytes(folder / "red.sav").at(0x10) == 0x42u, "what the DS game writes to the cartridge goes to the save of the cartridge that is in, only");
+    }
+    {
+        Ui ui;
+        ui.Drop(folder / "one.nds");
+        Expect(ui.session && ui.session->config().slot2_rom_path == folder / "blue.gba" && ui.app.status_ == "In Slot-2: blue",
+            "the next time, opening the DS game brings its cartridge, and says so");
+        fs::rename(folder / "blue.gba", folder / "away.gba");
+        ui.Drop(folder / "one.nds");
+        Expect(ui.session && !ui.session->config().slot2_rom_path && ui.app.notices_.size() == 1u &&
+            ui.app.notices_[0].find("Slot-2 is empty this time. Cannot find") == 0u, "a missing one is said, and the DS game starts without it");
+        fs::rename(folder / "away.gba", folder / "blue.gba");
+        Write(folder / "blue.sav", std::vector<uint8_t>(0x2000u, 7u));
+        ui.Drop(folder / "one.nds");
+        Expect(ui.session && !ui.session->config().slot2_rom_path && ui.app.notices_.size() == 1u, "so is one beside a save that is not its own");
+        ui.app.settings_.slot2_carts[(folder / "clash.nds").u8string()] = (folder / "clash.gba").u8string(); // 0.5.1 allowed it
+        ui.Drop(folder / "clash.nds");
+        Expect(ui.session && ui.app.GameName() == "clash" && !ui.session->config().slot2_rom_path, "an old pair with one save starts as the DS game alone");
+        Expect(std::any_of(ui.app.notices_.begin(), ui.app.notices_.end(), [](const std::string& n) { return n.find("share one save file") != std::string::npos; }),
+            "with a warning that the GBA game has the same save");
+        runtime::BootConfig both; // the command line
+        both.nds_rom_path = folder / "clash.nds";
+        both.slot2_rom_path = folder / "clash.gba";
+        const Session* running = ui.session.get();
+        ui.app.Boot(both);
+        Expect(ui.session.get() == running && ui.app.error_.find("overwrite each other") != std::string::npos, "asked for outright, they are refused");
+        ui.Frames(2);
+        ui.Click("Error", "OK");
+        Expect(Bytes(folder / "blue.sav") == std::vector<uint8_t>(0x2000u, 7u) && !fs::exists(folder / "clash.sav"), "and no save was touched");
+    }
+    fs::remove(g_home / "emugbds.ini");
+}
+
+// The DS menu with a stand-in for the firmware, whose ARM7 waits a moment and then asks for GBA mode.
+void DsMenuToGba(const fs::path& roms) {
+    const fs::path folder = roms / "menu";
+    fs::create_directories(folder);
+    fs::copy_file(roms / "ds.nds", folder / "card.nds");
+    fs::copy_file(roms / "ui.gba", folder / "cart.gba");
+    const auto words = [](size_t size, const std::vector<uint32_t>& code) {
+        std::vector<uint8_t> image(size);
+        std::memcpy(image.data(), code.data(), code.size() * sizeof(uint32_t));
+        return image;
+    };
+    Write(folder / "bios9.bin", words(0x1000u, {0xEAFFFFFEu})); // B .
+    Write(folder / "bios7.bin", words(0x4000u, {
+        0xE3A02501u, // MOV  R2, #400000h
+        0xE2522001u, // SUBS R2, R2, #1
+        0x1AFFFFFDu, // BNE  the SUBS
+        0xE3A00404u, // MOV  R0, #04000000h
+        0xE2800C03u, // ADD  R0, R0, #300h
+        0xE3A01040u, // MOV  R1, #40h
+        0xE5C01001u, // STRB R1, [R0, #1]   ; HALTCNT: GBA mode
+        0xEAFFFFFEu, // B    .
+    }));
+    Write(folder / "firmware.bin", std::vector<uint8_t>(0x40000u, 0xFFu));
+
+    Ui ui;
+    App& app = ui.app;
+    app.settings_.nds_bios7 = (folder / "bios7.bin").u8string();
+    app.settings_.nds_bios9 = (folder / "bios9.bin").u8string();
+    app.settings_.nds_firmware = (folder / "firmware.bin").u8string();
+    const std::string key = (folder / "cart.gba").u8string();
+    app.settings_.games[key].volume = 37;
+    app.settings_.games[key].scale = 1;
+    app.settings_.games[key].keys = app.settings_.keys;
+    (*app.settings_.games[key].keys)[0] = "Q";
+    const auto until_gba = [&] {
+        for (int i = 0; i < 60 && ui.session && ui.session->kernel().active_mode() == core::EmuMode::DS; ++i) {
+            ui.Frames(1);
+        }
+        return ui.session && ui.session->kernel().active_mode() == core::EmuMode::GBA;
+    };
+
+    app.SetSlot(1, folder / "card.nds");
+    app.SetSlot(2, folder / "cart.gba");
+    app.StartDs(true);
+    ui.Frames(2);
+    Expect(ui.session && app.ShowingDs() && app.GameName() == "DS menu" && app.game_key_.empty() && app.Volume() == 100, "the DS menu runs with both cartridges");
+    const fs::path menu_states = app.StatePath();
+    ui.Press(SDL_SCANCODE_F5);
+    const std::vector<uint8_t> menu_state = Bytes(menu_states);
+    app.held_mask_ = 1u; // A, which picks the game
+    Expect(until_gba(), "picking the GBA game turns the DS into a GBA");
+    Expect(app.game_key_ == key && app.GameName() == "cart" && app.Volume() == 37 && app.bindings_[0] == SDL_SCANCODE_Q && app.held_mask_ == 0u,
+        "which is that game from the first frame on, with its own settings, and without the button that picked it");
+    Expect(std::string(SDL_GetWindowTitle(app.window_)).find("- cart") != std::string::npos && app.settings_.recent_roms.front() == key, "by name, too");
+    ui.Frames(3);
+    Expect(!app.ShowingDs() && app.have_frame_ && ui.WindowSize() == std::make_pair(240, 160 + 2 * app.menu_height_),
+        "the window takes the GBA's shape at the game's own size");
+    const fs::path gba_states = app.StatePath();
+    Expect(gba_states != menu_states, "its states are not the DS menu's");
+    ui.Press(SDL_SCANCODE_F5);
+    Expect(!menu_state.empty() && Bytes(menu_states) == menu_state && fs::exists(gba_states), "so saving one leaves the menu's alone");
+    ui.Shot("gba-after-ds-menu");
+    ui.Frames(80);
+    app.played_ = 65.0;
+    app.CloseGame();
+    Expect(app.settings_.playtime[key] >= 65 && app.settings_.playtime.count((folder / "card.nds").u8string()) == 0u, "the time counts for the GBA game");
+    Expect(fs::exists(folder / "cart.sav") && !fs::exists(folder / "card.sav"), "and only its own save is written");
+
+    ui.Drop(folder / "cart.gba");
+    Expect(ui.session && app.StatePath() == gba_states, "started by itself it finds the same states");
+    app.LoadGameState(1);
+    Expect(app.status_ == "State loaded", "and loads them");
+
+    app.settings_.gba_via_ds_firmware = true;
+    ui.Drop(folder / "cart.gba");
+    Expect(ui.session && app.ShowingDs() && app.StatePath() != gba_states, "a GBA game can start from the DS menu, whose states stay apart");
+    Expect(until_gba() && app.StatePath() == gba_states && app.Volume() == 37, "and ends up as the same game");
+    app.settings_.gba_via_ds_firmware = false;
+
+    app.carts_ = {};
+    app.OpenCarts();
+    ui.Frames(2);
+    ui.Click("Cartridge slots", "Start DS menu");
+    Expect(ui.session && ui.session->kernel().active_mode() == core::EmuMode::DS && app.GameName() == "DS menu" && !app.GameRom(),
+        "the DS menu starts with both slots empty, too");
+    ui.Frames(3);
+    app.CloseGame();
+    app.settings_ = {};
 }
 
 // What is on the screen already is not sent there again, and a PC that falls behind leaves out pictures, not frames.
@@ -1327,6 +1550,7 @@ int main(int argc, char** argv) {
     for (const char* name : {"ui.gba", "ui.nds", "gba_bios.bin"}) {
         fs::copy_file(fs::path(argv[1]) / name, roms / name);
     }
+    fs::rename(roms / "ui.nds", roms / "ds.nds"); // or it would share ui.sav with the GBA game
     fs::copy_file(roms / "ui.gba", roms / "other.gba");
     g_home = root / "app";
     fs::create_directories(g_home);
@@ -1346,16 +1570,18 @@ int main(int argc, char** argv) {
             {"save_states", [&] { SaveStates(roms / "ui.gba", roms / "other.gba"); }},
             {"per_game_settings", [&] { PerGameSettings(roms / "ui.gba", roms / "other.gba"); }},
             {"settings_pages", [&] { SettingsPages(roms / "ui.gba"); }},
-            {"ds_and_menus", [&] { DsAndMenus(roms / "ui.nds"); }},
+            {"ds_and_menus", [&] { DsAndMenus(roms / "ds.nds"); }},
             {"vault", [&] { Vault(roms / "ui.gba"); }},
-            {"safe_switching", [&] { SafeSwitching(roms / "ui.gba", roms / "ui.nds"); }},
-            {"shortcuts_and_layout", [&] { ShortcutsAndLayout(roms / "ui.gba", roms / "ui.nds"); }},
+            {"safe_switching", [&] { SafeSwitching(roms / "ui.gba", roms / "ds.nds"); }},
+            {"shortcuts_and_layout", [&] { ShortcutsAndLayout(roms / "ui.gba", roms / "ds.nds"); }},
+            {"cartridge_slots", [&] { CartridgeSlots(roms); }},
+            {"ds_menu_to_gba", [&] { DsMenuToGba(roms); }},
             {"sound", [&] { Sound(roms / "ui.gba"); }},
-            {"fewer_pictures", [&] { FewerPictures(roms / "ui.nds"); }},
+            {"fewer_pictures", [&] { FewerPictures(roms / "ds.nds"); }},
             {"high_dpi", [&] { HighDpi(roms / "ui.gba"); }},
 #ifdef _WIN32
             {"stalls_gba", [&] { Stalls(roms / "ui.gba"); }},
-            {"stalls_ds", [&] { Stalls(roms / "ui.nds"); }},
+            {"stalls_ds", [&] { Stalls(roms / "ds.nds"); }},
             {"sound_refills", [&] { SoundRefills(roms / "ui.gba"); }},
             {"gamepads", [&] { Gamepads(roms / "ui.gba"); }},
 #endif

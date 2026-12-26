@@ -121,6 +121,17 @@ without the NDS BIOS/firmware files this simulates the pick and switches after t
 .\build\Release\emugbds.exe --mode ds --slot2 .\roms\Fire_Emblem.gba --boot-mode ds-firmware --trace-transition --frames 300
 ```
 
+The same with the real firmware, headless: a script taps "Start GBA game".
+
+```text
+420+8 touch 128 144
+900 shot gba
+```
+
+```powershell
+.\build\Release\emugbds.exe --mode ds --ds-menu --slot2 Game.gba --script pick.txt --script-out shots
+```
+
 ## How to Debug Black Screen Quickly
 
 Run with:

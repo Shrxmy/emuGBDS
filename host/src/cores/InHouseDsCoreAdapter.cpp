@@ -98,7 +98,7 @@ bool InHouseDsCoreAdapter::LoadPrimaryRom(const std::filesystem::path& rom_path,
         return false;
     }
 
-    primary_loaded_ = !rom_path.empty() || slot2_rom_path_.has_value();
+    primary_loaded_ = !rom_path.empty() || slot2_rom_path_.has_value() || ds_menu_; // the menu runs with both slots empty
     return true;
 }
 

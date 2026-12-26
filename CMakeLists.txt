@@ -116,6 +116,7 @@ set(EMUGBDS_WINDOW_SOURCES
     host/src/frontend/AppThreads.cpp
     host/src/frontend/AppUi.cpp
     host/src/frontend/AppVault.cpp
+    host/src/frontend/AppCarts.cpp
     host/src/frontend/FileBrowser.cpp
     host/src/frontend/Theme.cpp
     host/src/frontend/WindowsShell.cpp

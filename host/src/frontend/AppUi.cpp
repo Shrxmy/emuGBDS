@@ -71,6 +71,7 @@ void App::DrawUi() {
     DrawSettingsWindow();
     DrawSlotsWindow();
     DrawVaultWindow();
+    DrawCartsWindow();
     DrawDebugWindow();
     DrawNotices();
     DrawPopups();
@@ -120,23 +121,12 @@ void App::DrawMenuBar() {
             }
         }
         ImGui::Separator();
-        for (int slot = 1; slot <= 2; ++slot) {
-            if (ImGui::BeginMenu(slot == 1 ? "Slot-1 card" : "Slot-2 cartridge")) {
-                const std::optional<std::filesystem::path> cartridge = SlotCartridge(slot);
-                ImGui::TextDisabled("%s", cartridge.has_value() ? cartridge->filename().u8string().c_str() : "Empty");
-                if (ImGui::MenuItem(slot == 1 ? "Insert NDS game..." : "Insert GBA cartridge...")) {
-                    browse_ = slot == 1 ? Browse::Slot1 : Browse::Slot2;
-                    browser_.Open(slot == 1 ? "Insert NDS game" : "Insert GBA cartridge",
-                        std::filesystem::u8path(settings_.last_directory), {slot == 1 ? ".nds" : ".gba"});
-                }
-                if (ImGui::MenuItem("Eject", nullptr, false, cartridge.has_value())) {
-                    SetSlot(slot, std::nullopt);
-                }
-                ImGui::EndMenu();
-            }
+        if (ImGui::MenuItem("Cartridge slots...")) {
+            OpenCarts();
         }
+        ImGui::SetItemTooltip("A DS card and a GBA cartridge in the DS at the same time");
         if (ImGui::MenuItem("Start DS menu")) {
-            StartDsMenu();
+            StartDs(true);
         }
         ImGui::SetItemTooltip("Boots the DS menu with the cartridges in both slots");
         ImGui::Separator();

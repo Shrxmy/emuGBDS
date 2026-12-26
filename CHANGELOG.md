@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+DS and GBA together
+- File > Cartridge slots shows the DS card and the GBA cartridge side by side: insert, change, eject, then play
+  either game or start the DS menu. It replaces the two slot menus. A DS game's GBA cartridge is still remembered.
+- Changing a cartridge no longer restarts the running DS; it goes in at the next start.
+- A cartridge that is missing, damaged, for the other slot, or beside a save that does not fit it is named before
+  anything starts. A remembered one with such a problem is left out, and the DS game starts without it.
+- Game.nds and Game.gba in one folder share Game.sav. They cannot start together. Opening either alone
+  shows a warning and keeps in-game saves in memory until you close the game.
+- A GBA game picked in the DS menu now uses its own settings, name, playing time and save states, the same as when
+  opened directly. States saved that way in earlier versions are still in the states folder, as "DS menu-....state".
+- The DS menu starts with both slots empty, for PictoChat and the console's settings.
+
 GBA accuracy
 - Display registers written while a line is drawn now take effect at that pixel instead of on the whole line:
   scrolling, affine positions, windows, blending, brightness, mode and layer switches.

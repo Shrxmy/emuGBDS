@@ -93,6 +93,10 @@ bool App::TickOnce(bool queue_audio) {
     }
     ++executed_frames_;
     ++fps_frames_;
+    if (result.status == runtime::TickStatus::Transitioned) {
+        became_gba_ = true; // the window's thread does the rest: CoverStalls ticks as well
+        FadeOutAudio();
+    }
     if (queue_audio && audio_device_ != 0) {
         runtime::OutputBundle output{};
         session_->kernel().PollOutputs(output);

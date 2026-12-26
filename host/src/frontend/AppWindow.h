@@ -5,8 +5,9 @@
 //   AppInput.cpp     events, shortcuts, gamepad, microphone, what the core gets
 //   AppGameplay.cpp  running frames: sound, picture, pacing, layout
 //   AppThreads.cpp   the helpers: gamepads, and the game while the window is stuck
-//   AppSession.cpp   opening, closing and restarting games, cartridge slots
+//   AppSession.cpp   opening, closing and restarting games
 //   AppSaves.cpp     save states
+//   AppCarts.cpp     the cartridge slots window
 //   AppVault.cpp     the backups of battery saves (Save Vault)
 //   AppStart.cpp     the start page
 //   AppSettings.cpp  the Settings window
@@ -143,6 +144,12 @@ private:
         std::string state;   // "OK", "Same as now", ...
         std::string problem; // why it cannot be restored
     };
+    struct CartView { // a cartridge in the slots window
+        std::string title;   // from its header
+        std::string save;    // what is known about its save
+        std::string warning;
+        std::string error;   // why it cannot start
+    };
     struct SlotView {
         SlotInfo info;
         GLuint texture = 0u;
@@ -218,17 +225,20 @@ private:
     void SaveGameState(int slot);
     void LoadGameState(int slot);
     std::filesystem::path StatePath() const;
-    // The cartridges in Slot-1 (NDS card) and Slot-2 (GBA cartridge): the running DS session's, or,
-    // with no DS session, the ones set aside for Start DS menu.
-    bool DsSession() const;
-    std::optional<std::filesystem::path> SlotCartridge(int slot) const;
-    // Puts a cartridge into (or with nullopt, takes it out of) a slot. A running DS session restarts
-    // with it, as the DS reads its slots at power-on; otherwise it waits for Start DS menu.
+    bool DsSession() const; // also once its Slot-2 game runs in GBA mode
+    void EnterGbaMode();
+    // Puts a cartridge into (or with nullopt, takes it out of) carts_. A running game keeps the ones it started
+    // with: the DS reads its slots at power-on, and a restart nobody asked for would lose progress.
     void SetSlot(int slot, const std::optional<std::filesystem::path>& rom);
-    // The GBA cartridge last used in Slot-2 with this DS game, if it still exists.
+    // The GBA cartridge last used in Slot-2 with this DS game; it may be gone by now.
     std::optional<std::filesystem::path> RememberedSlot2(const std::filesystem::path& nds) const;
-    // Boots the DS menu with whatever is in both slots.
-    void StartDsMenu();
+    void RememberSlot2();
+    // Starts the DS with carts_: the card's game, or the DS menu.
+    void StartDs(bool menu);
+    void OpenCarts();
+    void RefreshCarts();
+    void DrawCartsWindow();
+    void DrawCart(int slot);
     static std::string AbsoluteKey(const std::filesystem::path& path);
     void CloseGame();
     std::string GameName() const;
@@ -371,7 +381,11 @@ private:
     std::array<Chord, kHotkeyCount> hotkeys_{};
     FileBrowser browser_;
     Browse browse_ = Browse::Rom;
-    std::array<std::optional<std::filesystem::path>, 2> idle_slots_{}; // Slot-1, Slot-2 with no DS session
+    std::array<std::optional<std::filesystem::path>, 2> carts_{}; // Slot-1 (DS) and Slot-2 (GBA), for the next start
+    std::array<CartView, 2> cart_views_{};
+    bool show_carts_ = false;
+    bool carts_stale_ = true; // look at the files again before drawing them
+    bool became_gba_ = false; // the last tick did: see EnterGbaMode
 
     SDL_Window* window_ = nullptr;
     SDL_GLContext gl_context_ = nullptr;

@@ -6,7 +6,8 @@ If you are new to this codebase, read in this order:
 2. `docs/CODEBASE_TOUR.md`
 3. `docs/WORKFLOW.md`
 4. `docs/TESTING.md` (scripted play, states across builds, long runs) and `docs/COMPATIBILITY.md`
-5. `docs/ROADMAP.md`
+5. `docs/DUAL_SLOT.md` (DS card and GBA cartridge together, DS Download Play)
+6. `docs/ROADMAP.md`
 
 ## Quick Start
 

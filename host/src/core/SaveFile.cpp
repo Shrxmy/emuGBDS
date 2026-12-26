@@ -127,6 +127,17 @@ std::filesystem::path LockPath(const std::filesystem::path& save) {
 
 } // namespace
 
+bool SameSave(const std::filesystem::path& a, const std::filesystem::path& b) {
+    const std::filesystem::path first = LockPath(a);
+    const std::filesystem::path second = LockPath(b);
+#ifdef _WIN32
+    return CompareStringOrdinal(first.c_str(), -1, second.c_str(), -1, TRUE) == CSTR_EQUAL; // as file names are compared
+#else
+    return first == second;
+#endif
+}
+
+
 bool SaveLocks::Claim(const std::filesystem::path& save, const SaveLocks& previous) {
     std::filesystem::path path = LockPath(save);
     if (locks_.count(path) != 0u) {

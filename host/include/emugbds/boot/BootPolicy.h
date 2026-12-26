@@ -27,4 +27,10 @@ struct RomCheck {
 };
 RomCheck CheckRom(const std::filesystem::path& rom, bool nds);
 
+// Why the GBA cartridge `gba` cannot go into Slot-2 next to `nds`; empty when it can.
+std::string CheckSlot2(const std::optional<std::filesystem::path>& nds, const std::filesystem::path& gba);
+
+// Names the other system's ROM that has the same .sav as `rom` (Game.nds beside Game.gba); empty when there is none.
+std::string SharedSaveWarning(const std::filesystem::path& rom);
+
 } // namespace emugbds::boot

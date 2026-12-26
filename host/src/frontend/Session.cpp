@@ -27,13 +27,17 @@ std::unique_ptr<Session> Session::Start(runtime::BootConfig config, std::string&
             }
         }
     }
+    if (ds && config.nds_rom_path && config.slot2_rom_path && core::SameSave(*config.nds_rom_path, *config.slot2_rom_path)) {
+        error = "Both cartridges would overwrite the same save file. Rename one ROM and its own save first.";
+        return nullptr;
+    }
     core::SaveLocks locks;
-    const auto taken = [&](const std::optional<std::filesystem::path>& file) {
-        return file.has_value() && !locks.Claim(*file, keep);
+    const auto protected_save = [&](const std::optional<std::filesystem::path>& rom) {
+        return rom && (!boot::SharedSaveWarning(*rom).empty() || !locks.Claim(*rom, keep));
     };
-    config.save_in_memory = taken(ds ? config.nds_rom_path : config.gba_rom_path);
-    config.slot2_save_in_memory = (ds || !config.gba_rom_path.has_value()) && taken(config.slot2_rom_path);
-    config.firmware_save_in_memory = ds && taken(config.nds_firmware_path);
+    config.save_in_memory = protected_save(ds ? config.nds_rom_path : config.gba_rom_path);
+    config.slot2_save_in_memory = (ds || !config.gba_rom_path.has_value()) && protected_save(config.slot2_rom_path);
+    config.firmware_save_in_memory = ds && config.nds_firmware_path && !locks.Claim(*config.nds_firmware_path, keep);
     std::unique_ptr<Session> session(new Session(
         std::make_unique<cores::InHouseDsCoreAdapter>(), std::make_unique<cores::InHouseGbaCoreAdapter>(), config));
     session->locks_ = std::move(locks);

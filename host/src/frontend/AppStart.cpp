@@ -263,6 +263,11 @@ void App::DrawRecentMenu(const RecentGame& game) {
     if (ImGui::MenuItem("Save backups...")) {
         OpenVault(path);
     }
+    if (ImGui::MenuItem("Put into the DS...", nullptr, false, !game.missing)) {
+        SetSlot(Lower(path.extension().u8string()) == ".nds" ? 1 : 2, path);
+        OpenCarts();
+    }
+    ImGui::SetItemTooltip("To play with a DS card and a GBA cartridge together");
     if (ImGui::MenuItem("Show in folder", nullptr, false, !game.missing) && !ShowInFolder(path)) {
         ShowError("Could not open the folder of " + game.rom);
     }

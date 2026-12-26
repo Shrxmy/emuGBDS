@@ -79,9 +79,14 @@ over them. That version cannot load v0.5.0 states.
 Select your dumps in **Settings → BIOS files**. For GBA, use `gba_bios.bin`. For the
 original DS menu, use `biosnds7.bin`, `biosnds9.bin` and `dsfirmware.bin`.
 
-Under **File**, choose a DS game for **Slot-1 card**, a GBA game for **Slot-2 cartridge**,
-or both. Select **Start DS menu** to choose which game to play. DS games that support
-Slot-2 can also read the inserted GBA cartridge and its save.
+Open **File → Cartridge slots** to put a DS card, a GBA cartridge or both into the DS. Play the
+DS game with the cartridge beside it, or select **Start DS menu** and pick there. The GBA cartridge
+is remembered for that DS game and goes back in whenever you open it, until you eject it.
+A running game keeps its cartridges until the next start.
+
+`Game.nds` and `Game.gba` in one folder would share `Game.sav`, so they cannot go in together.
+Opening either alone keeps progress in memory only. Before playing, give one ROM a different
+name and rename its save to match if you know which game it belongs to. [What was tested](docs/DUAL_SLOT.md)
 
 </details>
 

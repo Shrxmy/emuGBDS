@@ -119,7 +119,8 @@ A save chip marks its `core::BatteryFile` dirty; the core writes it a moment lat
 file once per session. `Session` holds a lock per save (`core::SaveLocks`); without it the game
 plays with the save in memory only. Before a game ends, `App::KeepSaves` flushes and, if that
 fails, keeps a copy in `rescued-saves`. Restoring a backup ends the session first but keeps the
-lock, so nothing can write the old save over the restored one.
+lock, so nothing can write the old save over the restored one. Two cartridges with one `.sav`
+(`core::SameSave`) are refused by the app; `Session` would keep the GBA one in memory.
 
 ## Build ownership
 
