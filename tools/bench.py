@@ -1,6 +1,15 @@
+"""Speed of the ROMs in roms/, run headless on temporary copies, and whether a build got slower.
+
+    python tools/bench.py --exe <old.exe> --exe <new.exe> [--cores 2] [--max-loss 5] [--json report.json]
+
+Builds are compared by running them in turns, never with numbers from another day: the PC's own speed
+changes more than most code does. With --max-loss the exit code is 1 when a ROM lost more than that.
+"""
 import argparse
 import ctypes
+import json
 import os
+import platform
 import shutil
 import statistics
 import subprocess
@@ -60,13 +69,14 @@ def run_frames(exe_path: Path, rom_copy: Path, cwd: Path, frames: int) -> float:
 
 
 def bench_rom(
-    exe_path: Path,
+    exe_paths: list[Path],
     rom_path: Path,
     bios_dir: Path,
     warmup: int,
     end_frame: int,
     runs: int,
-) -> tuple[float, list[float]]:
+) -> list[list[float]]:
+    """FPS of each run, per exe. The builds take turns, so a slow spell of the machine hits them all."""
     window_frames = end_frame - warmup
     with tempfile.TemporaryDirectory(prefix="emugbds-bench-") as tmp_dir:
         tmp_path = Path(tmp_dir)
@@ -77,34 +87,31 @@ def bench_rom(
         save_src = rom_path.with_suffix(".sav")
         save_dst = tmp_path / save_src.name
 
-        fps_samples: list[float] = []
+        def timed(exe_path: Path, frames: int) -> float:
+            if save_src.is_file():
+                shutil.copy2(save_src, save_dst)
+            elif save_dst.exists():
+                save_dst.unlink()
+            return run_frames(exe_path, rom_copy, tmp_path, frames)
+
+        samples: list[list[float]] = [[] for _ in exe_paths]
         for _ in range(runs):
-            if save_src.is_file():
-                shutil.copy2(save_src, save_dst)
-            elif save_dst.exists():
-                save_dst.unlink()
-            t_warm = run_frames(exe_path, rom_copy, tmp_path, warmup) if warmup > 0 else 0.0
+            for exe_path, fps in zip(exe_paths, samples):
+                dt = -timed(exe_path, warmup) if warmup > 0 else 0.0
+                dt += timed(exe_path, end_frame)
+                if dt <= 0.0:
+                    raise RuntimeError(f"non-positive measured window ({dt:.4f}s)")
+                fps.append(window_frames / dt)
 
-            if save_src.is_file():
-                shutil.copy2(save_src, save_dst)
-            elif save_dst.exists():
-                save_dst.unlink()
-            t_total = run_frames(exe_path, rom_copy, tmp_path, end_frame)
-
-            dt = t_total - t_warm
-            if dt <= 0.0:
-                raise RuntimeError(f"non-positive measured window ({dt:.4f}s)")
-            fps_samples.append(window_frames / dt)
-
-    return statistics.median(fps_samples), fps_samples
+    return samples
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Benchmark ROMs in roms/ headless.")
     parser.add_argument(
         "--exe",
-        default="build/Release/emugbds.exe",
-        help="Path to emugbds executable (default: build/Release/emugbds.exe)",
+        action="append",
+        help="Path to emugbds executable (default: build/Release/emugbds.exe). Repeat to compare builds with the first one",
     )
     parser.add_argument(
         "--cores",
@@ -130,6 +137,9 @@ def main() -> int:
         default=3,
         help="Number of runs for median (default: 3)",
     )
+    parser.add_argument("--max-loss", type=float, help="Fail when a build is more than this many percent slower than the first")
+    parser.add_argument("--json", help="Write a report with every run here")
+    parser.add_argument("--only", default="", help="Only ROMs whose name contains this")
     args = parser.parse_args()
 
     if args.end <= args.warmup or args.warmup < 0 or args.runs <= 0:
@@ -139,7 +149,7 @@ def main() -> int:
     if args.cores is not None:
         set_cpu_affinity(args.cores)
 
-    exe_path = Path(args.exe).resolve()
+    exe_paths = [Path(exe).resolve() for exe in args.exe or ["build/Release/emugbds.exe"]]
     repo_root = Path(__file__).resolve().parent.parent
     roms_dir = repo_root / "roms"
     if not roms_dir.is_dir():
@@ -147,7 +157,8 @@ def main() -> int:
         return 2
 
     roms = sorted(
-        (p for p in roms_dir.iterdir() if p.is_file() and p.suffix.lower() in {".gba", ".nds"}),
+        (p for p in roms_dir.iterdir() if p.is_file() and p.suffix.lower() in {".gba", ".nds"}
+         and args.only.lower() in p.name.lower()),
         key=lambda p: p.name.lower(),
     )
     if not roms:
@@ -161,18 +172,29 @@ def main() -> int:
         f"median of {args.runs} runs, cores={cores_label}",
         flush=True,
     )
-    print(f"{'ROM':40s}  {'Median FPS':>10s}  Runs", flush=True)
+    print(f"{'ROM':40s}  {'Median FPS':>10s}  {'Best':>7s}  Runs", flush=True)
 
     failed = False
+    report = {"pc": platform.processor(), "cpus": os.cpu_count(), "cores": cores_label, "frames": [args.warmup, args.end],
+              "date": time.strftime("%Y-%m-%d %H:%M"), "builds": [str(p) for p in exe_paths], "roms": {}}
     for rom_path in roms:
         try:
-            med, samples = bench_rom(exe_path, rom_path, bios_dir, args.warmup, args.end, args.runs)
-            runs_str = ", ".join(f"{s:.1f}" for s in samples)
-            print(f"{rom_path.name:40s}  {med:10.1f}  [{runs_str}]", flush=True)
+            results = bench_rom(exe_paths, rom_path, bios_dir, args.warmup, args.end, args.runs)
+            report["roms"][rom_path.name] = [{"median": round(statistics.median(s), 1), "runs": [round(v, 1) for v in s]} for s in results]
+            for number, samples in enumerate(results):
+                name = rom_path.name if number == 0 else f"  {exe_paths[number].parent.parent.name}/{exe_paths[number].parent.name}"
+                ratio = f"  {statistics.median(samples) / statistics.median(results[0]):.3f}x" if number else ""
+                runs_str = ", ".join(f"{s:.1f}" for s in samples)
+                if args.max_loss is not None and statistics.median(samples) < statistics.median(results[0]) * (1 - args.max_loss / 100):
+                    ratio += "  SLOWER"
+                    failed = True
+                print(f"{name[:40]:40s}  {statistics.median(samples):10.1f}  {max(samples):7.1f}  [{runs_str}]{ratio}", flush=True)
         except Exception as exc:
             print(f"{rom_path.name:40s}  {'FAIL':>10s}  {exc}", flush=True)
             failed = True
 
+    if args.json:
+        Path(args.json).write_text(json.dumps(report, indent=2), encoding="utf-8")
     return 1 if failed else 0
 
 

@@ -1,8 +1,66 @@
 #pragma once
 
+#include <array>
 #include <cstdint>
 
+// Per-access CPU paths: MSVC's size heuristics leave these as calls, or drag a rare path into every caller.
+#if defined(_MSC_VER)
+#define EMUGBDS_ALWAYS_INLINE __forceinline
+#define EMUGBDS_NEVER_INLINE __declspec(noinline)
+#else
+#define EMUGBDS_ALWAYS_INLINE inline __attribute__((always_inline))
+#define EMUGBDS_NEVER_INLINE __attribute__((noinline))
+#endif
+
 namespace emugbds::arm {
+
+// The tags of a 4-way cache with 32-byte lines: which lines it holds, not their contents.
+template <uint32_t Sets>
+struct CacheTags {
+    static constexpr uint32_t kValid = 1u; // address bits 0-4 are free
+    std::array<std::array<uint32_t, 4>, Sets> lines{};
+    std::array<uint8_t, Sets> victim{}; // round robin
+    uint32_t last = 0u; // the line touched last: it cannot have been replaced since (clear it when the memory map changes)
+
+    // True on a hit; a miss loads the line.
+    bool Touch(uint32_t address) noexcept {
+        const uint32_t tag = (address & ~31u) | kValid;
+        if (tag == last) {
+            return true;
+        }
+        last = tag;
+        const uint32_t set = (address >> 5u) & (Sets - 1u);
+        std::array<uint32_t, 4>& ways = lines[set];
+        if ((ways[0] == tag) | (ways[1] == tag) | (ways[2] == tag) | (ways[3] == tag)) {
+            return true;
+        }
+        ways[victim[set]] = tag;
+        victim[set] = static_cast<uint8_t>((victim[set] + 1u) & 3u);
+        return false;
+    }
+    void Invalidate(uint32_t address) noexcept {
+        last = 0u;
+        for (uint32_t& way : lines[(address >> 5u) & (Sets - 1u)]) {
+            way = way == ((address & ~31u) | kValid) ? 0u : way;
+        }
+    }
+};
+
+// The ARM946E-S caches as far as timing goes, for main RAM and BIOS code.
+// shortcut: data always comes from memory, so a program that forgets to clean or invalidate a line sees
+// fresh data here and stale data on hardware; line contents are needed only to reproduce such a bug.
+struct CacheModel {
+    static constexpr uint8_t kCacheData = 1u;
+    static constexpr uint8_t kCacheCode = 2u;
+    // GBATEK "DS Memory Timings": loading 8 words takes 23 bus cycles from main RAM and 11 from the BIOS.
+    static constexpr uint32_t kMainRamMiss = 46u;
+    static constexpr uint32_t kBiosMiss = 22u;
+
+    CacheTags<64u> code{};                   // 8 KiB
+    CacheTags<32u> data{};                   // 4 KiB
+    std::array<uint8_t, 4096> cacheable{};   // per 4 KiB of 02000000h-02FFFFFFh, from the protection unit
+    bool bios_cacheable = false;
+};
 
 // A bus's access costs as a lookup table, so the CPU can charge each access without a call:
 // cost[address bits 24-27][code][sequential][32-bit], plus the ARM9's tightly coupled memory.
@@ -13,6 +71,7 @@ struct AccessTimes {
     uint32_t dtcm_base = 0;  // [dtcm_base, dtcm_base + dtcm_size): DTCM (data only)
     uint32_t dtcm_size = 0;
     uint8_t tcm_cost = 1;
+    CacheModel* caches = nullptr; // ARM9 only
 };
 
 // Direct 16 KiB page tables for [0, 0x10000000), so the CPU can read/write plain memory

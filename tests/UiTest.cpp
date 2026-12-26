@@ -1,0 +1,1217 @@
+// Drives the real App (host/src/frontend/AppWindow.h) in a hidden window: SDL events go in, ImGui's test
+// hooks say where each widget is, and the checks look at the files and state that come out.
+// Usage: emugbds_ui_tests <fixture folder> [folder for screenshots]
+//        emugbds_ui_tests --recover <a ROM with a .sav>            loses a copy of its save and gets it back
+//        emugbds_ui_tests --switch <times> <a ROM> <another ROM>   memory after going back and forth (long)
+// Everything it writes goes under the system's temporary folder.
+
+#include "AppWindow.h"
+#include "emugbds/boot/BootPolicy.h"
+#include "emugbds/core/SaveFile.h"
+#include "emugbds/frontend/SaveSlots.h"
+#include "emugbds/frontend/Settings.h"
+#include "emugbds/input/GbaKeys.h"
+
+#include "imgui.h"
+#include "imgui_impl_opengl3.h"
+#include "imgui_impl_sdl2.h"
+#include "imgui_internal.h"
+
+#define SDL_MAIN_HANDLED
+#include <SDL.h>
+#include <SDL_opengl.h>
+
+#include <algorithm>
+#include <array>
+#include <cctype>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <ctime>
+#include <fstream>
+#include <functional>
+#include <iostream>
+#include <iterator>
+#include <system_error>
+#include <thread>
+#include <unordered_map>
+#include <vector>
+
+namespace {
+std::filesystem::path g_home; // stands in for the folder of the exe: settings, states, screenshots
+} // namespace
+
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <shlobj.h>
+#include <psapi.h>
+#include <SDL_syswm.h>
+#endif
+
+namespace {
+
+struct Item {
+    std::string window;
+    std::string label;
+    ImRect box;
+    bool enabled = true;
+};
+std::vector<Item> g_items; // of the frame being drawn
+std::unordered_map<ImGuiID, ImRect> g_boxes;
+
+} // namespace
+
+void ImGuiTestEngineHook_ItemAdd(ImGuiContext*, ImGuiID id, const ImRect& box, const ImGuiLastItemData*) {
+    g_boxes[id] = box;
+}
+
+void ImGuiTestEngineHook_ItemInfo(ImGuiContext* context, ImGuiID id, const char* label, ImGuiItemStatusFlags) {
+    if (label != nullptr && context->CurrentWindow != nullptr) {
+        ImRect box = g_boxes[id];
+        box.ClipWith(context->CurrentWindow->ClipRect);
+        g_items.push_back({context->CurrentWindow->Name, label, box,
+            (context->LastItemData.ItemFlags & ImGuiItemFlags_Disabled) == 0});
+    }
+}
+
+void ImGuiTestEngineHook_Log(ImGuiContext*, const char*, ...) {}
+
+const char* ImGuiTestEngine_FindItemDebugLabel(ImGuiContext*, ImGuiID) {
+    return nullptr;
+}
+
+namespace {
+
+using namespace emugbds;
+using namespace emugbds::frontend;
+namespace fs = std::filesystem;
+
+int g_failures = 0;
+fs::path g_shots;
+float g_scale = 1.0f; // of the screen the tests pretend to have
+
+void Expect(bool condition, const std::string& what) {
+    if (!condition) {
+        ++g_failures;
+        std::cerr << "  FAIL: " << what << "\n";
+    }
+}
+
+std::vector<uint8_t> Bytes(const fs::path& path) {
+    std::ifstream input(path, std::ios::binary);
+    return {std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
+}
+
+void Write(const fs::path& path, const std::vector<uint8_t>& bytes) {
+    std::ofstream(path, std::ios::binary).write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+}
+
+// One run of the program, from opening its window to closing it.
+class Ui {
+public:
+    Ui() : app(Options(), session) {
+        std::string error;
+        ready = app.InitSdl(error);
+        if (!ready) {
+            std::cerr << error << "\n";
+            return;
+        }
+        ImGui::GetIO().ConfigFlags &= ~ImGuiConfigFlags_ViewportsEnable; // dialogs would open visible windows
+        ImGui::GetCurrentContext()->TestEngineHookItems = true;
+        app.LoadSettings();
+        app.ResizeWindow();
+        Frames(2);
+    }
+    ~Ui() {
+        if (ready) {
+            app.SaveSettings();
+        }
+        app.ShutdownSdl();
+    }
+
+    void Frames(int count) {
+        for (int i = 0; i < count; ++i) {
+            g_items.clear();
+            g_boxes.clear();
+            app.Frame();
+        }
+    }
+
+    const Item* Find(const std::string& window, const std::string& label) const {
+        for (const Item& item : g_items) {
+            if (item.label == label && item.window.find(window) != std::string::npos) {
+                return &item;
+            }
+        }
+        // Combo boxes report their box but not their label; the ID is made from it.
+        static Item combo;
+        for (ImGuiWindow* candidate : ImGui::GetCurrentContext()->Windows) {
+            const auto box = g_boxes.find(candidate->GetID(label.c_str()));
+            if (box != g_boxes.end() && std::string(candidate->Name).find(window) != std::string::npos) {
+                combo = {candidate->Name, label, box->second, true};
+                return &combo;
+            }
+        }
+        return nullptr;
+    }
+
+    // The dialogs are windows of their own in the real app; here they share the hidden one, so make it big.
+    void Room() {
+        if (WindowSize() != std::make_pair(1200, 900)) {
+            SDL_SetWindowSize(app.window_, 1200, 900);
+            Frames(2);
+        }
+    }
+
+    bool Click(const std::string& window, const std::string& label) {
+        Room();
+        const Item* item = Find(window, label);
+        const bool usable = item != nullptr && item->enabled && item->box.GetWidth() > 0.0f && item->box.GetHeight() > 0.0f;
+        Expect(usable, "\"" + label + "\" can be clicked in " + window);
+        if (!usable) {
+            return false;
+        }
+        ClickAt(static_cast<int>(item->box.GetCenter().x), static_cast<int>(item->box.GetCenter().y));
+        return true;
+    }
+
+    void ClickAt(int x, int y) {
+        MoveTo(x, y);
+        for (const Uint32 type : {SDL_MOUSEBUTTONDOWN, SDL_MOUSEBUTTONUP}) {
+            SDL_Event event{};
+            event.type = type;
+            event.button.windowID = SDL_GetWindowID(app.window_);
+            event.button.button = SDL_BUTTON_LEFT;
+            event.button.x = x;
+            event.button.y = y;
+            SDL_PushEvent(&event);
+            Frames(1);
+        }
+        Frames(2);
+    }
+
+    void MoveTo(int x, int y) {
+        SDL_Event event{};
+        event.type = SDL_MOUSEMOTION;
+        event.motion.windowID = SDL_GetWindowID(app.window_);
+        event.motion.x = x;
+        event.motion.y = y;
+        SDL_PushEvent(&event);
+        Frames(2);
+    }
+
+    void Press(SDL_Scancode key, Uint16 modifiers = 0) {
+        for (const Uint32 type : {SDL_KEYDOWN, SDL_KEYUP}) {
+            SDL_Event event{};
+            event.type = type;
+            event.key.windowID = SDL_GetWindowID(app.window_);
+            event.key.keysym.scancode = key;
+            event.key.keysym.sym = SDL_GetKeyFromScancode(key);
+            event.key.keysym.mod = modifiers;
+            SDL_PushEvent(&event);
+            Frames(1);
+        }
+        Frames(1);
+    }
+
+    void Type(const std::string& text) {
+        SDL_Event event{};
+        event.type = SDL_TEXTINPUT;
+        event.text.windowID = SDL_GetWindowID(app.window_);
+        std::snprintf(event.text.text, sizeof(event.text.text), "%s", text.c_str());
+        SDL_PushEvent(&event);
+        Frames(2);
+    }
+
+    void Drop(const fs::path& file) {
+        SDL_Event event{};
+        event.type = SDL_DROPFILE;
+        event.drop.file = SDL_strdup(file.u8string().c_str());
+        SDL_PushEvent(&event);
+        Frames(3);
+    }
+
+    // Opens the Settings window on one page.
+    void Settings(const std::string& page) {
+        Room();
+        if (!app.show_settings_) {
+            Press(SDL_SCANCODE_COMMA, KMOD_CTRL);
+        }
+        Frames(2);
+        Click("##pages", page);
+    }
+
+    std::pair<int, int> WindowSize() const {
+        int width = 0;
+        int height = 0;
+        SDL_GetWindowSize(app.window_, &width, &height);
+        return {width, height};
+    }
+
+    // The next frame as it reaches the screen (the back buffer is read before the swap would lose it).
+    void Shot(const std::string& name) {
+        if (g_shots.empty()) {
+            return;
+        }
+        Frames(1);
+        const auto [width, height] = WindowSize();
+        std::vector<uint8_t> pixels(static_cast<size_t>(width) * static_cast<size_t>(height) * 4u);
+        ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+        glReadPixels(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
+        SDL_Surface* image = SDL_CreateRGBSurfaceWithFormat(0, width, height, 24, SDL_PIXELFORMAT_RGB24);
+        for (int y = 0; y < height; ++y) {
+            const uint8_t* from = pixels.data() + static_cast<size_t>(height - 1 - y) * static_cast<size_t>(width) * 4u;
+            uint8_t* to = static_cast<uint8_t*>(image->pixels) + y * image->pitch;
+            for (int x = 0; x < width; ++x) {
+                std::copy_n(from + x * 4, 3, to + x * 3);
+            }
+        }
+        SDL_SaveBMP(image, (g_shots / (name + ".bmp")).u8string().c_str());
+        SDL_FreeSurface(image);
+    }
+
+    void PressMouse(int x, int y, Uint8 button) {
+        MoveTo(x, y);
+        for (const Uint32 type : {SDL_MOUSEBUTTONDOWN, SDL_MOUSEBUTTONUP}) {
+            SDL_Event event{};
+            event.type = type;
+            event.button.windowID = SDL_GetWindowID(app.window_);
+            event.button.button = button;
+            SDL_PushEvent(&event);
+            Frames(1);
+        }
+        Frames(2);
+    }
+
+    static AppOptions Options() {
+        AppOptions options;
+        options.uncapped = true;
+        options.no_gba_bios = true;
+        options.home = g_home;
+        options.hidden = true;
+        options.ui_scale = g_scale;
+        return options;
+    }
+
+    std::unique_ptr<Session> session;
+    App app;
+    bool ready = false;
+};
+
+uint8_t SaveByte(const Ui& ui) {
+    return ui.session->gba().core().bus().backup().data().at(0);
+}
+
+void StartPageAndMigration(const fs::path& gba) {
+    {
+        Ui ui;
+        Expect(ui.Find("##start", "Open ROM...") != nullptr, "with no game the window offers Open ROM");
+        Expect(ui.app.menu_height_ == static_cast<int>(ImGui::GetFrameHeight()) && ui.app.menu_height_ > 16,
+            "the room kept for the bars is as high as they are");
+        Expect(ui.app.settings_.recent_roms.empty() && ui.app.settings_.theme == Theme::System, "a first start looks like Windows, with no recent games");
+        ui.Click("##start", "Open ROM...");
+        Expect(ui.Find("Open ROM", "Cancel") != nullptr, "Open ROM opens the file browser");
+        ui.Click("Open ROM", "Cancel");
+    }
+    // The file 0.4.0 wrote: no theme, no per-game lines.
+    std::ofstream(g_home / "emugbds.ini", std::ios::trunc)
+        << "# emuGBDS settings\ngba_bios=\nlast_directory=" << gba.parent_path().u8string() << "\nrecent=" << gba.u8string()
+        << "\ngba_scale=2\nds_scale=1\nds_layout=horizontal\nvolume=50\nmuted=0\nkey.A=Q\n";
+    Ui ui;
+    const Settings& settings = ui.app.settings_;
+    Expect(settings.gba_scale == 2 && settings.ds_scale == 1 && settings.ds_layout == DsLayout::Horizontal &&
+        settings.volume == 50 && settings.keys[0] == "Q" && settings.games.empty(), "0.4.0 settings carry over");
+    Expect(settings.theme == Theme::System && settings.hotkeys == DefaultHotkeys() && settings.vault_size == 5, "and what is new has its defaults");
+    ui.Click("##start_content", gba.stem().u8string());
+    Expect(ui.session != nullptr, "a click on a recent game starts it");
+    ui.app.ResizeWindow();
+    Expect(ui.WindowSize() == std::make_pair(480, 320 + 2 * ui.app.menu_height_),
+        "the window is the game at its scale plus the two bars");
+}
+
+#ifdef _WIN32
+// A drag of one file, as Explorer would announce it.
+IDataObject* DraggedFile(const fs::path& file) {
+    const std::wstring path = file.wstring();
+    const HGLOBAL memory = GlobalAlloc(GHND, sizeof(DROPFILES) + (path.size() + 2u) * sizeof(wchar_t)); // zeroed
+    auto* files = static_cast<DROPFILES*>(GlobalLock(memory));
+    files->pFiles = sizeof(DROPFILES);
+    files->fWide = TRUE;
+    std::memcpy(files + 1, path.c_str(), path.size() * sizeof(wchar_t));
+    GlobalUnlock(memory);
+    IDataObject* data = nullptr;
+    SHCreateDataObject(nullptr, 0u, nullptr, nullptr, IID_PPV_ARGS(&data));
+    FORMATETC format = {CF_HDROP, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
+    STGMEDIUM medium{};
+    medium.tymed = TYMED_HGLOBAL;
+    medium.hGlobal = memory;
+    data->SetData(&format, &medium, TRUE);
+    return data;
+}
+#endif
+
+double WaitSeconds(Ui& ui) {
+    const auto begin = std::chrono::steady_clock::now();
+    ui.app.WaitWhileIdle();
+    return std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count();
+}
+
+void StartPageLook(const fs::path& gba) {
+    Ui ui;
+    const auto resize = [&ui](int width, int height) {
+        SDL_SetWindowSize(ui.app.window_, width, height);
+        ui.Frames(3);
+    };
+    ui.app.settings_.recent_roms.clear();
+    resize(720, 526);
+    ui.Shot("start-first-run");
+    for (const char* name : {"Moonlit Garden.nds", "Tiny Harbor.gba", "Clockwork Kingdom - The Long Winter (Europe) (En,Fr,De,Es,It).nds",
+             "Puzzle Parade.gba", "Star Courier.nds", "Paper Lanterns.gba", "Rainy Day Racers.gba"}) {
+        ui.app.settings_.AddRecentRom((gba.parent_path() / name).u8string());
+    }
+    ui.app.settings_.AddRecentRom(gba.u8string());
+    for (const bool light : {false, true}) {
+        const std::string theme = light ? "light" : "dark";
+        ui.app.settings_.theme = light ? Theme::Light : Theme::Dark;
+        ui.app.ApplyLook();
+        for (const auto& [name, width, height] : {std::make_tuple("", 720, 526), std::make_tuple("-small", 480, 366),
+                 std::make_tuple("-smallest", 256, 214), std::make_tuple("-large", 1440, 1000)}) {
+            resize(width, height);
+            const Item* open = ui.Find("##start", "Open ROM...");
+            Expect(open != nullptr && open->box.GetHeight() > 20.0f && open->box.Max.x <= static_cast<float>(width) &&
+                open->box.Max.y <= static_cast<float>(height), "Open ROM is in view at " + std::to_string(width) + " x " + std::to_string(height));
+            ui.Shot("start-" + theme + name);
+        }
+    }
+
+    // Asleep when nothing happens, awake at once when something does.
+    ui.app.status_.clear();
+    ui.app.awake_until_ = {};
+    SDL_FlushEvents(SDL_FIRSTEVENT, SDL_LASTEVENT);
+    Expect(WaitSeconds(ui) > 0.5, "the start page sleeps while nothing happens");
+    ui.app.status_ = "Hello";
+    ui.app.status_time_ = Clock::now() - std::chrono::milliseconds(3800);
+    const double until_expiry = WaitSeconds(ui);
+    Expect(until_expiry > 0.1 && until_expiry < 0.5, "it wakes to take an old message away");
+    SDL_Event event{};
+    event.type = SDL_USEREVENT;
+    SDL_PushEvent(&event);
+    Expect(WaitSeconds(ui) < 0.1, "an event wakes it");
+    ui.Frames(1);
+    Expect(WaitSeconds(ui) < 0.1, "and it stays awake for a moment after");
+    ui.app.awake_until_ = {};
+    ui.app.ShowError("Something stopped");
+    Expect(WaitSeconds(ui) < 0.1, "an error with no event behind it shows at once");
+    ui.Frames(2);
+    ui.Click("Error", "OK");
+
+#ifdef _WIN32
+    resize(720, 526);
+    SDL_SysWMinfo info;
+    SDL_VERSION(&info.version);
+    SDL_GetWindowWMInfo(ui.app.window_, &info);
+    auto* target = static_cast<IDropTarget*>(GetPropW(info.info.win.window, L"OleDropTargetInterface"));
+    Expect(target != nullptr, "the window takes drags");
+    if (target != nullptr) {
+        IDataObject* data = DraggedFile(gba);
+        DWORD effect = DROPEFFECT_COPY | DROPEFFECT_MOVE;
+        target->DragEnter(data, 0u, {}, &effect);
+        Expect(effect == DROPEFFECT_COPY && FileDragOver(), "a file over the window shows");
+        ui.Frames(2);
+        ui.Shot("start-drag");
+        target->DragLeave();
+        Expect(!FileDragOver() && ui.session == nullptr, "taking it away again does nothing");
+        effect = DROPEFFECT_COPY;
+        target->DragEnter(data, 0u, {}, &effect);
+        target->Drop(data, 0u, {}, &effect);
+        data->Release();
+        ui.Frames(3);
+        Expect(!FileDragOver() && ui.session != nullptr, "dropping it starts the game");
+        ui.app.CloseGame();
+        ui.Frames(2);
+    }
+#endif
+
+    // The files are not there, all but one: shown as missing, and still in the list after a click.
+    const size_t listed = ui.app.settings_.recent_roms.size();
+    ui.app.recents_stale_ = true;
+    ui.Frames(2);
+    Expect(ui.app.recents_.size() == listed && std::count_if(ui.app.recents_.begin(), ui.app.recents_.end(),
+        [](const auto& game) { return game.missing; }) == static_cast<std::ptrdiff_t>(listed) - 1, "games whose files are gone are marked");
+    ui.app.settings_.pinned_roms = {(gba.parent_path() / "Star Courier.nds").u8string()};
+    ui.app.settings_.playtime[gba.u8string()] = 7260;
+    ui.app.recents_stale_ = true;
+    ui.Frames(2);
+    Expect(ui.app.recents_.front().rom == (gba.parent_path() / "Star Courier.nds").u8string(), "a pinned game comes first");
+    ui.Room();
+    ui.Click("##start_content", "Star Courier");
+    Expect(ui.app.error_.find("Cannot find") != std::string::npos && ui.app.settings_.recent_roms.size() == listed, "a missing game says so and stays listed");
+    ui.Shot("start-missing");
+    ui.Press(SDL_SCANCODE_ESCAPE);
+    Expect(!ui.app.quit_ && ui.Find("Error", "OK") == nullptr, "Esc closes the message, not the program");
+    if (const Item* item = ui.Find("##start_content", gba.stem().u8string())) {
+        ui.PressMouse(static_cast<int>(item->box.GetCenter().x), static_cast<int>(item->box.GetCenter().y), SDL_BUTTON_RIGHT);
+    }
+    ui.Shot("start-menu");
+    ui.Click("##Popup", "Pin to the top");
+    Expect(ui.app.settings_.pinned_roms.count(gba.u8string()) == 1u, "the menu of a game pins it");
+    if (const Item* item = ui.Find("##start_content", "Star Courier")) {
+        ui.PressMouse(static_cast<int>(item->box.GetCenter().x), static_cast<int>(item->box.GetCenter().y), SDL_BUTTON_RIGHT);
+    }
+    ui.Click("##Popup", "Remove from this list");
+    Expect(ui.app.settings_.recent_roms.size() == listed - 1u && ui.app.settings_.pinned_roms.size() == 1u, "and takes one out of the list");
+
+    // The twinkle runs its course and lets the window sleep again.
+    ui.app.sparkle_time_ = Clock::now();
+    ui.Shot("start-sparkle");
+    ui.app.awake_until_ = {};
+    ui.app.sparkle_time_ = Clock::now() - std::chrono::seconds(1);
+    ui.app.status_.clear();
+    ui.Frames(1);
+    SDL_FlushEvents(SDL_FIRSTEVENT, SDL_LASTEVENT);
+    ui.app.awake_until_ = std::min(ui.app.awake_until_, Clock::now());
+    Expect(WaitSeconds(ui) > 0.5, "after the twinkle the start page sleeps");
+
+    // By keyboard alone: Tab reaches the button, Enter presses it, and the shortcuts still work.
+    ui.Press(SDL_SCANCODE_TAB);
+    ui.Shot("start-keyboard");
+    ui.Press(SDL_SCANCODE_RETURN);
+    ui.Frames(2);
+    Expect(ui.Find("Open ROM", "Cancel") != nullptr, "Tab and Enter open the file browser");
+    ui.Click("Open ROM", "Cancel");
+    ui.Press(SDL_SCANCODE_COMMA, KMOD_CTRL);
+    Expect(ui.app.show_settings_, "Ctrl+, opens the settings from the start page");
+    ui.app.settings_.theme = Theme::Dark;
+}
+
+void SaveStates(const fs::path& gba, const fs::path& other) {
+    Ui ui;
+    ui.Drop(gba);
+    Expect(ui.session != nullptr, "a dropped ROM starts");
+    if (!ui.session) {
+        return;
+    }
+    ui.Drop(gba.parent_path() / "gba_bios.bin");
+    Expect(ui.session != nullptr && ui.app.error_.find("Not a GBA or DS ROM") != std::string::npos,
+        "a dropped file that is no ROM says so and leaves the game running");
+    ui.Click("Error", "OK");
+
+    ui.Frames(30);
+    const fs::path first = ui.app.StatePath();
+    Expect(ReadSlotInfo(first).used == false, "no state yet");
+    ui.Press(SDL_SCANCODE_F5);
+    SlotInfo info = ReadSlotInfo(first);
+    Expect(info.used && info.width == 120u && info.height == 80u && info.time != 0, "F5 writes slot 1 with a picture and a time");
+
+    const uint8_t save_then = SaveByte(ui);
+    const uint64_t frame_then = ui.session->gba().core().frame_counter();
+    ui.Frames(60);
+    const uint8_t save_later = SaveByte(ui);
+    Expect(save_later != save_then, "the game keeps writing its save");
+    ui.app.paused_ = true;
+    ui.Press(SDL_SCANCODE_F7);
+    Expect(ui.session->gba().core().frame_counter() <= frame_then + 1u, "F7 goes back to the state");
+    Expect(SaveByte(ui) == save_later, "loading a state does not roll back the battery save");
+    ui.app.paused_ = false;
+
+    // A 0.4.0 file in the same place: the state alone.
+    std::vector<uint8_t> state;
+    std::string error;
+    Expect(ReadSlotState(first, state, error), "slot 1 reads");
+    Write(first, state);
+    ui.Frames(20);
+    ui.app.paused_ = true;
+    ui.Press(SDL_SCANCODE_F7);
+    Expect(ui.app.status_ == "State loaded" && ui.session->gba().core().frame_counter() <= frame_then + 1u,
+        "a state file without the gallery part still loads with F7");
+    ui.app.paused_ = false;
+
+    ui.Room();
+    ui.Press(SDL_SCANCODE_F6);
+    Expect(ui.Find("Save states", "Save###save1") != nullptr, "F6 opens the save states");
+    ui.Click("Save states", "Save###save2");
+    ui.Click("Save states", "Save###save3");
+    const fs::path second = SlotPath(first, 2);
+    const fs::path third = SlotPath(first, 3);
+    Expect(ReadSlotInfo(second).used && ReadSlotInfo(third).used, "an empty slot saves at once");
+    ui.Click("Save states", "Rename###rename2");
+    ui.Type("Before the b\xC3\xB6ss");
+    ui.Click("Save state", "Rename");
+    Expect(ReadSlotInfo(second).name == "Before the b\xC3\xB6ss", "a slot can be named");
+    ui.Shot("save-states");
+
+    const std::vector<uint8_t> before = Bytes(second);
+    ui.Frames(5);
+    ui.Click("Save states", "Save###save2");
+    Expect(Bytes(second) == before, "a used slot asks before it is replaced");
+    ui.Shot("replace-dialog");
+    ui.Click("Save state", "Cancel");
+    Expect(Bytes(second) == before, "Cancel keeps the old state");
+    ui.Click("Save states", "Save###save2");
+    ui.Click("Save state", "Replace");
+    Expect(Bytes(second) != before && ReadSlotInfo(second).name == "Before the b\xC3\xB6ss", "Replace saves and keeps the name");
+
+    ui.Click("Save states", "Delete###delete3");
+    ui.Click("Save state", "Cancel");
+    Expect(fs::exists(third), "Cancel keeps the state");
+    ui.Click("Save states", "Delete###delete3");
+    ui.Drop(other); // another game starts while the dialog is open
+    Expect(fs::exists(third) && ui.app.StatePath() != first, "a dialog about another game's state does nothing");
+    Expect(!ui.app.slots_[1].info.used, "the gallery shows the new game's slots");
+    ui.Drop(gba);
+    ui.Click("Save states", "Delete###delete3");
+    ui.Click("Save state", "Delete");
+    Expect(!fs::exists(third) && fs::exists(second) && fs::exists(first), "Delete removes that one state");
+
+    // Damaged on disk: refused, and the game goes on.
+    std::vector<uint8_t> damaged = Bytes(second);
+    damaged[1000] ^= 0x10u;
+    Write(second, damaged);
+    const uint64_t frame = ui.session->gba().core().frame_counter();
+    ui.Click("Save states", "###picture2");
+    Expect(ui.app.error_.find("damaged") != std::string::npos && ui.session->gba().core().frame_counter() > frame,
+        "a damaged state is refused and the game goes on");
+    ui.Click("Error", "OK");
+    Expect(Bytes(second) == damaged, "and its file is left alone");
+}
+
+void PerGameSettings(const fs::path& gba, const fs::path& other) {
+    {
+        Ui ui;
+        ui.Drop(gba);
+        ui.app.settings_.volume = 50;
+        ui.Settings("This game");
+        ui.Shot("this-game-inherits");
+        ui.Click("/##page_", "Window size");
+        ui.app.settings_.gba_scale = 4; // the game keeps the size it had when ticked
+        Expect(ui.app.Scale() == 2, "a ticked setting starts from the value for all games and stays the game's own");
+        ui.Click("/##page_", "##own_scale");
+        ui.Click("##Combo", "3x");
+        Expect(ui.app.Scale() == 3 && ui.app.settings_.gba_scale == 4, "its window size is its own");
+        ui.app.ResizeWindow();
+        Expect(
+            ui.WindowSize() == std::make_pair(720, 480 + 2 * ui.app.menu_height_), "its window size applies at once");
+        ui.Click("/##page_", "Sound");
+        ui.Press(SDL_SCANCODE_M);
+        Expect(ui.app.Muted() && !ui.app.settings_.muted, "M mutes the game that has its own sound");
+        ui.Click("/##page_", "Controls");
+        ui.Click("/##page_", "Q###keyA");
+        ui.Press(SDL_SCANCODE_K);
+        Expect(ui.app.Keys()[0] == "K" && ui.app.settings_.keys[0] == "Q", "a key set here is this game's alone");
+        Expect(ui.app.bindings_[0] == SDL_SCANCODE_K, "and is what the game listens to");
+        ui.Shot("this-game-own");
+
+        ui.Drop(other);
+        Expect(ui.app.Scale() == 4 && !ui.app.Muted() && ui.app.bindings_[0] == SDL_SCANCODE_Q &&
+            ui.WindowSize() == std::make_pair(960, 640 + 2 * ui.app.menu_height_), "another game follows the settings for all games");
+    }
+    Ui ui;
+    ui.Drop(gba);
+    Expect(ui.app.Scale() == 3 && ui.app.Muted() && ui.app.bindings_[0] == SDL_SCANCODE_K && ui.app.Volume() == 50,
+        "a game's own settings are there after a restart");
+    ui.Settings("This game");
+    ui.Click("/##page_", "Controls"); // untick: the long table makes room for the button below it
+    Expect(ui.app.bindings_[0] == SDL_SCANCODE_Q, "unticking follows the settings for all games again");
+    ui.Click("/##page_", "Use the settings for all games");
+    Expect(ui.app.settings_.games.empty() && ui.app.Scale() == 4 && !ui.app.Muted(), "one button drops all of them");
+}
+
+void SettingsPages(const fs::path& gba) {
+    {
+        Ui ui;
+        ui.Drop(gba);
+        for (const char* page : {"General", "Video", "Sound", "Controls", "Nintendo DS", "BIOS files"}) {
+            ui.Settings(page);
+            ui.Shot(std::string("settings-") + page);
+        }
+        ui.Settings("Controls");
+        ui.Click("/##page_", "x###padY");
+        ui.Press(SDL_SCANCODE_ESCAPE);
+        Expect(ui.app.capture_pad_button_ == -1 && !ui.app.quit_, "Esc cancels a capture");
+        ui.Settings("General");
+        ui.Click("/##page_", "Light");
+        ui.Shot("settings-light");
+        ui.Click("/##page_", "Show the status bar");
+        const auto [width, height] = ui.WindowSize();
+        Expect(height == width * 160 / 240 + ui.app.menu_height_, "hiding the status bar gives its room back");
+    }
+    Ui ui;
+    Expect(ui.app.settings_.theme == Theme::Light && !ui.app.settings_.show_status_bar, "theme and status bar are remembered");
+    ui.Drop(gba);
+    ui.MoveTo(300, 300);
+    ui.app.fullscreen_ = true; // a hidden window cannot really go fullscreen; the layout is what matters
+    ui.Frames(2);
+    std::array<SDL_Rect, 2> src{};
+    std::array<SDL_Rect, 2> dst{};
+    ui.app.Screens(src, dst);
+    Expect(ui.Find("##MainMenuBar", "File") == nullptr && dst[0].y + dst[0].h / 2 == ui.WindowSize().second / 2,
+        "fullscreen shows only the game");
+    ui.MoveTo(300, 2);
+    Expect(ui.Find("##MainMenuBar", "File") != nullptr, "the menu comes back at the top edge");
+    ui.Click("##MainMenuBar", "Game");
+    ui.MoveTo(300, 300);
+    Expect(ui.Find("##MainMenuBar", "File") != nullptr, "and stays while a menu is open");
+    ui.app.fullscreen_ = false;
+}
+
+void DsAndMenus(const fs::path& nds) {
+    Ui ui;
+    ui.app.settings_.show_status_bar = true;
+    ui.Drop(nds);
+    Expect(ui.session != nullptr && ui.app.ShowingDs(), "a DS game starts");
+    if (!ui.session) {
+        return;
+    }
+    Expect(ui.app.audio_device_ != 0, "a running game has the sound device open");
+    Expect(WaitSeconds(ui) < 0.1, "a running game never waits");
+    ui.app.paused_ = true;
+    ui.app.awake_until_ = {};
+    ui.app.status_.clear();
+    SDL_FlushEvents(SDL_FIRSTEVENT, SDL_LASTEVENT);
+    Expect(WaitSeconds(ui) > 0.5 && ui.app.audio_device_ == 0, "a paused one sleeps, with the sound device closed");
+    ui.app.paused_ = false;
+    ui.Frames(1);
+    Expect(ui.app.audio_device_ != 0, "and sound is back with the game");
+    ui.Click("##MainMenuBar", "Game");
+    ui.Shot("menu-game");
+    ui.Click("##Menu", "Close the DS lid");
+    Expect(ui.session->ds().core().lid_closed(), "the lid closes from the menu");
+    ui.Click("##MainMenuBar", "Game");
+    ui.Click("##Menu", "Close the DS lid");
+    Expect(!ui.session->ds().core().lid_closed(), "and opens again");
+    ui.Click("##MainMenuBar", "View");
+    ui.Click("##Menu", "DS screens");
+    ui.Click("##Menu", "Top above bottom");
+    const auto [width, height] = ui.WindowSize();
+    Expect(ui.app.settings_.ds_layout == DsLayout::Vertical && height - 2 * ui.app.menu_height_ == width * 384 / 256,
+        "the screen layout changes from the menu");
+    ui.Press(SDL_SCANCODE_F5);
+    Expect(ReadSlotInfo(ui.app.StatePath()).height == 192u, "a DS state's picture has both screens");
+    ui.Settings("Nintendo DS");
+    ui.Shot("settings-ds-running");
+    ui.Press(SDL_SCANCODE_F1);
+    ui.Shot("debug-panel");
+    ui.Click("##MainMenuBar", "File");
+    ui.Click("##Menu", "Close game");
+    Expect(ui.session == nullptr && ui.Find("##start", "Open ROM...") != nullptr, "closing a game returns to the start page");
+}
+
+void Vault(const fs::path& gba) {
+    const fs::path rom = gba.parent_path() / "vault.gba";
+    fs::path save = rom;
+    save.replace_extension(".sav");
+    fs::copy_file(gba, rom);
+    const auto old = [&save](int number) { return core::VaultFolder(save) / ("previous-" + std::to_string(number) + ".sav"); };
+    const std::vector<uint8_t> good(0x8000u, 0x5Au);
+    Write(save, std::vector<uint8_t>(0x8000u, 0x33u));
+    fs::create_directories(core::VaultFolder(save));
+    Write(old(1), good);
+    Write(old(2), std::vector<uint8_t>(100u, 1u));
+    Write(old(3), std::vector<uint8_t>(0x8000u, 0xFFu));
+
+    Ui ui;
+    ui.Room();
+    // Not running: opened as the start page's menu does.
+    ui.app.OpenVault(rom);
+    ui.Frames(3);
+    Expect(ui.app.vault_rows_.size() == 3u && ui.app.vault_rows_[0].state == "OK" && ui.app.vault_rows_[1].state == "Damaged" &&
+        ui.app.vault_rows_[2].state == "Blank", "the window tells good, damaged and blank backups apart");
+    ui.Shot("save-backups");
+    const Item* damaged = ui.Find("Save backups", "Restore...###restore2");
+    Expect(damaged != nullptr && !damaged->enabled, "a damaged backup cannot be restored");
+    ui.Click("Save backups", "Export###export2");
+    ui.Click("Save backups", "Export###export1");
+    int exported = 0;
+    for (const auto& entry : fs::directory_iterator(g_home / "exports")) {
+        exported += Bytes(entry.path()) == good || fs::file_size(entry.path()) == 100u ? 1 : 0;
+    }
+    Expect(exported == 2, "both can be exported as they are");
+    ui.Click("Save backups", "Restore...###restore1");
+    ui.Shot("save-backups-question");
+    ui.Press(SDL_SCANCODE_ESCAPE);
+    Expect(ui.app.show_vault_ && Bytes(save)[0] == 0x33u, "Esc answers no and leaves the window open");
+    {
+        core::FileLock elsewhere; // another window plays it
+        Expect(elsewhere.Acquire(save.parent_path() / "vault.sav.lock"), "the lock is free");
+        ui.Click("Save backups", "Restore...###restore1");
+        ui.Click("Restore save?", "Restore");
+#ifdef _WIN32
+        Expect(Bytes(save)[0] == 0x33u && ui.app.error_.find("Another emuGBDS window") != std::string::npos, "a save in use elsewhere is left alone");
+        ui.Click("Error", "OK");
+#endif
+    }
+    ui.Click("Save backups", "Restore...###restore1");
+    fs::remove(old(1)); // after the question was asked
+    ui.Click("Restore save?", "Restore");
+    Expect(Bytes(save) == good && Bytes(old(1))[0] == 0x33u, "the backup asked about is restored and the replaced save kept");
+
+    // Running: the game's last changes go to the backups, and it starts again with the restored save.
+    ui.Drop(rom);
+    Expect(ui.session != nullptr && ui.session->locks().Holds(save), "the game starts and holds its save");
+    ui.Frames(80);
+    ui.app.OpenVault(rom);
+    ui.Frames(2);
+    const uint8_t played = SaveByte(ui);
+    const size_t before = core::ListVault(save).size();
+    ui.app.paused_ = true;
+    int pick = 0;
+    for (const auto& row : ui.app.vault_rows_) {
+        pick = row.entry.size == 0x8000u && Bytes(row.entry.path)[0] == 0x33u ? row.entry.number : pick;
+    }
+    Expect(pick != 0, "the save from before is on offer");
+    ui.Click("Save backups", "Restore...###restore" + std::to_string(pick));
+    Expect(ui.app.vault_question_.find("restarts") != std::string::npos, "the question says the game restarts");
+    ui.Click("Restore save?", "Restore");
+    Expect(ui.session != nullptr && Bytes(old(1))[0] == played && core::ListVault(save).size() > before, "what was just played is the newest backup");
+    Expect(ui.session->gba().core().bus().backup().data().at(1) == 0x33u, "the game runs with the restored save");
+    ui.app.CloseGame();
+    Expect(Bytes(save).at(1) == 0x33u, "and closing it writes nothing stale over it");
+
+#ifdef _WIN32
+    // The save cannot be written: the first try to leave is stopped, with a copy kept.
+    ui.Drop(rom);
+    ui.Frames(10);
+    const HANDLE held = CreateFileW(save.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0u, nullptr);
+    Expect(!ui.app.MayQuit() && fs::exists(g_home / "rescued-saves") && !fs::is_empty(g_home / "rescued-saves"),
+        "a save that cannot be written stops the program from closing, and is kept elsewhere");
+    ui.Frames(2);
+    ui.Shot("save-failure");
+    Expect(ui.app.MayQuit(), "a second try leaves");
+    CloseHandle(held);
+    ui.Press(SDL_SCANCODE_RETURN);
+    ui.app.CloseGame();
+#endif
+}
+
+void SafeSwitching(const fs::path& gba, const fs::path& nds) {
+    Ui ui;
+    ui.Drop(gba);
+    const fs::path bad = gba.parent_path() / "bad.nds";
+    std::vector<uint8_t> bytes = Bytes(nds);
+    bytes.resize(0x201u);
+    Write(bad, bytes);
+    ui.Drop(bad);
+    Expect(ui.session != nullptr && ui.app.error_.find("cut short") != std::string::npos && ui.app.GameName() == "ui",
+        "a damaged ROM is refused and the running game goes on");
+    ui.Click("Error", "OK");
+
+    ui.app.settings_.gba_bios = bad.u8string();
+    ui.Drop(gba);
+    Expect(ui.session != nullptr && ui.app.notices_.size() == 1u && ui.app.notices_[0].find("GBA BIOS not used") == 0u,
+        "a wrong BIOS file is a notice, and the game starts without it");
+    ui.Shot("notice");
+    ui.Click("##notices", "Dismiss");
+    Expect(ui.app.notices_.empty(), "which can be dismissed");
+    ui.app.settings_.gba_bios.clear();
+
+    ui.app.settings_.nds_firmware = bad.u8string();
+    ui.app.StartDsMenu();
+    ui.Frames(2);
+    Expect(ui.session != nullptr && ui.app.error_.find("firmware") != std::string::npos, "the DS menu without its files says which are missing");
+    ui.Click("Error", "BIOS files...");
+    Expect(ui.app.show_settings_ && ui.app.settings_page_ == App::Page::Bios, "and leads to where they are set");
+    ui.app.settings_.nds_firmware.clear();
+    ui.Press(SDL_SCANCODE_ESCAPE);
+    Expect(!ui.app.show_settings_ && !ui.app.quit_, "Esc closes the settings");
+
+#ifdef _WIN32
+    { // the same game in a second window
+        core::FileLock elsewhere;
+        ui.app.CloseGame();
+        Expect(elsewhere.Acquire(fs::path(gba).replace_extension(".sav.lock")), "a closed game lets go of its save");
+        ui.Drop(gba);
+        Expect(ui.session != nullptr && ui.app.SaveStatus().find("not kept") != std::string::npos && !ui.app.notices_.empty(),
+            "a GBA game open elsewhere plays without writing the save");
+    }
+    ui.app.ResetGame();
+    Expect(ui.app.SaveStatus().find("not kept") == std::string::npos && ui.app.notices_.empty(), "restarting it later takes the save over");
+#endif
+
+    // Back and forth, as the endurance test does for an hour.
+    for (int i = 0; i < 20; ++i) {
+        ui.Drop(i % 2 == 0 ? nds : gba);
+        ui.Frames(3);
+        Expect(ui.session != nullptr && ui.app.ShowingDs() == (i % 2 == 0), "switching between DS and GBA works every time");
+    }
+
+    // Esc in a running game asks first.
+    ui.Press(SDL_SCANCODE_ESCAPE);
+    Expect(!ui.app.quit_ && ui.app.paused_ && ui.Find("Leave emuGBDS?", "Leave") != nullptr, "Esc in a game asks before leaving");
+    ui.Shot("leave");
+    ui.Press(SDL_SCANCODE_ESCAPE);
+    Expect(!ui.app.quit_ && !ui.app.paused_, "and Esc again keeps playing");
+}
+
+void ShortcutsAndLayout(const fs::path& gba, const fs::path& nds) {
+    {
+        Ui ui;
+        ui.Drop(nds);
+        ui.Settings("Controls");
+        ui.app.SetHotkey(static_cast<size_t>(Hotkey::Pause), "");
+        ui.Frames(1);
+        ImGui::SetNextWindowSize(ImVec2(800, 850));
+        ui.app.capture_hotkey_ = static_cast<int>(Hotkey::Pause);
+        ui.Press(SDL_SCANCODE_LCTRL, KMOD_LCTRL);
+        Expect(ui.app.capture_hotkey_ >= 0, "Ctrl alone waits for the key");
+        ui.Press(SDL_SCANCODE_F8, KMOD_LCTRL);
+        Expect(ui.app.settings_.hotkeys[static_cast<size_t>(Hotkey::Pause)] == "Ctrl+F8", "a shortcut can be changed");
+        ui.Press(SDL_SCANCODE_F8);
+        Expect(!ui.app.paused_ && ui.app.settings_.ds_swap, "the plain key still has its own job");
+        ui.Press(SDL_SCANCODE_F8, KMOD_LCTRL);
+        Expect(ui.app.paused_, "and the new one works");
+        ui.Press(SDL_SCANCODE_F8, KMOD_LCTRL);
+        ui.app.capture_hotkey_ = static_cast<int>(Hotkey::Mute);
+        ui.Press(SDL_SCANCODE_F8);
+        Expect(ui.app.settings_.hotkeys[static_cast<size_t>(Hotkey::SwapScreens)].empty(), "a key taken over leaves the old shortcut without one");
+        ui.Shot("settings-shortcuts");
+        ui.app.show_settings_ = false;
+        ui.Frames(2);
+
+        ui.app.settings_.fast_forward_toggles = true;
+        ui.Press(SDL_SCANCODE_TAB);
+        Expect(ui.app.FastForward(), "Tab can switch fast-forward on");
+        ui.Press(SDL_SCANCODE_TAB);
+        Expect(!ui.app.FastForward(), "and off");
+
+        std::array<SDL_Rect, 2> src{};
+        std::array<SDL_Rect, 2> dst{};
+        ui.app.settings_.ds_layout = DsLayout::Vertical;
+        ui.app.settings_.ds_scale = 2;
+        ui.app.settings_.ds_gap = 40;
+        ui.app.ResizeWindow();
+        ui.app.Screens(src, dst);
+        Expect(dst[0].h == 384 && dst[1].h == 384 && dst[0].y - dst[1].y == (192 + 40) * 2, "swapped, the touch screen is on top, with the gap between");
+        SDL_SetWindowSize(ui.app.window_, 700, 1300);
+        ui.app.settings_.integer_scaling = true;
+        ui.app.Screens(src, dst);
+        Expect(dst[0].w == 512 && dst[1].h == 384 && dst[0].x == (700 - 512) / 2, "whole-number scaling keeps to whole multiples, in the middle");
+        // The touch screen still takes the pen where it is now.
+        ui.MoveTo(dst[1].x + 100, dst[1].y + 60);
+        ui.app.mouse_down_ = true;
+        ui.Frames(1);
+        Expect(ui.app.previous_touch_ && ui.app.previous_touch_x_ == 50u && ui.app.previous_touch_y_ == 30u, "touch follows the swapped screen");
+        ui.app.mouse_down_ = false;
+        ui.Shot("ds-gap-swap");
+        ui.app.fullscreen_ = true;
+        ui.app.settings_.show_fps = true;
+        ui.Frames(2);
+        ui.Shot("fullscreen-fps");
+        ui.app.fullscreen_ = false;
+
+        ui.app.played_ = 90.0;
+        ui.app.CloseGame();
+        Expect(ui.app.settings_.playtime[nds.u8string()] == 90, "playing time is added up");
+        // Another window played as well meanwhile.
+        Settings other;
+        std::string error;
+        other.Load(g_home / "emugbds.ini", error);
+        other.playtime[nds.u8string()] += 30;
+        other.Save(g_home / "emugbds.ini", error);
+        ui.app.SaveSettings();
+        Expect(ui.app.settings_.playtime[nds.u8string()] == 120, "and what another window added is not lost");
+        ui.app.settings_ = {};
+        ui.app.SaveSettings();
+    }
+    for (const char* text : {"\0\0\0\0", "garbage\nmore garbage\n"}) {
+        std::ofstream(g_home / "emugbds.ini", std::ios::binary | std::ios::trunc).write(text, *text == '\0' ? 4 : 21);
+        fs::remove(g_home / "emugbds.ini.bad");
+        Ui ui;
+        Expect(ui.app.notices_.size() == 1u && fs::exists(g_home / "emugbds.ini.bad") && ui.app.settings_.gba_scale == 3,
+            "a damaged settings file is set aside and said so");
+        ui.Drop(gba);
+        Expect(ui.session != nullptr, "and the program works");
+    }
+    fs::remove(g_home / "emugbds.ini.bad");
+}
+
+// What is on the screen already is not sent there again, and a PC that falls behind leaves out pictures, not frames.
+void FewerPictures(const fs::path& nds) {
+    Ui ui;
+    ui.Drop(nds);
+    ui.app.status_.clear();
+    ui.Frames(3);
+    const auto drawn = [&ui] {
+        const Clock::time_point before = ui.app.presented_;
+        ui.app.unseen_ = true; // so that this frame's picture is not one of those left out
+        ui.Frames(1);
+        return ui.app.presented_ != before;
+    };
+    Expect(drawn() && drawn() && drawn(), "a PC that keeps up draws every frame");
+    ui.app.behind_ = true; // uncapped: nothing sets it again
+    int repeats = 0;
+    for (int i = 0; i < 10; ++i) { // the speed in the status bar changes once a second
+        repeats += drawn() ? 0 : 1;
+    }
+    Expect(repeats >= 8, "one that does not leaves out a window that looks the same");
+    ui.app.picture_.at(5) ^= 1u;
+    Expect(drawn(), "a new picture is");
+    ui.app.ShowStatus("Hello");
+    Expect(drawn(), "and a new message");
+    SDL_Event event{};
+    event.type = SDL_WINDOWEVENT;
+    event.window.windowID = SDL_GetWindowID(ui.app.window_);
+    event.window.event = SDL_WINDOWEVENT_EXPOSED;
+    SDL_PushEvent(&event);
+    Expect(drawn(), "and a window that was covered");
+
+    ui.app.unseen_ = false;
+    const uint64_t frames = ui.app.executed_frames_;
+    const uint64_t left_out = ui.app.pictures_left_out_;
+    ui.Frames(4);
+    Expect(ui.app.executed_frames_ == frames + 4u, "every frame runs when the PC is too slow");
+    Expect(ui.app.pictures_left_out_ == left_out + 2u, "and every other picture is left out");
+    ui.app.behind_ = false;
+    ui.Frames(2);
+    Expect(ui.app.pictures_left_out_ == left_out + 2u && !ui.app.unseen_, "until it has caught up");
+}
+
+void Sound(const fs::path& gba) {
+    Ui ui;
+    ui.Drop(gba);
+    std::vector<int16_t> loud(1096u, 10000);
+    ui.app.paused_ = true;
+    ui.Frames(1);
+    ui.app.OpenAudio();
+    const runtime::AudioChunk chunk{32768u, 2u, loud.data(), loud.size()};
+    ui.app.QueueAudio(chunk);
+    Expect(ui.app.audio_tail_.front() < 100 && ui.app.audio_tail_.back() == 10000, "sound begins with a ramp");
+    ui.app.frame_ratio_ = 1.25; // late frames, but not for want of time: a stall of the driver
+    ui.app.busy_ = 0.4;
+    ui.app.QueueAudio(chunk);
+    Expect(ui.app.audio_tail_ == loud, "then plays as it is");
+    ui.app.busy_ = 1.25; // the PC manages 80% of full speed
+    ui.app.audio_level_ = 1.0;
+    ui.app.QueueAudio(chunk);
+    Expect(ui.app.audio_tail_.size() == loud.size() / 4u * 5u && ui.app.audio_tail_.front() == 10000 && ui.app.audio_tail_.back() == 10000,
+        "sound slows down with the game instead of stopping in between");
+    ui.app.frame_ratio_ = 1.01;
+    ui.app.QueueAudio(chunk);
+    Expect(ui.app.audio_tail_ == loud, "and small unevenness leaves it alone");
+    ui.app.frame_ratio_ = 1.0;
+    ui.app.settings_.volume = 50;
+    ui.app.QueueAudio(chunk);
+    Expect(ui.app.audio_tail_.front() > 9900 && ui.app.audio_tail_.back() == 5000, "a new volume is reached smoothly");
+    ui.app.FadeOutAudio();
+    Expect(!ui.app.audio_fed_ && ui.app.audio_gain_ == 0.0f, "a pause fades out");
+    ui.app.settings_.volume = 100;
+
+    // The device goes away and another one comes: events from SDL, as when headphones are pulled out.
+    SDL_Event event{};
+    event.type = SDL_AUDIODEVICEREMOVED;
+    event.adevice.which = ui.app.audio_device_;
+    ui.app.HandleEvent(event);
+    Expect(ui.app.audio_device_ == 0, "a device that went away is closed");
+    ui.app.paused_ = false;
+    ui.Frames(1);
+    Expect(ui.app.audio_device_ != 0 && ui.session->kernel().state() == runtime::RuntimeState::Running, "and the game goes on with the next one");
+}
+
+void HighDpi(const fs::path& gba) {
+    g_scale = 2.0f;
+    {
+        Ui ui;
+        Expect(ImGui::GetFontSize() == 34.0f && ui.app.menu_height_ > 40, "text and bars are twice the size at 200%");
+        ui.Shot("dpi200-start");
+        ui.Drop(gba);
+        Expect(ui.WindowSize().first == 240 * 6, "a 3x window has 6x the pixels");
+        SDL_SetWindowSize(ui.app.window_, 1900, 1400);
+        ui.Frames(2);
+        ui.app.OpenSettings(App::Page::General);
+        ui.Frames(3);
+        ui.Shot("dpi200-settings");
+        ui.app.options_.ui_scale = 1.5f; // moved to another screen
+        ui.app.CheckLook();
+        ui.Frames(2);
+        Expect(ImGui::GetFontSize() == 26.0f || ImGui::GetFontSize() == 25.0f, "moving to another screen changes the text size at once");
+        ui.Shot("dpi150-settings");
+    }
+    g_scale = 1.0f;
+}
+
+#ifdef _WIN32
+// `rom` is a copy, with a copy of its real save beside it.
+int RecoverRealSave(const fs::path& rom) {
+    fs::path save = rom;
+    save.replace_extension(".sav");
+    const std::vector<uint8_t> real = Bytes(save);
+    if (real.empty()) {
+        std::cerr << "Recovery needs a nonempty save fixture.\n";
+        return 1;
+    }
+    Ui ui;
+    if (!ui.ready) {
+        return 77;
+    }
+    const bool ds = rom.extension() == ".nds";
+    const auto chip = [&]() -> const std::vector<uint8_t>& {
+        return ds ? ui.session->ds().core().memory().io().card().backup().data()
+                  : ui.session->gba().core().bus().backup().data();
+    };
+    // Both Drop and the confirmation click run three frames. Some games write
+    // to the chip during those frames, so compare with a normal boot.
+    ui.Drop(rom);
+    if (!ui.session) {
+        return 1;
+    }
+    const auto expected = chip();
+    ui.app.CloseGame();
+    Write(save, real);
+    Expect(core::ArchivePreviousSave(save), "the real save goes into the backups");
+    Write(core::VaultFolder(save) / "previous-2.sav", std::vector<uint8_t>(real.begin(), real.begin() + real.size() / 2 + 1));
+    Write(save, std::vector<uint8_t>(real.size(), static_cast<uint8_t>(~real.front())));
+
+    ui.Drop(rom);
+    ui.app.paused_ = true; // Keep the game from regenerating the original before Restore.
+    ui.Room();
+    ui.app.OpenVault(rom);
+    ui.Frames(3);
+    // By content: a game that already wrote its save has moved the backups up by one.
+    int number = 0;
+    int half = 0;
+    for (const auto& row : ui.app.vault_rows_) {
+        number = Bytes(row.entry.path) == real ? row.entry.number : number;
+        half = row.entry.size == real.size() / 2 + 1 ? row.entry.number : half;
+    }
+    const Item* damaged = ui.Find("Save backups", "Restore...###restore" + std::to_string(half));
+    Expect(damaged != nullptr && !damaged->enabled, "half a save is refused");
+    Expect(number != 0, "the real one is listed");
+    Expect(Bytes(save) != real, "recovery starts with different save data");
+    ui.Click("Save backups", "Restore...###restore" + std::to_string(number));
+    ui.Click("Restore save?", "Restore");
+    if (!ui.session) {
+        std::cerr << "Restore did not restart the game.\n";
+        return 1;
+    }
+    Expect(Bytes(save) == real, "it is back, byte for byte");
+    Expect(chip() == expected, "the restarted chip matches a normal boot with the original save");
+    ui.app.paused_ = false;
+    ui.Frames(300);
+    ui.app.CloseGame();
+    std::cout << rom.filename() << ": " << real.size() << " bytes, after playing on "
+              << (Bytes(save) == real ? "unchanged" : "changed by the game") << "\n";
+    return g_failures == 0 ? 0 : 1;
+}
+
+// Opens two games in turn, each played for a moment, and looks at what is left behind.
+int SwitchForLong(int times, const fs::path& first, const fs::path& second) {
+    const auto measure = [] {
+        PROCESS_MEMORY_COUNTERS_EX memory{};
+        GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&memory), sizeof(memory));
+        DWORD handles = 0;
+        GetProcessHandleCount(GetCurrentProcess(), &handles);
+        return std::make_pair(static_cast<double>(memory.PrivateUsage) / (1024.0 * 1024.0), static_cast<int>(handles));
+    };
+    Ui ui;
+    if (!ui.ready) {
+        return 77;
+    }
+    std::pair<double, int> before;
+    const int warm_up = std::min(20, times / 4);
+    for (int i = 0; i < times; ++i) {
+        ui.Drop(i % 2 == 0 ? first : second);
+        ui.Frames(20);
+        Expect(ui.session != nullptr && ui.session->kernel().state() == runtime::RuntimeState::Running, "the game runs");
+        if (i % 2 == 1 && i >= warm_up && before.second == 0) {
+            before = measure();
+        }
+    }
+    const auto after = measure();
+    std::cout << times << " switches: private memory " << before.first << " -> " << after.first << " MiB, handles " << before.second
+              << " -> " << after.second << "\n";
+    Expect(after.first - before.first < 8.0 && after.second - before.second < 30, "memory and handles stay level");
+    return g_failures == 0 ? 0 : 1;
+}
+#endif
+
+} // namespace
+
+int main(int argc, char** argv) {
+    if (argc < 2) {
+        std::cerr << "usage: emugbds_ui_tests <fixture folder> [folder for screenshots]\n";
+        return 1;
+    }
+    SDL_SetMainReady();
+    SDL_setenv("SDL_AUDIODRIVER", "dummy", 1);
+#ifdef _WIN32
+    const bool recover = argc == 3 && std::string(argv[1]) == "--recover";
+    if (recover || (argc == 5 && std::string(argv[1]) == "--switch")) {
+        // Copies: the games write their saves next to them.
+        g_home = fs::temp_directory_path() / ("emugbds-switch-" + std::to_string(GetCurrentProcessId()));
+        fs::create_directories(g_home);
+        const auto copy = [](const fs::path& rom, const char* name) {
+            const fs::path to = g_home / (name + rom.extension().string());
+            fs::copy_file(rom, to);
+            return to;
+        };
+        int result = 0;
+        if (recover) {
+            fs::copy_file(fs::path(argv[2]).replace_extension(".sav"), g_home / "game.sav");
+        }
+        const fs::path first = copy(argv[recover ? 2 : 3], recover ? "game" : "game0");
+        const fs::path second = recover ? fs::path() : copy(argv[4], "game1");
+        const fs::path before = fs::current_path();
+        fs::current_path(g_home); // so a bios folder in the working directory, and its firmware save, stay out of it
+        result = recover ? RecoverRealSave(first) : SwitchForLong(std::max(8, std::atoi(argv[2])), first, second);
+        fs::current_path(before);
+        std::error_code error;
+        fs::remove_all(g_home, error);
+        return result;
+    }
+#endif
+    if (argc > 2) {
+        g_shots = fs::absolute(argv[2]);
+        fs::create_directories(g_shots);
+    }
+    const fs::path root = fs::temp_directory_path() / ("emugbds-ui-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    const fs::path roms = root / "roms";
+    fs::create_directories(roms);
+    for (const char* name : {"ui.gba", "ui.nds", "gba_bios.bin"}) {
+        fs::copy_file(fs::path(argv[1]) / name, roms / name);
+    }
+    fs::copy_file(roms / "ui.gba", roms / "other.gba");
+    g_home = root / "app";
+    fs::create_directories(g_home);
+    const fs::path before = fs::current_path();
+    fs::current_path(g_home); // not where a bios folder may be
+
+    int result = 0;
+    if (Ui probe; !probe.ready) {
+        std::cerr << "skipped: no window with OpenGL 3 here\n";
+        result = 77;
+    }
+    fs::remove(g_home / "emugbds.ini");
+    if (result == 0) {
+        const std::array<std::pair<const char*, std::function<void()>>, 12> tests = {{
+            {"start_page_and_migration", [&] { StartPageAndMigration(roms / "ui.gba"); }},
+            {"start_page_look", [&] { StartPageLook(roms / "ui.gba"); }},
+            {"save_states", [&] { SaveStates(roms / "ui.gba", roms / "other.gba"); }},
+            {"per_game_settings", [&] { PerGameSettings(roms / "ui.gba", roms / "other.gba"); }},
+            {"settings_pages", [&] { SettingsPages(roms / "ui.gba"); }},
+            {"ds_and_menus", [&] { DsAndMenus(roms / "ui.nds"); }},
+            {"vault", [&] { Vault(roms / "ui.gba"); }},
+            {"safe_switching", [&] { SafeSwitching(roms / "ui.gba", roms / "ui.nds"); }},
+            {"shortcuts_and_layout", [&] { ShortcutsAndLayout(roms / "ui.gba", roms / "ui.nds"); }},
+            {"sound", [&] { Sound(roms / "ui.gba"); }},
+            {"fewer_pictures", [&] { FewerPictures(roms / "ui.nds"); }},
+            {"high_dpi", [&] { HighDpi(roms / "ui.gba"); }},
+        }};
+        for (const auto& [name, run] : tests) {
+            std::cout << "[ RUN ] " << name << std::endl;
+            run();
+        }
+        bool leftovers = false;
+        for (const auto& entry : fs::recursive_directory_iterator(root)) {
+            leftovers |= entry.path().extension() == ".tmp";
+        }
+        Expect(!leftovers, "no temporary files are left behind");
+        std::cout << (g_failures == 0 ? "All UI tests passed.\n" : std::to_string(g_failures) + " UI check(s) failed.\n");
+        result = g_failures == 0 ? 0 : 1;
+    }
+    std::error_code error;
+    fs::current_path(before, error);
+    fs::remove_all(root, error);
+    return result;
+}

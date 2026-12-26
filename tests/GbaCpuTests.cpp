@@ -1,0 +1,728 @@
+#include "TestSupport.h"
+
+namespace emugbds::tests {
+namespace {
+
+void TestIngbaCpuFiqBanking(TestContext& t) {
+    const auto dir = MakeTempRoot() / "ingba-cpu-fiq-banking";
+    std::filesystem::create_directories(dir);
+    const auto gba_rom = dir / "fiq_banking.gba";
+
+    constexpr uint32_t kSystemMode = 0x1Fu;
+    constexpr uint32_t kFiqMode = 0x11u;
+    constexpr uint32_t kLiteralBase = 0x60u;
+
+    std::vector<uint8_t> rom = BuildSyntheticGbaRom();
+    auto write_ldr = [&](uint32_t address, uint32_t rd, uint32_t literal_address) {
+        WriteWordLe(rom, address, EncodeLdrLiteralAt(rd, address, literal_address));
+    };
+
+    write_ldr(0x00u, 0u, kLiteralBase + 0x00u);
+    WriteWordLe(rom, 0x04u, EncodeMsrCpsrControl(0u));
+    write_ldr(0x08u, 8u, kLiteralBase + 0x04u);
+    write_ldr(0x0Cu, 9u, kLiteralBase + 0x08u);
+    write_ldr(0x10u, 10u, kLiteralBase + 0x0Cu);
+    write_ldr(0x14u, 11u, kLiteralBase + 0x10u);
+    write_ldr(0x18u, 12u, kLiteralBase + 0x14u);
+    write_ldr(0x1Cu, 13u, kLiteralBase + 0x18u);
+    write_ldr(0x20u, 14u, kLiteralBase + 0x1Cu);
+    write_ldr(0x24u, 0u, kLiteralBase + 0x20u);
+    WriteWordLe(rom, 0x28u, EncodeMsrCpsrControl(0u));
+    write_ldr(0x2Cu, 8u, kLiteralBase + 0x24u);
+    write_ldr(0x30u, 9u, kLiteralBase + 0x28u);
+    write_ldr(0x34u, 10u, kLiteralBase + 0x2Cu);
+    write_ldr(0x38u, 11u, kLiteralBase + 0x30u);
+    write_ldr(0x3Cu, 12u, kLiteralBase + 0x34u);
+    write_ldr(0x40u, 13u, kLiteralBase + 0x38u);
+    write_ldr(0x44u, 14u, kLiteralBase + 0x3Cu);
+    write_ldr(0x48u, 0u, kLiteralBase + 0x40u);
+    WriteWordLe(rom, 0x4Cu, EncodeMsrCpsrControl(0u));
+    WriteWordLe(rom, 0x50u, EncodeBranchRelativeWords(-2));
+
+    WriteWordLe(rom, kLiteralBase + 0x00u, kSystemMode);
+    WriteWordLe(rom, kLiteralBase + 0x04u, 0x11111111u);
+    WriteWordLe(rom, kLiteralBase + 0x08u, 0x22222222u);
+    WriteWordLe(rom, kLiteralBase + 0x0Cu, 0x33333333u);
+    WriteWordLe(rom, kLiteralBase + 0x10u, 0x44444444u);
+    WriteWordLe(rom, kLiteralBase + 0x14u, 0x55555555u);
+    WriteWordLe(rom, kLiteralBase + 0x18u, 0x02001000u);
+    WriteWordLe(rom, kLiteralBase + 0x1Cu, 0x08000100u);
+    WriteWordLe(rom, kLiteralBase + 0x20u, kFiqMode);
+    WriteWordLe(rom, kLiteralBase + 0x24u, 0xAAAAAAAAu);
+    WriteWordLe(rom, kLiteralBase + 0x28u, 0xBBBBBBBBu);
+    WriteWordLe(rom, kLiteralBase + 0x2Cu, 0xCCCCCCCCu);
+    WriteWordLe(rom, kLiteralBase + 0x30u, 0xDDDDDDDDu);
+    WriteWordLe(rom, kLiteralBase + 0x34u, 0xEEEEEEEEu);
+    WriteWordLe(rom, kLiteralBase + 0x38u, 0x02002000u);
+    WriteWordLe(rom, kLiteralBase + 0x3Cu, 0x08000200u);
+    WriteWordLe(rom, kLiteralBase + 0x40u, kSystemMode);
+    WriteFile(gba_rom, rom);
+
+    emugbds::ingba::Core core;
+    std::string error;
+    t.Expect(core.Initialize(error), "ingba FIQ banking core initializes");
+    error.clear();
+    t.Expect(core.LoadRom(gba_rom, error), "ingba FIQ banking core loads ROM");
+    error.clear();
+    t.Expect(core.RunFrame(error), "ingba FIQ banking core runs frame");
+
+    t.Expect((core.cpu().cpsr & 0x1Fu) == kSystemMode, "FIQ banking program returns to System mode");
+    t.Expect(core.cpu().r[8] == 0x11111111u, "FIQ preserves shared r8");
+    t.Expect(core.cpu().r[9] == 0x22222222u, "FIQ preserves shared r9");
+    t.Expect(core.cpu().r[10] == 0x33333333u, "FIQ preserves shared r10");
+    t.Expect(core.cpu().r[11] == 0x44444444u, "FIQ preserves shared r11");
+    t.Expect(core.cpu().r[12] == 0x55555555u, "FIQ preserves shared r12");
+    t.Expect(core.cpu().r[13] == 0x02001000u, "FIQ preserves System SP");
+    t.Expect(core.cpu().r[14] == 0x08000100u, "FIQ preserves System LR");
+    t.Expect(core.cpu().banked_r8_r14_fiq[0] == 0xAAAAAAAAu, "FIQ keeps banked r8");
+    t.Expect(core.cpu().banked_r8_r14_fiq[6] == 0x08000200u, "FIQ keeps banked LR");
+}
+
+void TestIngbaFiqUserBankTransfers(TestContext& t) {
+    const auto dir = MakeTempRoot() / "ingba-fiq-user-transfers";
+    std::filesystem::create_directories(dir);
+    const auto gba_rom = dir / "fiq_user_transfers.gba";
+
+    constexpr uint32_t kLiteralBase = 0x100u;
+    constexpr uint32_t kUserValuesOffset = 0x10u;
+    constexpr uint32_t kFiqValuesOffset = 0x2Cu;
+    constexpr uint32_t kNewValuesOffset = 0x48u;
+    constexpr uint32_t kUserRegisterList = 0x7F00u; // r8-r14
+    constexpr uint32_t kLowRegisterList = 0x00FEu;  // r1-r7
+
+    std::vector<uint8_t> rom = BuildSyntheticGbaRom();
+    auto write_ldr = [&](uint32_t address, uint32_t rd, uint32_t literal_address) {
+        WriteWordLe(rom, address, EncodeLdrLiteralAt(rd, address, literal_address));
+    };
+
+    write_ldr(0x00u, 1u, kLiteralBase + 0x00u);
+    WriteWordLe(rom, 0x04u, EncodeMsrCpsrControl(1u));
+    write_ldr(0x08u, 0u, kLiteralBase + 0x04u);
+    write_ldr(0x0Cu, 8u, kLiteralBase + kUserValuesOffset + 0x00u);
+    write_ldr(0x10u, 9u, kLiteralBase + kUserValuesOffset + 0x04u);
+    write_ldr(0x14u, 10u, kLiteralBase + kUserValuesOffset + 0x08u);
+    write_ldr(0x18u, 11u, kLiteralBase + kUserValuesOffset + 0x0Cu);
+    write_ldr(0x1Cu, 12u, kLiteralBase + kUserValuesOffset + 0x10u);
+    write_ldr(0x20u, 13u, kLiteralBase + kUserValuesOffset + 0x14u);
+    write_ldr(0x24u, 14u, kLiteralBase + kUserValuesOffset + 0x18u);
+    write_ldr(0x28u, 1u, kLiteralBase + 0x08u);
+    WriteWordLe(rom, 0x2Cu, EncodeMsrCpsrControl(1u));
+    write_ldr(0x30u, 8u, kLiteralBase + kFiqValuesOffset + 0x00u);
+    write_ldr(0x34u, 9u, kLiteralBase + kFiqValuesOffset + 0x04u);
+    write_ldr(0x38u, 10u, kLiteralBase + kFiqValuesOffset + 0x08u);
+    write_ldr(0x3Cu, 11u, kLiteralBase + kFiqValuesOffset + 0x0Cu);
+    write_ldr(0x40u, 12u, kLiteralBase + kFiqValuesOffset + 0x10u);
+    write_ldr(0x44u, 13u, kLiteralBase + kFiqValuesOffset + 0x14u);
+    write_ldr(0x48u, 14u, kLiteralBase + kFiqValuesOffset + 0x18u);
+    WriteWordLe(rom, 0x4Cu, EncodeStmiaUser(0u, kUserRegisterList));
+    WriteWordLe(rom, 0x50u, EncodeLdmiaNoWriteback(0u, kLowRegisterList));
+    WriteWordLe(rom, 0x54u, EncodeStrReg(7u, 0u, 0x1Cu)); // Preserve STM^'s observed r14.
+    write_ldr(0x58u, 1u, kLiteralBase + kNewValuesOffset + 0x00u);
+    write_ldr(0x5Cu, 2u, kLiteralBase + kNewValuesOffset + 0x04u);
+    write_ldr(0x60u, 3u, kLiteralBase + kNewValuesOffset + 0x08u);
+    write_ldr(0x64u, 4u, kLiteralBase + kNewValuesOffset + 0x0Cu);
+    write_ldr(0x68u, 5u, kLiteralBase + kNewValuesOffset + 0x10u);
+    write_ldr(0x6Cu, 6u, kLiteralBase + kNewValuesOffset + 0x14u);
+    write_ldr(0x70u, 7u, kLiteralBase + kNewValuesOffset + 0x18u);
+    WriteWordLe(rom, 0x74u, EncodeStmiaNoWriteback(0u, kLowRegisterList));
+    WriteWordLe(rom, 0x78u, EncodeLdmiaUser(0u, kUserRegisterList));
+    write_ldr(0x7Cu, 1u, kLiteralBase + 0x00u);
+    WriteWordLe(rom, 0x80u, EncodeMsrCpsrControl(1u));
+    write_ldr(0x84u, 1u, kLiteralBase + 0x0Cu);
+    WriteWordLe(rom, 0x88u, EncodeLdrReg(0u, 1u, 0u));
+    WriteWordLe(rom, 0x8Cu, EncodeBranchRelativeWords(-2));
+
+    WriteWordLe(rom, kLiteralBase + 0x00u, 0x0000001Fu); // System mode.
+    WriteWordLe(rom, kLiteralBase + 0x04u, 0x02000020u); // Transfer base.
+    WriteWordLe(rom, kLiteralBase + 0x08u, 0x00000011u); // FIQ mode.
+    WriteWordLe(rom, kLiteralBase + 0x0Cu, 0x0200003Cu); // STM^ observation marker.
+    WriteWordLe(rom, kLiteralBase + kUserValuesOffset + 0x00u, 0x11111111u);
+    WriteWordLe(rom, kLiteralBase + kUserValuesOffset + 0x04u, 0x22222222u);
+    WriteWordLe(rom, kLiteralBase + kUserValuesOffset + 0x08u, 0x33333333u);
+    WriteWordLe(rom, kLiteralBase + kUserValuesOffset + 0x0Cu, 0x44444444u);
+    WriteWordLe(rom, kLiteralBase + kUserValuesOffset + 0x10u, 0x55555555u);
+    WriteWordLe(rom, kLiteralBase + kUserValuesOffset + 0x14u, 0x02001000u);
+    WriteWordLe(rom, kLiteralBase + kUserValuesOffset + 0x18u, 0x08000100u);
+    WriteWordLe(rom, kLiteralBase + kFiqValuesOffset + 0x00u, 0xAAAAAAAAu);
+    WriteWordLe(rom, kLiteralBase + kFiqValuesOffset + 0x04u, 0xBBBBBBBBu);
+    WriteWordLe(rom, kLiteralBase + kFiqValuesOffset + 0x08u, 0xCCCCCCCCu);
+    WriteWordLe(rom, kLiteralBase + kFiqValuesOffset + 0x0Cu, 0xDDDDDDDDu);
+    WriteWordLe(rom, kLiteralBase + kFiqValuesOffset + 0x10u, 0xEEEEEEEEu);
+    WriteWordLe(rom, kLiteralBase + kFiqValuesOffset + 0x14u, 0x02002000u);
+    WriteWordLe(rom, kLiteralBase + kFiqValuesOffset + 0x18u, 0x08000200u);
+    WriteWordLe(rom, kLiteralBase + kNewValuesOffset + 0x00u, 0x12121212u);
+    WriteWordLe(rom, kLiteralBase + kNewValuesOffset + 0x04u, 0x23232323u);
+    WriteWordLe(rom, kLiteralBase + kNewValuesOffset + 0x08u, 0x34343434u);
+    WriteWordLe(rom, kLiteralBase + kNewValuesOffset + 0x0Cu, 0x45454545u);
+    WriteWordLe(rom, kLiteralBase + kNewValuesOffset + 0x10u, 0x56565656u);
+    WriteWordLe(rom, kLiteralBase + kNewValuesOffset + 0x14u, 0x02003000u);
+    WriteWordLe(rom, kLiteralBase + kNewValuesOffset + 0x18u, 0x08000300u);
+    WriteFile(gba_rom, rom);
+
+    emugbds::ingba::Core core;
+    std::string error;
+    t.Expect(core.Initialize(error), "ingba FIQ user-transfer core initializes");
+    error.clear();
+    t.Expect(core.LoadRom(gba_rom, error), "ingba FIQ user-transfer core loads ROM");
+    error.clear();
+    t.Expect(core.RunFrame(error), "ingba FIQ user-transfer core runs frame");
+
+    t.Expect((core.cpu().cpsr & 0x1Fu) == 0x1Fu, "FIQ user-transfer program returns to System mode");
+    t.Expect(core.cpu().r[0] == 0x08000100u, "STM^ reads the User-bank LR while in FIQ");
+    t.Expect(core.cpu().r[8] == 0x12121212u, "LDM^ writes the shared/User r8");
+    t.Expect(core.cpu().r[9] == 0x23232323u, "LDM^ writes the shared/User r9");
+    t.Expect(core.cpu().r[10] == 0x34343434u, "LDM^ writes the shared/User r10");
+    t.Expect(core.cpu().r[11] == 0x45454545u, "LDM^ writes the shared/User r11");
+    t.Expect(core.cpu().r[12] == 0x56565656u, "LDM^ writes the shared/User r12");
+    t.Expect(core.cpu().r[13] == 0x02003000u, "LDM^ writes the User-bank SP");
+    t.Expect(core.cpu().r[14] == 0x08000300u, "LDM^ writes the User-bank LR");
+    t.Expect(core.cpu().banked_r8_r14_fiq[0] == 0xAAAAAAAAu, "LDM^ leaves active FIQ r8 untouched");
+}
+
+void TestIngbaIrqReturnsToThumb(TestContext& t) {
+    const auto dir = MakeTempRoot() / "ingba-irq-thumb-return";
+    std::filesystem::create_directories(dir);
+    const auto gba_rom = dir / "irq_thumb_return.gba";
+
+    constexpr uint32_t kLiteralBase = 0xC0u;
+    std::vector<uint8_t> rom = BuildSyntheticGbaRom();
+    auto write_ldr = [&](uint32_t address, uint32_t rd, uint32_t literal_address) {
+        WriteWordLe(rom, address, EncodeLdrLiteralAt(rd, address, literal_address));
+    };
+
+    write_ldr(0x00u, 0u, kLiteralBase + 0x00u);
+    WriteWordLe(rom, 0x04u, EncodeMsrCpsrControl(0u));
+    write_ldr(0x08u, 0u, kLiteralBase + 0x04u);
+    write_ldr(0x0Cu, 1u, kLiteralBase + 0x08u);
+    WriteWordLe(rom, 0x10u, EncodeStrReg(0u, 1u, 0u));
+    write_ldr(0x14u, 1u, kLiteralBase + 0x0Cu);
+    WriteWordLe(rom, 0x18u, EncodeMovImm(0u, 1u));
+    WriteWordLe(rom, 0x1Cu, EncodeStrReg(0u, 1u, 0u));
+    write_ldr(0x20u, 1u, kLiteralBase + 0x10u);
+    WriteWordLe(rom, 0x24u, EncodeStrReg(0u, 1u, 0u));
+    write_ldr(0x28u, 1u, kLiteralBase + 0x14u);
+    WriteWordLe(rom, 0x2Cu, EncodeMovImm(0u, 8u));
+    WriteWordLe(rom, 0x30u, EncodeStrReg(0u, 1u, 0u));
+    write_ldr(0x34u, 0u, kLiteralBase + 0x1Cu);
+    WriteWordLe(rom, 0x38u, EncodeArmBx(0u));
+
+    write_ldr(0x40u, 1u, kLiteralBase + 0x18u);
+    WriteWordLe(rom, 0x44u, EncodeLdrhImm(5u, 1u, 2u));
+    WriteWordLe(rom, 0x48u, EncodeMovImm(0u, 1u));
+    WriteWordLe(rom, 0x4Cu, EncodeStrhImm(0u, 1u, 2u));
+    WriteWordLe(rom, 0x50u, EncodeMovImm(4u, 0x77u));
+    WriteWordLe(rom, 0x54u, EncodeArmBx(14u));
+
+    WriteLe16(rom, 0x80u, EncodeThumbSwi(0x02u));
+    WriteLe16(rom, 0x82u, EncodeThumbBRelative(-2));
+
+    WriteWordLe(rom, kLiteralBase + 0x00u, 0x0000001Fu); // System mode, IRQ enabled.
+    WriteWordLe(rom, kLiteralBase + 0x04u, 0x08000040u); // ARM IRQ callback in ROM.
+    WriteWordLe(rom, kLiteralBase + 0x08u, 0x03007FFCu); // IRQ callback slot.
+    WriteWordLe(rom, kLiteralBase + 0x0Cu, 0x04000200u); // IE.
+    WriteWordLe(rom, kLiteralBase + 0x10u, 0x04000208u); // IME.
+    WriteWordLe(rom, kLiteralBase + 0x14u, 0x04000004u); // DISPSTAT.
+    WriteWordLe(rom, kLiteralBase + 0x18u, 0x04000200u); // IE/IF base for handler.
+    WriteWordLe(rom, kLiteralBase + 0x1Cu, 0x08000081u); // Thumb entry in ROM.
+    WriteFile(gba_rom, rom);
+
+    emugbds::ingba::Core core;
+    std::string error;
+    t.Expect(core.Initialize(error), "ingba Thumb IRQ return core initializes");
+    error.clear();
+    t.Expect(core.LoadRom(gba_rom, error), "ingba Thumb IRQ return core loads ROM");
+    error.clear();
+    t.Expect(core.RunFrame(error), "ingba Thumb IRQ return core runs frame");
+
+    t.Expect(core.cpu().r[4] == 0x77u, "IRQ handler runs while interrupted code was Thumb");
+    t.Expect(core.cpu().r[5] == 0x0001u, "Thumb-origin IRQ handler observes IF");
+    t.Expect((core.cpu().cpsr & (1u << 5u)) != 0u, "IRQ return restores Thumb state");
+    t.Expect(core.cpu().r[15] == 0x08000082u, "IRQ return preserves Thumb PC bit alignment");
+    t.Expect(core.iflags() == 0u, "Thumb-origin IRQ is acknowledged by the handler");
+}
+
+void TestIngbaMultiplyInstruction(TestContext& t) {
+    const auto dir = MakeTempRoot() / "ingba-multiply";
+    std::filesystem::create_directories(dir);
+    const auto gba_rom = dir / "mul.gba";
+
+    std::vector<uint32_t> words = {
+        EncodeMovImm(1, 6),
+        EncodeMovImm(2, 7),
+        EncodeMul(0, 1, 2),
+        EncodeBranchRelativeWords(-2),
+    };
+    WriteFile(gba_rom, BuildProgramGbaRom(words));
+
+    emugbds::ingba::Core core;
+    std::string error;
+    t.Expect(core.Initialize(error), "ingba multiply core initializes");
+    error.clear();
+    t.Expect(core.LoadRom(gba_rom, error), "ingba multiply core loads ROM");
+    error.clear();
+    t.Expect(core.RunFrame(error), "ingba multiply core runs frame");
+    t.Expect(core.cpu().r[0] == 42u, "ingba multiply writes expected result");
+    t.Expect(core.unsupported_arm_stats().multiply == 0u, "ingba multiply handled without unsupported multiply class");
+}
+
+void TestIngbaBlockTransferInstruction(TestContext& t) {
+    const auto dir = MakeTempRoot() / "ingba-block-transfer";
+    std::filesystem::create_directories(dir);
+    const auto gba_rom = dir / "block.gba";
+
+    std::vector<uint32_t> words = {
+        EncodeLdrLiteral(4, 0x24),      // r4 = [pc + 0x24] -> 0x2C literal
+        EncodeMovImm(0, 1),
+        EncodeMovImm(1, 2),
+        EncodeMovImm(2, 3),
+        EncodeStmiaWriteback(4, 0x0007), // store r0-r2
+        EncodeMovImm(0, 0),
+        EncodeMovImm(1, 0),
+        EncodeMovImm(2, 0),
+        EncodeSubImm(4, 4, 12),
+        EncodeLdmiaWriteback(4, 0x0007), // load r0-r2
+        EncodeBranchRelativeWords(-2),
+    };
+
+    std::vector<uint8_t> rom = BuildProgramGbaRom(words);
+    WriteWordLe(rom, 0x2Cu, 0x02000020u);
+    WriteFile(gba_rom, rom);
+
+    emugbds::ingba::Core core;
+    std::string error;
+    t.Expect(core.Initialize(error), "ingba block-transfer core initializes");
+    error.clear();
+    t.Expect(core.LoadRom(gba_rom, error), "ingba block-transfer core loads ROM");
+    error.clear();
+    t.Expect(core.RunFrame(error), "ingba block-transfer core runs frame");
+    t.Expect(core.cpu().r[0] == 1u, "ingba LDM restores r0");
+    t.Expect(core.cpu().r[1] == 2u, "ingba LDM restores r1");
+    t.Expect(core.cpu().r[2] == 3u, "ingba LDM restores r2");
+    t.Expect(core.unsupported_arm_stats().block_transfer == 0u, "ingba block transfer handled without unsupported class");
+}
+
+void TestIngbaArmHalfwordTransfer(TestContext& t) {
+    const auto dir = MakeTempRoot() / "ingba-arm-halfword";
+    std::filesystem::create_directories(dir);
+    const auto gba_rom = dir / "arm_halfword.gba";
+
+    std::vector<uint32_t> words = {
+        EncodeLdrLiteral(4, 0x18), // 0x20: base pointer
+        EncodeLdrLiteral(0, 0x18), // 0x24: value 0x1234
+        EncodeStrhImm(0, 4, 0),
+        EncodeLdrhImm(1, 4, 0),
+        EncodeLdrsbImm(2, 4, 1),
+        EncodeLdrshImm(3, 4, 0),
+        EncodeBranchRelativeWords(-2),
+    };
+
+    std::vector<uint8_t> rom = BuildProgramGbaRom(words);
+    WriteWordLe(rom, 0x20u, 0x02000020u);
+    WriteWordLe(rom, 0x24u, 0x00001234u);
+    WriteFile(gba_rom, rom);
+
+    emugbds::ingba::Core core;
+    std::string error;
+    t.Expect(core.Initialize(error), "ingba halfword core initializes");
+    error.clear();
+    t.Expect(core.LoadRom(gba_rom, error), "ingba halfword core loads ROM");
+    error.clear();
+    t.Expect(core.RunFrame(error), "ingba halfword core runs frame");
+    t.Expect(core.cpu().r[1] == 0x00001234u, "ingba LDRH loads expected halfword");
+    t.Expect(core.cpu().r[2] == 0x00000012u, "ingba LDRSB sign-extends expected byte");
+    t.Expect(core.cpu().r[3] == 0x00001234u, "ingba LDRSH sign-extends expected halfword");
+}
+
+void TestIngbaSwiCpuSetInstruction(TestContext& t) {
+    const auto dir = MakeTempRoot() / "ingba-swi-cpuset";
+    std::filesystem::create_directories(dir);
+    const auto gba_rom = dir / "swi_cpuset.gba";
+
+    std::vector<uint32_t> words = {
+        EncodeLdrLiteral(0, 0x18), // src ptr at 0x20
+        EncodeLdrLiteral(1, 0x18), // dst ptr at 0x24
+        EncodeLdrLiteral(2, 0x18), // control at 0x28
+        EncodeSwi(0x0B),           // CpuSet
+        EncodeLdrReg(3, 1, 0),
+        EncodeBranchRelativeWords(-2),
+    };
+
+    std::vector<uint8_t> rom = BuildProgramGbaRom(words);
+    WriteWordLe(rom, 0x20u, 0x08000040u); // source address (ROM)
+    WriteWordLe(rom, 0x24u, 0x02000020u); // destination address (EWRAM)
+    WriteWordLe(rom, 0x28u, 0x04000001u); // 32-bit copy count=1
+    WriteWordLe(rom, 0x40u, 0x12345678u); // source word
+    WriteFile(gba_rom, rom);
+
+    emugbds::ingba::Core core;
+    std::string error;
+    t.Expect(core.Initialize(error), "ingba SWI core initializes");
+    error.clear();
+    t.Expect(core.LoadRom(gba_rom, error), "ingba SWI core loads ROM");
+    error.clear();
+    t.Expect(core.RunFrame(error), "ingba SWI core runs frame");
+    t.Expect(core.cpu().r[3] == 0x12345678u, "ingba CpuSet SWI copied expected value");
+    t.Expect(core.unsupported_arm_stats().software_interrupt == 0u, "ingba SWI class handled for CpuSet");
+
+    // CpuFastSet counts words too, rounded up to 8: 9 words copy 16, not 72.
+    WriteWordLe(rom, 0x0Cu, EncodeSwi(0x0C));
+    WriteWordLe(rom, 0x28u, 9u);
+    WriteFile(gba_rom, rom);
+    emugbds::ingba::Core fast;
+    t.Expect(fast.Initialize(error) && fast.LoadRom(gba_rom, error) && fast.RunFrame(error), "the CpuFastSet program runs");
+    t.Expect(fast.bus().Read32(0x02000020u + 15u * 4u) == fast.bus().Read32(0x08000040u + 15u * 4u) &&
+        fast.bus().Read32(0x02000020u + 15u * 4u) != 0u && fast.bus().Read32(0x02000020u + 16u * 4u) == 0u,
+        "CpuFastSet copies its word count rounded up to 8 words");
+}
+
+void TestIngbaUnsupportedSwiClassCounter(TestContext& t) {
+    const auto dir = MakeTempRoot() / "ingba-swi-unsupported";
+    std::filesystem::create_directories(dir);
+    const auto gba_rom = dir / "swi_bad.gba";
+
+    std::vector<uint32_t> words = {
+        EncodeSwi(0xFE),
+        EncodeBranchRelativeWords(-3), // branch back to SWI instruction at 0x00
+    };
+    WriteFile(gba_rom, BuildProgramGbaRom(words));
+
+    emugbds::ingba::Core core;
+    std::string error;
+    t.Expect(core.Initialize(error), "ingba unsupported SWI core initializes");
+    error.clear();
+    t.Expect(core.LoadRom(gba_rom, error), "ingba unsupported SWI core loads ROM");
+    error.clear();
+    t.Expect(core.RunFrame(error), "ingba unsupported SWI core still runs one frame below halt threshold");
+    t.Expect(core.unsupported_arm_stats().software_interrupt > 0u, "ingba unsupported SWI increments software interrupt class counter");
+    t.Expect(core.unsupported_arm_stats().generic == 0u, "ingba unsupported SWI does not pollute generic unsupported class");
+}
+
+void TestIngbaSwiLz77UnCompWram(TestContext& t) {
+    const auto dir = MakeTempRoot() / "ingba-swi-lz77";
+    std::filesystem::create_directories(dir);
+    const auto gba_rom = dir / "swi_lz77.gba";
+
+    std::vector<uint32_t> words = {
+        EncodeLdrLiteral(0, 0x18), // src @0x20
+        EncodeLdrLiteral(1, 0x18), // dst @0x24
+        EncodeSwi(0x11),           // LZ77UnCompWram
+        EncodeLdrReg(2, 1, 0),
+        EncodeBranchRelativeWords(-2),
+    };
+
+    std::vector<uint8_t> rom = BuildProgramGbaRom(words);
+    WriteWordLe(rom, 0x20u, 0x08000040u);
+    WriteWordLe(rom, 0x24u, 0x02000020u);
+    WriteWordLe(rom, 0x40u, 0x00000410u); // type=0x10, size=4
+    rom[0x44u] = 0x00u;                   // 8 literal bytes flag
+    rom[0x45u] = 0x12u;
+    rom[0x46u] = 0x34u;
+    rom[0x47u] = 0x56u;
+    rom[0x48u] = 0x78u;
+    WriteFile(gba_rom, rom);
+
+    emugbds::ingba::Core core;
+    std::string error;
+    t.Expect(core.Initialize(error), "ingba lz77 SWI core initializes");
+    error.clear();
+    t.Expect(core.LoadRom(gba_rom, error), "ingba lz77 SWI core loads ROM");
+    error.clear();
+    t.Expect(core.RunFrame(error), "ingba lz77 SWI core runs frame");
+    t.Expect(core.cpu().r[2] == 0x78563412u, "ingba LZ77UnCompWram SWI decompresses expected bytes");
+}
+
+void TestIngbaSwiRlUnCompWram(TestContext& t) {
+    const auto dir = MakeTempRoot() / "ingba-swi-rl";
+    std::filesystem::create_directories(dir);
+    const auto gba_rom = dir / "swi_rl.gba";
+
+    std::vector<uint32_t> words = {
+        EncodeLdrLiteral(0, 0x18), // src @0x20
+        EncodeLdrLiteral(1, 0x18), // dst @0x24
+        EncodeSwi(0x14),           // RLUnCompWram
+        EncodeLdrReg(2, 1, 0),
+        EncodeBranchRelativeWords(-2),
+    };
+
+    std::vector<uint8_t> rom = BuildProgramGbaRom(words);
+    WriteWordLe(rom, 0x20u, 0x08000040u);
+    WriteWordLe(rom, 0x24u, 0x02000020u);
+    WriteWordLe(rom, 0x40u, 0x00000430u); // type=0x30, size=4
+    rom[0x44u] = 0x03u;                   // raw run, count=(3+1)=4
+    rom[0x45u] = 0x9Au;
+    rom[0x46u] = 0xBCu;
+    rom[0x47u] = 0xDEu;
+    rom[0x48u] = 0xF0u;
+    WriteFile(gba_rom, rom);
+
+    emugbds::ingba::Core core;
+    std::string error;
+    t.Expect(core.Initialize(error), "ingba rl SWI core initializes");
+    error.clear();
+    t.Expect(core.LoadRom(gba_rom, error), "ingba rl SWI core loads ROM");
+    error.clear();
+    t.Expect(core.RunFrame(error), "ingba rl SWI core runs frame");
+    t.Expect(core.cpu().r[2] == 0xF0DEBC9Au, "ingba RLUnCompWram SWI decompresses expected bytes");
+}
+
+void TestIngbaSwiBgAffineSet(TestContext& t) {
+    const auto dir = MakeTempRoot() / "ingba-swi-bgaffine";
+    std::filesystem::create_directories(dir);
+    const auto gba_rom = dir / "swi_bgaffine.gba";
+
+    std::vector<uint32_t> words = {
+        EncodeLdrLiteral(0, 0x18), // src @0x20
+        EncodeLdrLiteral(1, 0x18), // dst @0x24
+        EncodeMovImm(2, 1),        // count=1
+        EncodeSwi(0x0E),           // BgAffineSet
+        EncodeLdrReg(3, 1, 0),     // read pa/pb
+        EncodeBranchRelativeWords(-2),
+    };
+
+    std::vector<uint8_t> rom = BuildProgramGbaRom(words);
+    WriteWordLe(rom, 0x20u, 0x08000040u);
+    WriteWordLe(rom, 0x24u, 0x02000020u);
+    WriteWordLe(rom, 0x40u, 0x00000000u); // tex_x
+    WriteWordLe(rom, 0x44u, 0x00000000u); // tex_y
+    WriteLe16(rom, 0x48u, 0x0000u);       // disp_x
+    WriteLe16(rom, 0x4Au, 0x0000u);       // disp_y
+    WriteLe16(rom, 0x4Cu, 0x0100u);       // scale_x = 1.0
+    WriteLe16(rom, 0x4Eu, 0x0100u);       // scale_y = 1.0
+    WriteLe16(rom, 0x50u, 0x0000u);       // angle
+    WriteLe16(rom, 0x52u, 0x0000u);       // padding
+    WriteFile(gba_rom, rom);
+
+    emugbds::ingba::Core core;
+    std::string error;
+    t.Expect(core.Initialize(error), "ingba BgAffineSet SWI core initializes");
+    error.clear();
+    t.Expect(core.LoadRom(gba_rom, error), "ingba BgAffineSet SWI core loads ROM");
+    error.clear();
+    t.Expect(core.RunFrame(error), "ingba BgAffineSet SWI core runs frame");
+    t.Expect(core.cpu().r[3] == 0x00000100u, "ingba BgAffineSet writes identity matrix pa/pb");
+}
+
+void TestIngbaThumbAluAndBranch(TestContext& t) {
+    const auto dir = MakeTempRoot() / "ingba-thumb-alu";
+    std::filesystem::create_directories(dir);
+    const auto gba_rom = dir / "thumb_alu.gba";
+
+    std::vector<uint8_t> rom = BuildSyntheticGbaRom();
+
+    WriteWordLe(rom, 0x00u, EncodeLdrLiteral(0, 0x18)); // loads 0x08000041 from 0x20
+    WriteWordLe(rom, 0x04u, EncodeArmBx(0));
+    WriteWordLe(rom, 0x20u, 0x08000041u);
+
+    WriteLe16(rom, 0x40u, EncodeThumbMovImm(1, 5));
+    WriteLe16(rom, 0x42u, EncodeThumbMovImm(2, 7));
+    WriteLe16(rom, 0x44u, EncodeThumbAddReg(0, 1, 2));
+    WriteLe16(rom, 0x46u, EncodeThumbSubImm(0, 2));
+    WriteLe16(rom, 0x48u, EncodeThumbCmpImm(0, 10));
+    WriteLe16(rom, 0x4Au, EncodeThumbBRelative(-2)); // loop on the compare
+
+    WriteFile(gba_rom, rom);
+
+    emugbds::ingba::Core core;
+    std::string error;
+    t.Expect(core.Initialize(error), "ingba thumb ALU core initializes");
+    error.clear();
+    t.Expect(core.LoadRom(gba_rom, error), "ingba thumb ALU core loads ROM");
+    error.clear();
+    t.Expect(core.RunFrame(error), "ingba thumb ALU core runs frame");
+    t.Expect(core.cpu().r[0] == 10u, "ingba thumb ALU program reaches expected value");
+    t.Expect(core.unsupported_arm_stats().thumb == 0u, "ingba thumb ALU/branch path has no unsupported thumb class");
+}
+
+void TestIngbaThumbLoadStore(TestContext& t) {
+    const auto dir = MakeTempRoot() / "ingba-thumb-loadstore";
+    std::filesystem::create_directories(dir);
+    const auto gba_rom = dir / "thumb_loadstore.gba";
+
+    std::vector<uint8_t> rom = BuildSyntheticGbaRom();
+
+    WriteWordLe(rom, 0x00u, EncodeLdrLiteral(0, 0x18)); // loads 0x08000041 from 0x20
+    WriteWordLe(rom, 0x04u, EncodeArmBx(0));
+    WriteWordLe(rom, 0x20u, 0x08000041u);
+
+    WriteLe16(rom, 0x40u, EncodeThumbLdrLiteral(4, 0x0B)); // (0x44 + 0x0B*4)=0x70
+    WriteLe16(rom, 0x42u, EncodeThumbMovImm(0, 0x5A));
+    WriteLe16(rom, 0x44u, EncodeThumbStrbImm(0, 4, 0));
+    WriteLe16(rom, 0x46u, EncodeThumbMovImm(0, 0));
+    WriteLe16(rom, 0x48u, EncodeThumbLdrbImm(0, 4, 0));
+    WriteLe16(rom, 0x4Au, EncodeThumbBRelative(-2)); // loop
+    WriteWordLe(rom, 0x70u, 0x02000020u);
+
+    WriteFile(gba_rom, rom);
+
+    emugbds::ingba::Core core;
+    std::string error;
+    t.Expect(core.Initialize(error), "ingba thumb load/store core initializes");
+    error.clear();
+    t.Expect(core.LoadRom(gba_rom, error), "ingba thumb load/store core loads ROM");
+    error.clear();
+    t.Expect(core.RunFrame(error), "ingba thumb load/store core runs frame");
+    t.Expect(core.cpu().r[0] == 0x5Au, "ingba thumb load/store program loads stored byte");
+    t.Expect(core.unsupported_arm_stats().thumb == 0u, "ingba thumb load/store path has no unsupported thumb class");
+}
+
+void TestIngbaThumbBlInterworking(TestContext& t) {
+    const auto dir = MakeTempRoot() / "ingba-thumb-bl";
+    std::filesystem::create_directories(dir);
+    const auto gba_rom = dir / "thumb_bl.gba";
+
+    std::vector<uint8_t> rom = BuildSyntheticGbaRom();
+
+    WriteWordLe(rom, 0x00u, EncodeLdrLiteral(0, 0x18)); // loads 0x08000041 from 0x20
+    WriteWordLe(rom, 0x04u, EncodeArmBx(0));
+    WriteWordLe(rom, 0x20u, 0x08000041u);
+
+    WriteLe16(rom, 0x40u, EncodeThumbMovImm(0, 1));
+    WriteLe16(rom, 0x42u, EncodeThumbBlPrefix(0x000u));
+    WriteLe16(rom, 0x44u, EncodeThumbBlSuffix(0x003u)); // target = 0x4C
+    WriteLe16(rom, 0x46u, EncodeThumbBRelative(-2));    // main loop
+    WriteLe16(rom, 0x4Cu, EncodeThumbAddImm(0, 2));
+    WriteLe16(rom, 0x4Eu, EncodeThumbBxReg(14));
+
+    WriteFile(gba_rom, rom);
+
+    emugbds::ingba::Core core;
+    std::string error;
+    t.Expect(core.Initialize(error), "ingba thumb BL core initializes");
+    error.clear();
+    t.Expect(core.LoadRom(gba_rom, error), "ingba thumb BL core loads ROM");
+    error.clear();
+    t.Expect(core.RunFrame(error), "ingba thumb BL core runs frame");
+    t.Expect(core.cpu().r[0] == 3u, "ingba thumb BL/BX interworking returns expected result");
+    t.Expect(core.unsupported_arm_stats().thumb == 0u, "ingba thumb BL path has no unsupported thumb class");
+}
+
+void TestIngbaThumbBlSuffixUsesLr(TestContext& t) {
+    const auto dir = MakeTempRoot() / "ingba-thumb-bl-suffix";
+    std::filesystem::create_directories(dir);
+    const auto gba_rom = dir / "thumb_bl_suffix.gba";
+
+    std::vector<uint8_t> rom = BuildSyntheticGbaRom();
+    WriteWordLe(rom, 0x00u, EncodeLdrLiteralAt(0u, 0x00u, 0x20u));
+    WriteWordLe(rom, 0x04u, EncodeLdrLiteralAt(14u, 0x04u, 0x24u)); // LR holds a BL prefix result.
+    WriteWordLe(rom, 0x08u, EncodeArmBx(0u));
+    WriteWordLe(rom, 0x20u, 0x08000041u);
+    WriteWordLe(rom, 0x24u, 0x08000048u);
+
+    WriteLe16(rom, 0x40u, EncodeThumbMovImm(0, 1));
+    WriteLe16(rom, 0x42u, EncodeThumbBlSuffix(0x002u)); // target = LR + 4 = 0x4C
+    WriteLe16(rom, 0x44u, EncodeThumbBRelative(-2));
+    WriteLe16(rom, 0x4Cu, EncodeThumbAddImm(0, 2));
+    WriteLe16(rom, 0x4Eu, EncodeThumbBxReg(14));
+    WriteFile(gba_rom, rom);
+
+    emugbds::ingba::Core core;
+    std::string error;
+    t.Expect(core.Initialize(error), "ingba thumb BL suffix core initializes");
+    error.clear();
+    t.Expect(core.LoadRom(gba_rom, error), "ingba thumb BL suffix core loads ROM");
+    error.clear();
+    t.Expect(core.RunFrame(error), "ingba thumb BL suffix core runs frame");
+    t.Expect(core.cpu().r[0] == 3u, "ingba thumb BL suffix branches relative to LR");
+    t.Expect(core.cpu().r[14] == 0x08000045u, "ingba thumb BL suffix sets LR to the Thumb return address");
+    t.Expect(core.unsupported_arm_stats().thumb == 0u, "ingba thumb BL suffix alone is supported");
+}
+
+void TestIngbaThumbRegisterShiftByZero(TestContext& t) {
+    const auto dir = MakeTempRoot() / "ingba-thumb-shift-zero";
+    std::filesystem::create_directories(dir);
+    const auto gba_rom = dir / "thumb_shift_zero.gba";
+
+    std::vector<uint8_t> rom = BuildSyntheticGbaRom();
+    WriteWordLe(rom, 0x00u, EncodeLdrLiteralAt(0u, 0x00u, 0x20u));
+    WriteWordLe(rom, 0x04u, EncodeArmBx(0u));
+    WriteWordLe(rom, 0x20u, 0x08000041u);
+
+    WriteLe16(rom, 0x40u, EncodeThumbMovImm(0, 0x80));
+    WriteLe16(rom, 0x42u, EncodeThumbMovImm(1, 0));
+    WriteLe16(rom, 0x44u, EncodeThumbMovImm(2, 0x40));
+    WriteLe16(rom, 0x46u, 0x40C8u); // LSR r0, r1
+    WriteLe16(rom, 0x48u, 0x410Au); // ASR r2, r1
+    WriteLe16(rom, 0x4Au, EncodeThumbBRelative(-2));
+    WriteFile(gba_rom, rom);
+
+    emugbds::ingba::Core core;
+    std::string error;
+    t.Expect(core.Initialize(error), "ingba thumb shift-by-zero core initializes");
+    error.clear();
+    t.Expect(core.LoadRom(gba_rom, error), "ingba thumb shift-by-zero core loads ROM");
+    error.clear();
+    t.Expect(core.RunFrame(error), "ingba thumb shift-by-zero core runs frame");
+    t.Expect(core.cpu().r[0] == 0x80u, "ingba Thumb LSR by a zero register leaves the value unchanged");
+    t.Expect(core.cpu().r[2] == 0x40u, "ingba Thumb ASR by a zero register leaves the value unchanged");
+}
+
+void TestIngbaLoadRotationAndLdmBase(TestContext& t) {
+    const auto dir = MakeTempRoot() / "ingba-load-rotation";
+    std::filesystem::create_directories(dir);
+    const auto gba_rom = dir / "load_rotation.gba";
+
+    constexpr uint32_t kLiteralBase = 0x40u;
+    std::vector<uint8_t> rom = BuildSyntheticGbaRom();
+    auto write_ldr = [&](uint32_t address, uint32_t rd, uint32_t literal_address) {
+        WriteWordLe(rom, address, EncodeLdrLiteralAt(rd, address, literal_address));
+    };
+
+    write_ldr(0x00u, 1u, kLiteralBase + 0x00u);
+    write_ldr(0x04u, 2u, kLiteralBase + 0x04u);
+    WriteWordLe(rom, 0x08u, EncodeStrReg(2u, 1u, 0u));
+    write_ldr(0x0Cu, 2u, kLiteralBase + 0x08u);
+    WriteWordLe(rom, 0x10u, EncodeStrReg(2u, 1u, 4u));
+    WriteWordLe(rom, 0x14u, EncodeLdrReg(3u, 1u, 1u));            // Misaligned LDR.
+    write_ldr(0x18u, 5u, kLiteralBase + 0x00u);
+    WriteWordLe(rom, 0x1Cu, EncodeLdmiaWriteback(1u, 0x0003u));   // LDMIA r1!, {r0, r1}
+    write_ldr(0x20u, 7u, kLiteralBase + 0x0Cu);
+    WriteWordLe(rom, 0x24u, EncodeArmBx(7u));
+
+    WriteWordLe(rom, kLiteralBase + 0x00u, 0x03000000u);
+    WriteWordLe(rom, kLiteralBase + 0x04u, 0x11223344u);
+    WriteWordLe(rom, kLiteralBase + 0x08u, 0x0BADF00Du);
+    WriteWordLe(rom, kLiteralBase + 0x0Cu, 0x08000081u);
+
+    WriteLe16(rom, 0x80u, 0xCD60u); // Thumb LDMIA r5!, {r5, r6}
+    WriteLe16(rom, 0x82u, EncodeThumbBRelative(-2));
+    WriteFile(gba_rom, rom);
+
+    emugbds::ingba::Core core;
+    std::string error;
+    t.Expect(core.Initialize(error), "ingba load rotation core initializes");
+    error.clear();
+    t.Expect(core.LoadRom(gba_rom, error), "ingba load rotation core loads ROM");
+    error.clear();
+    t.Expect(core.RunFrame(error), "ingba load rotation core runs frame");
+    t.Expect(core.cpu().r[3] == 0x44112233u, "ingba misaligned LDR rotates the loaded word");
+    t.Expect(core.cpu().r[0] == 0x11223344u, "ingba LDM loads the first register");
+    t.Expect(core.cpu().r[1] == 0x0BADF00Du, "ingba LDM keeps a loaded base instead of writeback");
+    t.Expect(core.cpu().r[5] == 0x11223344u, "ingba Thumb LDMIA keeps a loaded base instead of writeback");
+    t.Expect(core.cpu().r[6] == 0x0BADF00Du, "ingba Thumb LDMIA loads the following register");
+}
+
+} // namespace
+
+std::vector<NamedTest> GbaCpuTests() {
+    return {
+        {"ingba_cpu_fiq_banking", &TestIngbaCpuFiqBanking},
+        {"ingba_fiq_user_bank_transfers", &TestIngbaFiqUserBankTransfers},
+        {"ingba_irq_returns_to_thumb", &TestIngbaIrqReturnsToThumb},
+        {"ingba_multiply_instruction", &TestIngbaMultiplyInstruction},
+        {"ingba_block_transfer_instruction", &TestIngbaBlockTransferInstruction},
+        {"ingba_arm_halfword_transfer", &TestIngbaArmHalfwordTransfer},
+        {"ingba_swi_cpuset_instruction", &TestIngbaSwiCpuSetInstruction},
+        {"ingba_unsupported_swi_class_counter", &TestIngbaUnsupportedSwiClassCounter},
+        {"ingba_swi_lz77_uncomp_wram", &TestIngbaSwiLz77UnCompWram},
+        {"ingba_swi_rl_uncomp_wram", &TestIngbaSwiRlUnCompWram},
+        {"ingba_swi_bgaffineset", &TestIngbaSwiBgAffineSet},
+        {"ingba_thumb_alu_and_branch", &TestIngbaThumbAluAndBranch},
+        {"ingba_thumb_load_store", &TestIngbaThumbLoadStore},
+        {"ingba_thumb_bl_interworking", &TestIngbaThumbBlInterworking},
+        {"ingba_thumb_bl_suffix_uses_lr", &TestIngbaThumbBlSuffixUsesLr},
+        {"ingba_load_rotation_and_ldm_base", &TestIngbaLoadRotationAndLdmBase},
+        {"ingba_thumb_register_shift_by_zero", &TestIngbaThumbRegisterShiftByZero},
+    };
+}
+
+} // namespace emugbds::tests

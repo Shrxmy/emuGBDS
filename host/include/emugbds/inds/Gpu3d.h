@@ -6,8 +6,8 @@
 // edge marking, fog, and the rear plane), whose picture engine A shows as BG0.
 // The renderer can run on a worker thread (set_threaded): it renders from a copy of the render
 // registers and texture memory taken at line 214, so the picture is the same either way.
-// shortcut: commands run as soon as they reach the FIFO (only SWAP_BUFFERS waits, for V-Blank), so
-// the FIFO is empty except while a swap is pending; command timings are not modelled.
+// Commands take GBATEK's cycle counts and queue in the 256-entry FIFO (plus the 4-entry PIPE) meanwhile;
+// a program that overfills it is held until there is room (Core::RunCpu).
 // shortcut: wire-frame polygons draw a one-pixel outline; anti-aliasing uses each row's horizontal
 // edge coverage only (near-horizontal edges stay hard), and edge marking does not enlarge polygons.
 
@@ -46,10 +46,18 @@ public:
     uint32_t ReadWord(uint32_t address) const noexcept;
     void WriteWord(uint32_t address, uint32_t value, uint32_t mask) noexcept;
 
+    // Runs the geometry engine for `cycles` of the 33.51 MHz bus clock.
+    void Advance(uint32_t cycles) noexcept;
+    // Commands are executing or ready to: Advance has work to do.
+    bool working() const noexcept { return busy_ > 0 || (!fifo_.empty() && !swap_pending_); }
+    // More entries were written than fit, which freezes the ARM9 until the engine takes some.
+    bool fifo_overfull() const noexcept { return fifo_.size() > kFifoEntries + kPipeEntries; }
+
     // Line 192: a pending SWAP_BUFFERS hands the new polygon list to the renderer.
     void StartVBlank();
     // Line 214: the next frame's picture is rendered (`disp3dcnt` is DISP3DCNT, 4000060h). Without a
-    // new list, the same polygons are drawn again.
+    // new list, the same polygons are drawn again (or kept, when nothing they are drawn from changed:
+    // a game that runs at 30 frames per second hands over a list every other frame).
     void RenderFrame(uint16_t disp3dcnt);
     // Render on a worker thread; the picture is then ready after FinishRender.
     void set_threaded(bool threaded) noexcept { threaded_ = threaded; }
@@ -62,9 +70,9 @@ public:
     uint8_t alpha(uint32_t x, uint32_t y) const noexcept { return alpha_[y * kWidth + x]; }
 
     // GXSTAT FIFO state, for the geometry FIFO IRQ and DMA.
-    size_t fifo_entries() const noexcept { return fifo_.size(); }
-    bool fifo_less_than_half() const noexcept { return fifo_.size() < 128u; }
-    bool fifo_empty() const noexcept { return fifo_.empty(); }
+    size_t fifo_entries() const noexcept { return fifo_.size() > kPipeEntries ? fifo_.size() - kPipeEntries : 0u; }
+    bool fifo_less_than_half() const noexcept { return fifo_entries() < kFifoEntries / 2u; }
+    bool fifo_empty() const noexcept { return fifo_entries() == 0u; }
     uint32_t irq_mode() const noexcept { return (gxstat_control_ >> 30u) & 3u; }
 
 private:
@@ -89,7 +97,11 @@ private:
         uint32_t parameter = 0;
     };
 
+    static constexpr size_t kFifoEntries = 256u;
+    static constexpr size_t kPipeEntries = 4u; // taken from the FIFO first, not counted in GXSTAT
+
     // Geometry
+    int32_t CommandCycles(uint8_t command) const noexcept;
     void PushEntry(uint8_t command, uint32_t parameter) noexcept;
     void ProcessFifo() noexcept;
     void Execute(uint8_t command, const uint32_t* parameters) noexcept;
@@ -175,7 +187,9 @@ private:
     const VideoMemory& video_;
 
     // Command FIFO and packed-command decoding
-    std::deque<FifoEntry> fifo_;
+    std::deque<FifoEntry> fifo_; // FIFO and PIPE
+    int32_t busy_ = 0;           // cycles left of the command being executed
+    uint8_t executing_ = 0u;     // that command
     std::array<uint8_t, 4> packed_{};
     uint32_t packed_count_ = 0;   // commands left in the current packed word
     uint32_t packed_params_ = 0;  // parameters still expected for packed_[0]
@@ -231,6 +245,8 @@ private:
     // What the renderer works from: copies taken when a frame starts rendering.
     std::array<uint8_t, 0x90> frame_regs_{};
     uint32_t frame_flags_ = 0;
+    uint16_t frame_disp3dcnt_ = 0;
+    bool frame_current_ = false; // the picture shows rendering_, drawn with the copies above and below
     std::vector<uint8_t> texture_copy_;
     std::vector<uint8_t> palette_copy_;
     // The render worker

@@ -37,6 +37,9 @@ CMakeUserPresets.json
 /basis/
 /bios/
 /roms/
+*.sav.vault/
+*.sav.lock
+__pycache__/
 
 # IDE and editor metadata
 /.vs/

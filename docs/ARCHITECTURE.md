@@ -15,12 +15,18 @@ main.cpp
 ```
 
 - `host/src/main.cpp`: CLI parsing, headless runs, and debug-stats reports.
-- `host/src/frontend/`: the interactive app. `Session` owns one run (both core
-  adapters plus the kernel; destroying it writes the DS save). `Settings` reads
-  and writes `emugbds.ini`. `App` is the SDL2 window with a Dear ImGui menu bar,
-  ROM picker (`FileBrowser`), drag-and-drop, pause/step/fast-forward, layout,
-  settings windows, and debug panels. It is built only when SDL2 is found.
+- `host/src/frontend/`: the interactive app. `Session` owns one run: both core
+  adapters, the kernel, and the locks that keep other windows off its saves. `Settings` reads
+  and writes `emugbds.ini`. `App` (`AppWindow.h`) is the SDL2 window with Dear ImGui on top, one
+  file per job: `App.cpp` (window, frames, look), `AppSession.cpp` (starting and ending games),
+  `AppGameplay.cpp` (pacing, sound, picture), `AppInput.cpp`, `AppStart.cpp` (start page),
+  `AppSaves.cpp` (save states), `AppVault.cpp` (save backups), `AppSettings.cpp` and `AppUi.cpp`
+  (menus, questions, panels). It is built only when SDL2 is found.
+  `SaveSlots` reads and writes the save-state files: the core's state, then the
+  picture, name and time for the gallery, in one file.
 - `host/third_party/imgui/`: vendored Dear ImGui (see `VERSION.txt`).
+- `host/src/core/`: what both cores share: `SaveFile` (replacing a file in one step, battery
+  saves, locks between windows), `SaveVault` (previous saves), `RomImage`.
 - `host/src/runtime/`: frame loop, input forwarding, and output polling.
 - `host/src/cores/`: adapters implementing the common core interface.
 - `host/src/arm/`: shared ARM CPU interpreter, used by the GBA core and the
@@ -101,12 +107,21 @@ the next frame at line 214. When the ARM7 writes
 HALTCNT power-down mode 1 (GBA mode), the DS core raises the DS -> GBA
 transition, the same event the runtime uses for Slot-2 boot.
 
+## How a battery save stays safe
+
+A save chip marks its `core::BatteryFile` dirty; the core writes it a moment later through
+`WriteFileReplacing` (temporary file, flush, rename), after `ArchivePreviousSave` copied the old
+file once per session. `Session` holds a lock per save (`core::SaveLocks`); without it the game
+plays with the save in memory only. Before a game ends, `App::KeepSaves` flushes and, if that
+fails, keeps a copy in `rescued-saves`. Restoring a backup ends the session first but keeps the
+lock, so nothing can write the old save over the restored one.
+
 ## Build ownership
 
 `EMUGBDS_ARM_CPU_SOURCES`, `EMUGBDS_INHOUSE_GBA_SOURCES`, and
 `EMUGBDS_INHOUSE_DS_SOURCES` in the root `CMakeLists.txt` are the single source
-of truth for CPU, GBA, and DS implementation units. Both the application and unit-test
-executables consume that list to prevent source drift.
+of truth for CPU, GBA, and DS implementation units. They are compiled once, as the
+`emugbds_core` object library, which the application and both test programs link.
 
 ## Workspace policy
 

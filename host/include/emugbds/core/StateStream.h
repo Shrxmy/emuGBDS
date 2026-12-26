@@ -5,6 +5,8 @@
 // Only plain values go through it: references, ROM/BIOS pointers, and lookup tables derived
 // from other state are left alone and rebuilt by the owner after a load.
 
+#include "emugbds/core/RomImage.h"
+
 #include <algorithm>
 #include <array>
 #include <cstdint>
@@ -30,6 +32,8 @@ public:
     }
 
     bool loading() const noexcept { return loading_; }
+    // The layout version of the file being loaded (the current one when saving).
+    uint32_t version() const noexcept { return version_; }
     // False once a read ran past the end or a tag did not match; later reads leave values alone.
     bool ok() const noexcept { return ok_; }
     const std::string& error() const noexcept { return error_; }
@@ -50,6 +54,15 @@ public:
         if (loading_ && ok_) {
             value = byte != 0u;
         }
+    }
+
+    // Passes over data an older version stored and this one no longer needs.
+    void Skip(size_t size) {
+        if (!ok_ || size > limit_ - position_) {
+            Fail("state data is truncated");
+            return;
+        }
+        position_ += size;
     }
 
     // A vector whose element count is stored too (its size may differ between states).
@@ -104,9 +117,9 @@ public:
     }
 
     // The game a state belongs to (size and FNV-1a hash of its ROM): a state from another game fails.
-    void Identity(const std::vector<uint8_t>& rom) {
+    void Identity(const RomImage& rom) {
         uint64_t size = rom.size();
-        uint64_t hash = Checksum(rom, rom.size());
+        uint64_t hash = rom.Hash();
         const uint64_t expected_size = size;
         const uint64_t expected_hash = hash;
         Value(size);
@@ -175,14 +188,17 @@ public:
     }
 
 private:
-    static constexpr uint32_t kVersion = 6u; // bump when any SyncState layout changes
+    // Bump when any SyncState layout changes, and gate the change on version() so older files still load.
+    static constexpr uint32_t kVersion = 7u;       // 0.5.0
+    static constexpr uint32_t kOldestVersion = 6u; // 0.4.0
 
     void Header() {
         Tag("EGST");
-        uint32_t version = kVersion;
-        Value(version);
-        if (loading_ && ok_ && version != kVersion) {
-            Fail("the state is from another emuGBDS version");
+        version_ = kVersion;
+        Value(version_);
+        if (loading_ && ok_ && (version_ < kOldestVersion || version_ > kVersion)) {
+            Fail(version_ > kVersion ? "a newer emuGBDS made this state; update emuGBDS to load it"
+                                     : "a version before 0.4.0 made this state; load it there and use the game's own save to go on here");
         }
     }
 
@@ -212,6 +228,7 @@ private:
 
     bool loading_ = false;
     bool ok_ = true;
+    uint32_t version_ = kVersion;
     std::string error_;
     std::vector<uint8_t> output_;
     const std::vector<uint8_t>* input_ = nullptr;

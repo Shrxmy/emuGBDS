@@ -16,6 +16,8 @@ public:
     void WriteWord(uint32_t offset, uint32_t value, uint32_t mask) noexcept;
     // Returns the IF bits (3-6) of timers that overflowed with their IRQ enabled.
     uint32_t Advance(uint32_t cycles) noexcept;
+    // Cycles until the next overflow; nothing but the counters changes before it.
+    uint32_t CyclesUntilOverflow() const noexcept;
 
 private:
     struct Timer {

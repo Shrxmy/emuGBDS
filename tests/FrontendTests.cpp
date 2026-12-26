@@ -1,0 +1,478 @@
+#include "TestSupport.h"
+
+#include "emugbds/boot/BootPolicy.h"
+#include "emugbds/core/SaveVault.h"
+#include "emugbds/frontend/FrameStats.h"
+#include "emugbds/frontend/LogFile.h"
+#include "emugbds/frontend/Session.h"
+
+#include <sstream>
+
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
+namespace emugbds::tests {
+namespace {
+
+void TestRomImage(TestContext& t) {
+    using emugbds::core::RomImage;
+    const auto dir = MakeTempRoot() / "rom-image";
+    std::filesystem::create_directories(dir);
+    std::vector<uint8_t> bytes(RomImage::kMapFrom + 0x2345u); // not a whole number of words
+    for (size_t i = 0u; i < bytes.size(); ++i) {
+        bytes[i] = static_cast<uint8_t>(i * 13u + (i >> 8u));
+    }
+    WriteFile(dir / "game.gba", bytes);
+    WriteFile(dir / "empty.gba", {});
+    std::string error;
+    RomImage image;
+    t.Expect(image.Load(dir / "game.gba", error), "a ROM image loads");
+    bytes.resize(RomImage::kMapFrom + 0x2348u);
+    t.Expect(image.size() == bytes.size() && std::memcmp(image.data(), bytes.data(), bytes.size()) == 0,
+        "the image is the file, padded with zeros to a whole word");
+    // The same bytes hash the same whether mapped or read, so a state loads after the ROM moves to a USB stick.
+    t.Expect(image.Hash() == RomImage(bytes).Hash(), "mapped and in-memory images have the same hash");
+    t.Expect(image[0x2344u] == bytes[0x2344u], "an image reads on after its pages were released");
+    const uint8_t* data = image.data();
+    RomImage moved(std::move(image));
+    t.Expect(moved.data() == data && image.empty() && image.data() == nullptr, "moving an image keeps its bytes in place");
+    t.Expect(!moved.Load(dir / "missing.gba", error) && !moved.Load(dir / "empty.gba", error) && moved.data() == data,
+        "a failed load keeps the old image");
+}
+
+// Two windows on one save: the second is refused until the first lets go, and keeps writes in memory.
+void TestSaveOwnership(TestContext& t) {
+    const std::filesystem::path folder = std::filesystem::temp_directory_path() / "emugbds_save_lock_test";
+    std::filesystem::create_directories(folder);
+    const std::filesystem::path lock = folder / "game.sav.lock";
+    emugbds::core::FileLock first;
+    emugbds::core::FileLock second;
+    t.Expect(first.Acquire(lock), "the first window gets the save");
+#ifdef _WIN32
+    t.Expect(!second.Acquire(lock), "the second window does not");
+#endif
+    first.Release();
+    t.Expect(second.Acquire(lock), "it does once the first lets go");
+    second.Release();
+    t.Expect(!std::filesystem::exists(lock), "no lock file stays behind");
+
+    const std::filesystem::path save = folder / "game.sav";
+    std::filesystem::remove(save);
+    emugbds::inds::GameCard card;
+    std::string error;
+    t.Expect(card.LoadSave(save, error), "a card opens its save");
+    card.backup().AssumeFlash(512u * 1024u);
+    card.backup().DetachFile();
+    t.Expect(card.backup().Flush(error) && !std::filesystem::exists(save), "a detached save never writes the file");
+    std::filesystem::remove_all(folder);
+}
+
+std::vector<uint8_t> ReadBytes(const std::filesystem::path& path) {
+    std::ifstream input(path, std::ios::binary);
+    return {std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
+}
+
+std::filesystem::path FreshFolder(const char* name) {
+    const auto dir = MakeTempRoot() / name;
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir);
+    return dir;
+}
+
+void TestSaveVault(TestContext& t) {
+    using namespace emugbds::core;
+    const auto dir = FreshFolder("save-vault");
+    const auto save = dir / "game.sav";
+    const auto slot = [&](int number) { return VaultFolder(save) / ("previous-" + std::to_string(number) + ".sav"); };
+    std::string error;
+    t.Expect(ArchivePreviousSave(save) && !std::filesystem::exists(VaultFolder(save)), "no save, nothing to keep");
+    SetVaultSize(3);
+    for (uint8_t i = 1u; i <= 5u; ++i) {
+        WriteFile(save, {i, i});
+        t.Expect(ArchivePreviousSave(save), "a save is archived");
+    }
+    std::vector<VaultEntry> entries = ListVault(save);
+    t.Expect(entries.size() == 3u && entries[0].number == 1 && entries[0].size == 2u && std::abs(entries[0].time - std::time(nullptr)) < 60 &&
+        ReadBytes(slot(1))[0] == 5u && ReadBytes(slot(3))[0] == 3u, "as many as the setting says are kept, newest first");
+    SetVaultSize(5);
+    std::filesystem::remove(slot(2)); // by hand
+    WriteFile(save, {6u});
+    t.Expect(ArchivePreviousSave(save) && ReadBytes(slot(1))[0] == 6u && ReadBytes(slot(2))[0] == 5u && ReadBytes(slot(3))[0] == 3u,
+        "copies move up only as far as the first gap");
+    SetVaultSize(1);
+    WriteFile(save, {7u});
+    t.Expect(ArchivePreviousSave(save) && ListVault(save).size() == 1u && ReadBytes(slot(1))[0] == 7u, "a lower limit drops the older ones");
+    SetVaultSize(99);
+    t.Expect(VaultSize() == kMaxVaultSize, "the limit has a limit");
+    SetVaultSize(kDefaultVaultSize);
+
+    WriteFile(save, {8u, 8u});
+    t.Expect(RestoreSave(save, {7u}, error) && ReadBytes(save) == std::vector<uint8_t>{7u} && ReadBytes(slot(1)) == std::vector<uint8_t>({8u, 8u}),
+        "a restore puts the old bytes in place and the replaced save into the vault");
+    t.Expect(!RestoreSave(save, {}, error) && ReadBytes(save) == std::vector<uint8_t>{7u}, "an empty backup restores nothing");
+    std::filesystem::remove_all(VaultFolder(save));
+    WriteFile(VaultFolder(save), {1u}); // a file where the folder should go
+    t.Expect(!RestoreSave(save, {9u}, error) && !error.empty() && ReadBytes(save) == std::vector<uint8_t>{7u},
+        "a save that cannot be archived is not replaced");
+#ifdef _WIN32
+    std::filesystem::remove(VaultFolder(save));
+    {
+        const HANDLE held = CreateFileW(save.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0u, nullptr);
+        t.Expect(!RestoreSave(save, {9u}, error) && ReadBytes(save) == std::vector<uint8_t>{7u}, "a save another program holds stays whole");
+        CloseHandle(held);
+    }
+    t.Expect(ReadBytes(slot(1)) == std::vector<uint8_t>{7u}, "and is in the vault as well");
+#endif
+    for (const auto& entry : std::filesystem::recursive_directory_iterator(dir)) {
+        t.Expect(entry.path().extension() == ".sav" || entry.path().extension() == ".vault", "nothing half-written is left behind");
+    }
+}
+
+// Two sessions with one save: the second plays from memory, in GBA mode too, and a restart never lets go.
+void TestSessionLocks(TestContext& t) {
+    using emugbds::frontend::Session;
+    const auto dir = FreshFolder("session-locks");
+    std::vector<uint8_t> rom = BuildSyntheticGbaRom();
+    const std::string id = "SRAM_V113";
+    std::copy(id.begin(), id.end(), rom.begin() + 0x1000);
+    WriteFile(dir / "game.gba", rom);
+    WriteFile(dir / "game.sav", std::vector<uint8_t>(0x8000u, 0x11u));
+    emugbds::runtime::BootConfig config;
+    config.gba_rom_path = dir / "game.gba";
+    std::string error;
+    std::unique_ptr<Session> first = Session::Start(config, error);
+    t.Expect(first && !first->config().save_in_memory && first->locks().Holds(dir / "." / "game.sav"), "the first session has the save, by any name");
+    std::unique_ptr<Session> second = Session::Start(config, error);
+    t.Expect(second != nullptr, "a second one still plays");
+#ifdef _WIN32
+    t.Expect(second->config().save_in_memory && second->battery().path().empty(), "but keeps its save in memory");
+    emugbds::core::SaveLocks other;
+    {
+        const emugbds::core::SaveLocks keep = first->locks();
+        first.reset();
+        t.Expect(!other.Claim(dir / "game.sav", {}), "the save stays claimed between two sessions");
+        first = Session::Start(config, error, keep);
+    }
+    t.Expect(first && !first->config().save_in_memory, "and the new session takes it over");
+    first.reset();
+    t.Expect(other.Claim(dir / "game.sav", {}), "it is free when the last session ends");
+    other = {};
+#endif
+    second.reset();
+    t.Expect(ReadBytes(dir / "game.sav") == std::vector<uint8_t>(0x8000u, 0x11u), "and the save is as it was");
+
+    // The same .sav for both cartridges of one DS: only one of them may write it.
+    WriteFile(dir / "game.nds", BuildSyntheticNdsRom());
+    emugbds::runtime::BootConfig both;
+    both.nds_rom_path = dir / "game.nds";
+    both.slot2_rom_path = dir / "game.gba";
+    both.ds_boot_mode = emugbds::core::DsBootMode::Direct;
+    const std::unique_ptr<Session> ds = Session::Start(both, error);
+    t.Expect(ds && !ds->config().save_in_memory && ds->config().slot2_save_in_memory, "two cartridges with one save do not fight over it");
+}
+
+void TestSaveWriteFailure(TestContext& t) {
+    const auto dir = FreshFolder("save-failure");
+    WriteFile(dir / "game.sav", std::vector<uint8_t>(0x8000u, 0x22u));
+    std::string error;
+    emugbds::ingba::Backup backup;
+    t.Expect(backup.Load(emugbds::ingba::BackupType::Sram, dir / "game.sav", error), "the save loads");
+    backup.Write8(0u, 0x99u);
+#ifdef _WIN32
+    const HANDLE held = CreateFileW((dir / "game.sav").c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0u, nullptr);
+    t.Expect(!backup.Flush(error) && backup.file().write_failed() && backup.file().dirty() && error.find("game.sav") != std::string::npos,
+        "a failed write is reported and the change stays due");
+    CloseHandle(held);
+#endif
+    t.Expect(backup.Flush(error) && !backup.file().write_failed() && !backup.file().dirty() && ReadBytes(dir / "game.sav")[0] == 0x99u,
+        "the next try writes it");
+    t.Expect(emugbds::core::ListVault(dir / "game.sav").size() == 1u, "and there is one backup, not one per try");
+
+    std::filesystem::remove(dir / "game.sav");
+    std::filesystem::create_directory(dir / "game.sav"); // stands in for anything unreadable
+    emugbds::inds::Backup card;
+    t.Expect(!card.Load(dir / "game.sav", error), "a DS save that cannot be read is refused, not taken for a new game");
+}
+
+void TestFileChecks(TestContext& t) {
+    using namespace emugbds;
+    const auto dir = FreshFolder("file-checks");
+    const auto check = [&](std::vector<uint8_t> bytes, bool nds) {
+        WriteFile(dir / "x", bytes);
+        return boot::CheckRom(dir / "x", nds);
+    };
+    std::vector<uint8_t> gba = BuildSyntheticGbaRom();
+    std::vector<uint8_t> nds = BuildSyntheticNdsRom();
+    t.Expect(check(gba, false).error.empty() && check(gba, false).warning.empty(), "a GBA ROM passes");
+    t.Expect(check(nds, true).error.empty() && check(nds, true).warning.empty(), "a DS ROM passes");
+    t.Expect(!check({}, false).error.empty() && !check(std::vector<uint8_t>(0xBFu), false).error.empty() &&
+        !check(std::vector<uint8_t>(0x1FFu), true).error.empty(), "files too short for a header are refused");
+    t.Expect(!boot::CheckRom(dir / "none", true).error.empty(), "so is a missing file");
+    WriteLe32(nds, 0x80u, 0x800u);
+    t.Expect(check(nds, true).error.empty() && !check(nds, true).warning.empty(), "a ROM shorter than it says only gets a warning");
+    WriteLe32(nds, 0x2Cu, 0xFFFFFFFFu);
+    t.Expect(check(nds, true).error.find("cut short") != std::string::npos, "one without its whole program is refused");
+    gba[0xB2u] = 0u;
+    t.Expect(check(gba, false).error.empty() && !check(gba, false).warning.empty(), "a missing GBA header mark is a warning");
+    std::vector<uint8_t> zip(0x1000u);
+    std::copy_n("PK\x03\x04", 4, zip.begin());
+    t.Expect(check(zip, true).error.find("archive") != std::string::npos, "an archive is recognised");
+
+    const auto bios = dir / "bios.bin";
+    WriteFile(bios, std::vector<uint8_t>(100u));
+    runtime::BootConfig config;
+    config.gba_bios_path = bios;
+    config.nds_bios7_path = bios;
+    config.nds_bios9_path = dir / "none.bin";
+    config.nds_firmware_path = bios;
+    std::vector<std::string> problems;
+    boot::ResolveDefaultBootPaths(config, {}, &problems);
+    t.Expect(problems.size() == 4u && !config.gba_bios_path && !config.nds_bios7_path && !config.nds_bios9_path && !config.nds_firmware_path &&
+        config.ds_boot_mode == core::DsBootMode::Direct, "unusable BIOS files are left out, each with a reason");
+    WriteFile(bios, std::vector<uint8_t>(0x4000u));
+    config.gba_bios_path = bios;
+    problems.clear();
+    boot::ResolveDefaultBootPaths(config, {}, &problems);
+    t.Expect(config.gba_bios_path == bios && std::none_of(problems.begin(), problems.end(), [](const std::string& problem) {
+        return problem.rfind("GBA", 0) == 0; }), "a good one stays");
+}
+
+void TestFrameStats(TestContext& t) {
+    emugbds::frontend::FrameStats stats;
+    t.Expect(stats.average_fps() == 0.0 && stats.low_fps(0.01) == 0.0, "no frames, no speed");
+    for (int i = 0; i < 990; ++i) {
+        stats.Add(16.0);
+    }
+    for (int i = 0; i < 10; ++i) {
+        stats.Add(i == 0 ? 500.0 : 40.0); // one beyond the histogram
+    }
+    t.Expect(std::abs(stats.average_fps() - 1000.0 * 1000.0 / (990.0 * 16.0 + 860.0)) < 0.01 && stats.worst_ms() == 500.0, "average and worst are exact");
+    t.Expect(stats.low_fps(0.01) > 15.0 && stats.low_fps(0.01) < 20.0 && stats.low_fps(0.5) > 55.0, "the slowest 1% are the ten long frames");
+}
+
+void TestLogFile(TestContext& t) {
+    const auto dir = FreshFolder("log-file");
+    WriteFile(dir / "x.log", std::vector<uint8_t>(emugbds::frontend::LogFile::kMaxSize + 1u, 'x'));
+    std::ostringstream console;
+    std::streambuf* real = std::cerr.rdbuf(console.rdbuf());
+    {
+        const emugbds::frontend::LogFile log(dir / "x.log");
+        std::cerr << "one " << 1 << "\n" << "two\n";
+        const std::string line(1000u, 'y');
+        for (int i = 0; i < 400; ++i) {
+            std::cerr << line << "\n";
+        }
+    }
+    std::cerr << "after\n";
+    std::cerr.rdbuf(real);
+    const std::vector<uint8_t> bytes = ReadBytes(dir / "x.log");
+    const std::string text(bytes.begin(), bytes.end());
+    t.Expect(console.str().find("one 1\ntwo\n") == 0u && console.str().find("after\n") != std::string::npos, "the console still gets everything");
+    t.Expect(text.find("  one 1") != std::string::npos && text.find("after") == std::string::npos, "the file gets it while the log is open");
+    t.Expect(text.size() < emugbds::frontend::LogFile::kMaxSize + 2000u && std::filesystem::exists(dir / "x.log.old"), "and stays small");
+}
+
+void TestFrontendSettings(TestContext& t) {
+    using emugbds::frontend::DsLayout;
+    using emugbds::frontend::Settings;
+    const auto dir = MakeTempRoot() / "frontend-settings";
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir);
+    const auto path = dir / "emugbds.ini";
+    std::string error;
+
+    Settings missing;
+    t.Expect(missing.Load(path, error), "a missing settings file loads");
+    t.Expect(missing.gba_scale == 3 && missing.ds_scale == 2 && missing.keys[0] == "Z" && missing.keys[3] == "Return",
+        "a missing settings file keeps the defaults");
+
+    Settings settings;
+    for (int i = 0; i < 10; ++i) {
+        settings.AddRecentRom("rom" + std::to_string(i) + ".gba");
+    }
+    settings.AddRecentRom("rom5.gba");
+    t.Expect(settings.recent_roms.size() == Settings::kMaxRecentRoms && settings.recent_roms[0] == "rom5.gba" &&
+        settings.recent_roms[1] == "rom9.gba" && std::count(settings.recent_roms.begin(), settings.recent_roms.end(),
+        std::string("rom5.gba")) == 1, "recent ROMs are most recent first, without duplicates, and capped");
+
+    settings.gba_bios = "D:/bios/gba bios.bin";
+    settings.nds_firmware = "fw.bin";
+    settings.last_directory = "D:/roms";
+    settings.ds_scale = 4;
+    settings.ds_layout = DsLayout::Horizontal;
+    settings.fast_forward_speed = 0;
+    settings.gba_via_ds_firmware = true;
+    settings.keys[3] = "Space";
+    settings.pad[0] = "a";
+    settings.volume = 35;
+    settings.muted = true;
+    settings.pause_on_focus_loss = true;
+    settings.slot2_carts["D:/roms/dp.nds"] = "D:/roms/emerald.gba";
+    settings.theme = emugbds::frontend::Theme::Light;
+    settings.pinned_roms = {"rom9.gba"};
+    settings.playtime["D:/roms/a=b.gba"] = 7261;
+    settings.window_position = {-1200, 40};
+    settings.ds_gap = 90;
+    settings.ds_swap = true;
+    settings.integer_scaling = true;
+    settings.vault_size = 12;
+    settings.hotkeys[0] = "Ctrl+Shift+Keypad +";
+    settings.hotkeys[1].clear();
+    settings.show_status_bar = false;
+    emugbds::frontend::GameOverrides& quiet = settings.games["D:/roms/dp.nds"];
+    quiet.volume = 0;
+    quiet.muted = false; // false is a choice too: this game stays on when the rest is muted
+    quiet.ds_layout = DsLayout::Vertical;
+    emugbds::frontend::GameOverrides& own_keys = settings.games["D:/roms/a=b.gba"];
+    own_keys.scale = 6;
+    own_keys.keys = settings.keys;
+    (*own_keys.keys)[0] = "Keypad |";
+    own_keys.pad = settings.pad;
+    settings.games["D:/roms/same.gba"]; // nothing of its own: not worth a line
+    t.Expect(settings.Save(path, error), "settings save");
+    t.Expect(!std::filesystem::exists(dir / "emugbds.ini.tmp"), "saving leaves no temporary file");
+    Settings reloaded;
+    t.Expect(reloaded.Load(path, error), "saved settings load");
+    t.Expect(reloaded.gba_bios == settings.gba_bios && reloaded.nds_firmware == "fw.bin" &&
+        reloaded.nds_bios7.empty() && reloaded.last_directory == "D:/roms" &&
+        reloaded.recent_roms == settings.recent_roms && reloaded.ds_scale == 4 &&
+        reloaded.ds_layout == DsLayout::Horizontal && reloaded.fast_forward_speed == 0 &&
+        reloaded.gba_via_ds_firmware && reloaded.keys == settings.keys && reloaded.pad == settings.pad &&
+        reloaded.volume == 35 && reloaded.muted && reloaded.pause_on_focus_loss &&
+        reloaded.slot2_carts == settings.slot2_carts && reloaded.theme == emugbds::frontend::Theme::Light && reloaded.pinned_roms == settings.pinned_roms &&
+        reloaded.playtime == settings.playtime && reloaded.window_position == settings.window_position && reloaded.ds_gap == 90 &&
+        reloaded.ds_swap && reloaded.integer_scaling && reloaded.vault_size == 12 && reloaded.hotkeys == settings.hotkeys && !reloaded.show_status_bar,
+        "every setting survives a save and load");
+    t.Expect(reloaded.games.size() == 2u, "only games with their own settings are kept");
+    const auto& game = reloaded.games["D:/roms/dp.nds"];
+    t.Expect(game.volume == 0 && game.muted == false && game.ds_layout == DsLayout::Vertical && !game.scale && !game.keys &&
+        !game.pad, "a game's own sound and layout survive, and the rest still follows the settings for all games");
+    const auto& remapped = reloaded.games["D:/roms/a=b.gba"];
+    t.Expect(remapped.scale == 6 && remapped.keys == own_keys.keys && remapped.pad == own_keys.pad && !remapped.volume,
+        "a game's own controls survive, whatever characters the path and key names have");
+
+    {
+        std::ofstream edited(path, std::ios::trunc);
+        edited << "gba_scale=99\nds_scale=x\nds_layout=diagonal\nfast_forward_speed=-1\nkey.A=\n"
+               << "not a setting\n# key.B=W\nkey.B=Q\r\nkey.Nope=Z\n"
+               << "game.scale=x.gba|9\ngame.volume=x.gba|loud\ngame.muted=|1\ngame.scale=x.gba\ngame.nope=x.gba|1\n"
+               << "game.ds_layout=x.gba|diagonal\n";
+    }
+    Settings hand_edited;
+    t.Expect(hand_edited.Load(path, error), "a hand-edited settings file loads");
+    t.Expect(hand_edited.gba_scale == 3 && hand_edited.ds_scale == 2 && hand_edited.ds_layout == DsLayout::Vertical &&
+        hand_edited.fast_forward_speed == 4 && hand_edited.keys[0] == "Z",
+        "out-of-range, malformed, and empty values keep the defaults");
+    t.Expect(hand_edited.keys[1] == "Q", "a CRLF line still sets its key");
+    t.Expect(hand_edited.games.empty(), "malformed settings of one game are ignored");
+
+    // Pinned games are never pushed out of the list, and a list of only pinned games still takes a new one.
+    Settings pins;
+    for (int i = 0; i < 8; ++i) {
+        pins.AddRecentRom("pin" + std::to_string(i));
+    }
+    pins.pinned_roms = {"pin0", "pin1"};
+    pins.AddRecentRom("new");
+    t.Expect(pins.recent_roms.size() == 8u && pins.recent_roms.front() == "new" && pins.recent_roms.back() == "pin0" &&
+        std::count(pins.recent_roms.begin(), pins.recent_roms.end(), "pin2") == 0, "the oldest unpinned game makes room");
+    pins.pinned_roms = {pins.recent_roms.begin(), pins.recent_roms.end()};
+    pins.AddRecentRom("one more");
+    t.Expect(pins.recent_roms.size() == 9u && pins.recent_roms.front() == "one more", "pinned games all stay");
+    pins.RemoveRecentRom("pin0");
+    t.Expect(pins.recent_roms.size() == 8u && pins.pinned_roms.count("pin0") == 0u, "a removed game is no longer pinned");
+
+    // A file full of zeros (a power cut) or of something else entirely is recognised; an odd one is not blamed.
+    bool damaged = false;
+    WriteFile(path, std::vector<uint8_t>(500u, 0u));
+    t.Expect(Settings{}.Load(path, error, &damaged) && damaged, "a file of zeros counts as damaged");
+    WriteFile(path, {'a', 'b', '=', '1', '\n'});
+    t.Expect(Settings{}.Load(path, error, &damaged) && !damaged, "settings of another version do not");
+    WriteFile(path, {});
+    t.Expect(Settings{}.Load(path, error, &damaged) && !damaged, "nor does an empty file");
+    std::filesystem::remove_all(dir);
+}
+
+// Built-in DS firmware: valid header/wifi/AP/user-settings CRCs per GBATEK, direct boot
+// copies user settings to 27FFC80h, touch calibration maps pixels 1:1, channel table loads,
+// MAC delta recomputes CRC, and writes never touch disk.
+void TestSaveSlots(TestContext& t) {
+    using namespace emugbds::frontend;
+    const auto dir = MakeTempRoot() / "save-slots";
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir);
+    const auto first = dir / "Game 1.0-ABCD.state";
+    std::string error;
+    t.Expect(SlotPath(first, 1) == first && SlotPath(first, 3).filename() == "Game 1.0-ABCD-slot3.state",
+        "slot 1 is the file 0.4.0 used and the others are named after it");
+    t.Expect(!ReadSlotInfo(first).used, "a missing file is an empty slot");
+
+    // A 0.4.0 file: the state alone.
+    const std::vector<uint8_t> state = {'E', 'G', 'S', 'T', 1, 2, 3, 4, 5, 6, 7, 8, 9, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 42};
+    WriteFile(first, state);
+    SlotInfo info = ReadSlotInfo(first);
+    std::vector<uint8_t> loaded;
+    const int64_t now = static_cast<int64_t>(std::time(nullptr));
+    t.Expect(info.used && info.name.empty() && info.pixels.empty() && std::abs(info.time - now) < 60,
+        "a 0.4.0 state shows its file time and no picture");
+    t.Expect(ReadSlotState(first, loaded, error) && loaded == state, "a 0.4.0 state reads back whole");
+    t.Expect(RenameSlot(first, "Before the boss", error) && ReadSlotState(first, loaded, error) && loaded == state &&
+        ReadSlotInfo(first).name == "Before the boss" && ReadSlotInfo(first).time == info.time,
+        "naming a 0.4.0 state keeps the state and its time");
+
+    // A 4x2 frame becomes 2x1: each pixel the average of a 2x2 block.
+    const std::vector<uint32_t> frame = {0xFF0000FFu, 0xFF0000FFu, 0xFF101010u, 0xFF101010u,
+                                         0xFF000001u, 0xFF000001u, 0xFF303030u, 0xFF303030u};
+    SlotInfo fresh;
+    fresh.time = 1234567890;
+    SetSlotPicture(fresh, frame.data(), 4u, 2u);
+    t.Expect(fresh.width == 2u && fresh.height == 1u && fresh.pixels == std::vector<uint32_t>{0xFF000080u, 0xFF202020u},
+        "the picture is a half-size copy of the frame");
+    fresh.name = std::string(kMaxSlotName - 1u, 'x') + "\xC3\xA9"; // the limit falls inside the last character
+    const auto third = SlotPath(first, 3);
+    t.Expect(WriteSlot(third, state, fresh, error) && ReadSlotState(third, loaded, error) && loaded == state,
+        "a slot gives back exactly the state it was given");
+    info = ReadSlotInfo(third);
+    t.Expect(info.time == 1234567890 && info.pixels == fresh.pixels && info.name == std::string(kMaxSlotName - 1u, 'x'),
+        "picture, time and name come back, the name cut between characters");
+    t.Expect(ReadSlotInfo(first).name == "Before the boss", "slots do not touch each other");
+
+    // A torn file: no footer, so the core sees the bytes as they are and its checksum refuses them.
+    std::vector<uint8_t> bytes;
+    t.Expect(emugbds::core::ReadWholeFile(third, bytes, error), "the slot file reads");
+    bytes.resize(bytes.size() - 7u);
+    WriteFile(third, bytes);
+    t.Expect(ReadSlotState(third, loaded, error) && loaded == bytes && ReadSlotInfo(third).pixels.empty(),
+        "a torn slot file is not mistaken for a complete one");
+    t.Expect(!RenameSlot(dir / "none.state", "x", error) && !std::filesystem::exists(dir / "none.state"),
+        "naming an empty slot creates nothing");
+    bool leftovers = false;
+    for (const auto& entry : std::filesystem::directory_iterator(dir)) {
+        leftovers |= entry.path().extension() == ".tmp";
+    }
+    t.Expect(!leftovers, "writing slots leaves no temporary files");
+    std::filesystem::remove_all(dir);
+}
+
+} // namespace
+
+std::vector<NamedTest> FrontendTests() {
+    return {
+        {"frontend_settings", &TestFrontendSettings},
+        {"save_slots", &TestSaveSlots},
+        {"save_ownership", &TestSaveOwnership},
+        {"save_vault", &TestSaveVault},
+        {"session_locks", &TestSessionLocks},
+        {"save_write_failure", &TestSaveWriteFailure},
+        {"file_checks", &TestFileChecks},
+        {"frame_stats", &TestFrameStats},
+        {"log_file", &TestLogFile},
+        {"rom_image", &TestRomImage},
+    };
+}
+
+} // namespace emugbds::tests

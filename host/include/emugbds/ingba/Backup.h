@@ -7,6 +7,9 @@
 // save file, or from the address width of the game's first transfer. Saves go
 // to a file next to the ROM.
 
+#include "emugbds/core/RomImage.h"
+#include "emugbds/core/SaveFile.h"
+
 #include <cstdint>
 #include <filesystem>
 #include <string>
@@ -25,7 +28,10 @@ public:
     // Saves or loads this part of a save state (see core/StateStream.h).
     void SyncState(core::StateStream& s);
     // The type named by the first ID string at a word-aligned ROM offset.
-    static BackupType Detect(const std::vector<uint8_t>& rom);
+    static BackupType Detect(const core::RomImage& rom);
+
+    // Whether a save file of `size` bytes belongs to a chip of `type`.
+    static bool ValidSize(BackupType type, uint64_t size) noexcept;
 
     // Starts a blank chip of `type`, then loads `path` if it exists.
     bool Load(BackupType type, const std::filesystem::path& path, std::string& error);
@@ -44,24 +50,18 @@ public:
     // Writes the save file when the contents changed; returns false (with error) on failure.
     bool Flush(std::string& error);
     // From now on writes stay in memory; the file is left as it is.
-    void DetachFile() noexcept { path_.clear(); }
-    bool dirty() const noexcept { return dirty_; }
-    // Increments on every change, so callers can wait for writes to settle before flushing.
-    uint64_t revision() const noexcept { return revision_; }
+    void DetachFile() noexcept { file_.Detach(); }
+    const core::BatteryFile& file() const noexcept { return file_; }
     const std::vector<uint8_t>& data() const noexcept { return data_; }
 
 private:
     enum class FlashState : uint8_t { Ready, Unlock1, Unlock2, EraseUnlock1, EraseUnlock2, EraseCommand, Program, BankSelect };
 
-    void Changed() noexcept {
-        dirty_ = true;
-        ++revision_;
-    }
     void WriteFlash(uint32_t offset, uint8_t value);
     void RunEepromCommand();
 
     BackupType type_ = BackupType::None;
-    std::filesystem::path path_;
+    core::BatteryFile file_;
     std::vector<uint8_t> data_; // empty for an EEPROM whose size is not known yet
     FlashState flash_state_ = FlashState::Ready;
     bool flash_id_mode_ = false;
@@ -70,8 +70,6 @@ private:
     uint32_t eeprom_expected_bits_ = 0;
     uint32_t eeprom_read_block_ = 0;
     uint32_t eeprom_read_position_ = 68; // 68 = no read in progress (the chip reports ready)
-    bool dirty_ = false;
-    uint64_t revision_ = 0;
 };
 
 } // namespace emugbds::ingba

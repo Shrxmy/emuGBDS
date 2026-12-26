@@ -1,22 +1,15 @@
 #include "FileBrowser.h"
 
+#include "Theme.h"
+#include "emugbds/frontend/Text.h"
+
 #include "imgui.h"
 
 #include <algorithm>
-#include <cctype>
 #include <cstring>
 #include <system_error>
 
 namespace emugbds::frontend {
-namespace {
-
-std::string Lower(std::string text) {
-    std::transform(text.begin(), text.end(), text.begin(),
-        [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    return text;
-}
-
-} // namespace
 
 void FileBrowser::Open(std::string title, const std::filesystem::path& directory, std::vector<std::string> extensions) {
     title_ = std::move(title);
@@ -68,7 +61,13 @@ void PrepareDialogWindow(const ImVec2& default_size) {
     const ImGuiViewport* viewport = ImGui::GetMainViewport();
     ImGui::SetNextWindowPos(viewport->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
     if (default_size.x > 0.0f || default_size.y > 0.0f) {
-        ImGui::SetNextWindowSize(default_size, ImGuiCond_Appearing);
+        // Never larger than the screen, whatever its scale. With one viewport the dialog lives inside the window.
+        ImVec2 room = viewport->WorkSize;
+        if (ImGuiPlatformIO& platform = ImGui::GetPlatformIO(); platform.Monitors.Size > 0 &&
+            (ImGui::GetIO().ConfigFlags & ImGuiConfigFlags_ViewportsEnable) != 0) {
+            room = platform.Monitors[0].WorkSize;
+        }
+        ImGui::SetNextWindowSize(ImVec2(std::min(Px(default_size.x), room.x), std::min(Px(default_size.y), room.y)), ImGuiCond_Appearing);
     }
 }
 
@@ -106,7 +105,7 @@ bool FileBrowser::Draw(std::filesystem::path& chosen) {
         }
     }
     if (!list_error_.empty()) {
-        ImGui::TextColored(ImVec4(1.0f, 0.5f, 0.4f, 1.0f), "%s", list_error_.c_str());
+        ImGui::TextColored(ErrorColor(), "%s", list_error_.c_str());
     }
 
     const float footer = ImGui::GetFrameHeightWithSpacing();
@@ -117,7 +116,7 @@ bool FileBrowser::Draw(std::filesystem::path& chosen) {
             ImGui::PushID(i);
             if (ImGui::Selectable(label.c_str(), selected_ == i, ImGuiSelectableFlags_AllowDoubleClick)) {
                 selected_ = i;
-                if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
+                if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) || !ImGui::IsMouseReleased(ImGuiMouseButton_Left)) { // or Enter
                     if (entry.folder) {
                         next_directory = directory_ / std::filesystem::u8path(entry.name);
                     } else {
@@ -139,7 +138,7 @@ bool FileBrowser::Draw(std::filesystem::path& chosen) {
     }
     ImGui::EndDisabled();
     ImGui::SameLine();
-    if (ImGui::Button("Cancel")) {
+    if (ImGui::Button("Cancel") || ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
         open_ = false;
     }
 

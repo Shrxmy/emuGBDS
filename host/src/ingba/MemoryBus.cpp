@@ -1,4 +1,5 @@
 #include "emugbds/ingba/MemoryBus.h"
+#include "emugbds/arm/ArmCpu.h"
 #include "emugbds/core/StateStream.h"
 #include "emugbds/ingba/MemoryConstants.h"
 #include "emugbds/ingba/VideoConstants.h"
@@ -21,15 +22,77 @@ constexpr std::array<uint8_t, 0x22u> kPsgReadMask = {
     0x00u, 0xFFu, 0x00u, 0x00u, 0xFFu, 0x40u, 0x00u, 0x00u, // NR41/42, NR43/44
     0x77u, 0xFFu};                                          // NR50/51
 
+// Readable bits of every I/O halfword (GBATEK "GBA I/O Map"); 0 = write-only or unused.
+constexpr std::array<uint16_t, 0x200u> BuildIoReadMask() {
+    std::array<uint16_t, 0x200u> mask{};
+    const auto set = [&mask](uint32_t first, uint32_t last, uint16_t bits) {
+        for (uint32_t offset = first; offset <= last; offset += 2u) {
+            mask[offset / 2u] = bits;
+        }
+    };
+    set(0x000u, 0x006u, 0xFFFFu); // DISPCNT, green swap, DISPSTAT, VCOUNT
+    set(0x008u, 0x00Au, 0xDFFFu); // BG0CNT, BG1CNT
+    set(0x00Cu, 0x00Eu, 0xFFFFu); // BG2CNT, BG3CNT
+    set(0x048u, 0x04Au, 0x3F3Fu); // WININ, WINOUT
+    set(0x050u, 0x050u, 0x3FFFu); // BLDCNT
+    set(0x052u, 0x052u, 0x1F1Fu); // BLDALPHA
+    set(0x060u, 0x064u, 0xFFFFu); // PSG channels; kPsgReadMask has their bits
+    set(0x068u, 0x068u, 0xFFFFu);
+    set(0x06Cu, 0x06Cu, 0xFFFFu);
+    set(0x070u, 0x074u, 0xFFFFu);
+    set(0x078u, 0x078u, 0xFFFFu);
+    set(0x07Cu, 0x07Cu, 0xFFFFu);
+    set(0x080u, 0x080u, 0xFFFFu);
+    set(0x082u, 0x082u, 0x770Fu); // SOUNDCNT_H
+    set(0x084u, 0x084u, 0x008Fu); // SOUNDCNT_X
+    set(0x088u, 0x088u, 0xC3FEu); // SOUNDBIAS
+    set(0x090u, 0x09Eu, 0xFFFFu); // wave RAM
+    set(0x0BAu, 0x0BAu, 0xF7E0u); // DMA0CNT_H-DMA3CNT_H
+    set(0x0C6u, 0x0C6u, 0xF7E0u);
+    set(0x0D2u, 0x0D2u, 0xF7E0u);
+    set(0x0DEu, 0x0DEu, 0xFFE0u);
+    set(0x100u, 0x10Eu, 0xFFFFu); // timers
+    set(0x120u, 0x12Au, 0xFFFFu); // SIO
+    set(0x130u, 0x130u, 0x03FFu); // KEYINPUT
+    set(0x132u, 0x132u, 0xC3FFu); // KEYCNT
+    set(0x134u, 0x134u, 0xFFFFu); // RCNT
+    set(0x140u, 0x140u, 0xFFFFu); // JOYCNT
+    set(0x150u, 0x158u, 0xFFFFu); // JOY_RECV, JOY_TRANS, JOYSTAT
+    set(0x200u, 0x202u, 0x3FFFu); // IE, IF
+    set(0x204u, 0x204u, 0xFFFFu); // WAITCNT
+    set(0x208u, 0x208u, 0x0001u); // IME
+    set(0x300u, 0x300u, 0x00FFu); // POSTFLG; HALTCNT is write-only
+    return mask;
+}
+constexpr std::array<uint16_t, 0x200u> kIoReadMask = BuildIoReadMask();
+constexpr uint16_t kKeypadInterrupt = 1u << 12;
+
+// Without a BIOS file, calls are emulated in Core and interrupts run this: the IRQ entry and exit
+// that GBATEK documents ("BIOS Interrupt handling"), at its real addresses, so the handler sees the
+// usual registers and stack and protected reads return the usual opcodes.
+std::vector<uint8_t> HleBiosImage() {
+    std::vector<uint8_t> image(kBiosSize, 0u);
+    const auto word = [&image](uint32_t address, uint32_t value) { std::memcpy(&image[address], &value, sizeof(value)); };
+    word(0x018u, 0xEA000042u); // b      128h
+    word(0x128u, 0xE92D500Fu); // stmfd  r13!,r0-r3,r12,r14
+    word(0x12Cu, 0xE3A00301u); // mov    r0,4000000h
+    word(0x130u, 0xE28FE000u); // add    r14,r15,0h
+    word(0x134u, 0xE510F004u); // ldr    r15,[r0,-4h]
+    word(0x138u, 0xE8BD500Fu); // ldmfd  r13!,r0-r3,r12,r14
+    word(0x13Cu, 0xE25EF004u); // subs   r15,r14,4h
+    word(0x144u, 0xE55EC002u); // only ever prefetched: what BIOS reads return after an interrupt
+    return image;
+}
+
 } // namespace
 
 bool MemoryBus::LoadBios(const std::filesystem::path& bios_path, std::string& error) {
     std::vector<uint8_t> bios_image;
-    if (!LoadWholeFile(bios_path, bios_image, error)) {
+    if (!core::ReadWholeFile(bios_path, bios_image, error)) {
         return false;
     }
     if (bios_image.size() != kBiosSize) {
-        error = "GBA BIOS must be exactly 16 KiB: " + bios_path.string();
+        error = "GBA BIOS must be exactly 16 KiB: " + bios_path.u8string();
         return false;
     }
 
@@ -47,8 +110,8 @@ bool MemoryBus::LoadBios(const std::filesystem::path& bios_path, std::string& er
 
 
 bool MemoryBus::LoadRom(const std::filesystem::path& rom_path, std::string& error) {
-    std::vector<uint8_t> rom_image;
-    if (!LoadWholeFile(rom_path, rom_image, error)) {
+    core::RomImage rom_image;
+    if (!rom_image.Load(rom_path, error)) {
         return false;
     }
 
@@ -59,6 +122,7 @@ bool MemoryBus::LoadRom(const std::filesystem::path& rom_path, std::string& erro
         return false;
     }
     backup_ = std::move(backup);
+    rom_image.ReleasePages(); // looking for the save chip read all of it
     rom_ = std::move(rom_image);
     rtc_.Reset();
     gpio_data_ = 0u;
@@ -81,8 +145,30 @@ bool MemoryBus::LoadRom(const std::filesystem::path& rom_path, std::string& erro
 void MemoryBus::ApplyKeyInputMasks(uint32_t press_mask, uint32_t release_mask) noexcept {
     const uint16_t press = static_cast<uint16_t>(press_mask & 0x03FFu);
     const uint16_t release = static_cast<uint16_t>(release_mask & 0x03FFu);
+    const bool before = KeyCombinationHeld();
     keyinput_state_ = static_cast<uint16_t>((keyinput_state_ & ~press) | release);
     keyinput_state_ &= 0x03FFu;
+    if (!before && KeyCombinationHeld()) {
+        SetInterruptRequest(kKeypadInterrupt);
+    }
+}
+
+
+// GBATEK 4000132h: bit 14 enables the IRQ, bit 15 asks for all selected buttons instead of any.
+bool MemoryBus::KeyCombinationHeld() const noexcept {
+    const uint32_t keycnt = Io16(kKeyCntAddress);
+    const uint32_t selected = keycnt & 0x3FFu;
+    const uint32_t pressed = ~static_cast<uint32_t>(keyinput_state_) & selected;
+    return (keycnt & 0x4000u) != 0u && pressed != 0u && ((keycnt & 0x8000u) == 0u || pressed == selected);
+}
+
+
+void MemoryBus::WriteKeyCnt(uint16_t value) noexcept {
+    const bool before = KeyCombinationHeld();
+    WriteIo16Direct(kKeyCntAddress, value);
+    if (!before && KeyCombinationHeld()) {
+        SetInterruptRequest(kKeypadInterrupt);
+    }
 }
 
 
@@ -108,6 +194,11 @@ void MemoryBus::SetLcdStatus(uint16_t vcount, bool vblank, bool hblank, bool vco
     io_[dispstat_hi] = static_cast<uint8_t>((dispstat >> 8u) & 0xFFu);
     io_[vcount_lo] = static_cast<uint8_t>(vcount & 0xFFu);
     io_[vcount_hi] = static_cast<uint8_t>((vcount >> 8u) & 0xFFu);
+}
+
+
+uint32_t MemoryBus::OpenBus() const {
+    return open_bus_cpu_ != nullptr ? open_bus_cpu_->PrefetchedOpcode() : 0u;
 }
 
 
@@ -223,7 +314,7 @@ void MemoryBus::AdvanceTimersNow(uint32_t cycles) {
     // Sample before the timers move: callers never step past a timer overflow,
     // so FIFO output levels are constant across these cycles.
     apu_.Advance(cycles, ReadIo16Direct(kSoundCntLAddress), ReadIo16Direct(kSoundCntHAddress),
-        ReadIo16Direct(kSoundCntXAddress));
+        ReadIo16Direct(kSoundCntXAddress), Io16(kSoundBiasAddress));
     for (uint32_t timer = 0u; timer < timer_counters_.size(); ++timer) {
         const uint16_t control = timer_control_[timer];
         if ((control & 0x0080u) == 0u || (control & 0x0004u) != 0u) {
@@ -272,8 +363,9 @@ void MemoryBus::TryStartImmediateDma(uint32_t control_high_address, uint8_t prev
         }
         // The hardware copies SAD/DAD/CNT_L into internal counters and never writes them back,
         // so sound engines can restart a buffer just by toggling the enable bit.
-        dma_source_[channel] = ReadIo32Direct(base + 0u);
-        dma_destination_[channel] = ReadIo32Direct(base + 4u);
+        // Only DMA1-3 can read the cartridge and only DMA3 can write to it: the others lack address bit 27.
+        dma_source_[channel] = ReadIo32Direct(base + 0u) & (channel == 0u ? 0x07FFFFFFu : 0x0FFFFFFFu);
+        dma_destination_[channel] = ReadIo32Direct(base + 4u) & (channel == 3u ? 0x0FFFFFFFu : 0x07FFFFFFu);
         dma_count_[channel] = ReadIo16Direct(base + 8u);
         if ((control & kDmaStartTimingMask) != 0u) {
             return;
@@ -296,6 +388,15 @@ void MemoryBus::TriggerDmaTiming(uint32_t timing_code) {
             continue;
         }
         ExecuteDmaTransfer(channel, true);
+    }
+}
+
+
+void MemoryBus::StopVideoCaptureDma() noexcept {
+    const uint32_t control_address = kDmaBaseAddresses[3] + 10u;
+    const uint16_t control = ReadIo16Direct(control_address);
+    if ((control & kDmaStartTimingMask) == kDmaStartTimingMask) {
+        WriteIo16Direct(control_address, static_cast<uint16_t>(control & ~kDmaEnableBit));
     }
 }
 
@@ -335,7 +436,7 @@ void MemoryBus::ExecuteDmaTransfer(uint32_t channel, bool timed_trigger) {
     uint32_t source = dma_source_[channel];
     uint32_t destination = dma_destination_[channel];
 
-    const uint16_t count = dma_count_[channel];
+    const uint32_t count = dma_count_[channel] & (channel == 3u ? 0xFFFFu : 0x3FFFu);
     uint16_t control = ReadIo16Direct(base + 10u);
 
     // Sound FIFO mode always moves 4 words to a fixed destination, ignoring count and width.
@@ -373,6 +474,15 @@ void MemoryBus::ExecuteDmaTransfer(uint32_t channel, bool timed_trigger) {
     if (channel == 3u && InEepromWindow(destination)) {
         backup_.BeginEepromStream(units); // the chip decodes the command once all its bits arrive
     }
+    // GBATEK "Transfer Rate/Timing": 2N+2(n-1)S+xI, x = 2, or 4 when both ends are in the cartridge.
+    // shortcut: the data moves at once and the time passes afterwards, so a higher-priority channel
+    // cannot cut into a running transfer; nothing but another DMA could tell.
+    const auto& source_cost = access_times_.cost[(source >> 24u) & 15u][0];
+    const auto& destination_cost = access_times_.cost[(destination >> 24u) & 15u][0];
+    const auto in_cartridge = [](uint32_t address) { return address >= kRomBase; };
+    dma_cycles_ += source_cost[0][word_transfer] + destination_cost[0][word_transfer] +
+        (units - 1u) * (source_cost[1][word_transfer] + destination_cost[1][word_transfer]) +
+        (in_cartridge(source) && in_cartridge(destination) ? 4u : 2u);
     const int32_t source_delta = compute_delta(source_control, true);
     const int32_t destination_delta = fifo_mode ? 0 : compute_delta(destination_control, false);
 
@@ -432,21 +542,24 @@ uint8_t MemoryBus::Read8Slow(uint32_t address) const {
     switch (address >> 24u) {
     case 0x00u:
         if (address < kBiosSize) {
-            if (!bios_loaded_ || !cpu_in_bios_) {
+            if (!cpu_in_bios_) {
                 return static_cast<uint8_t>((bios_latch_ >> ((address & 3u) * 8u)) & 0xFFu);
             }
             return bios_[address];
         }
-        return 0u;
+        return static_cast<uint8_t>(OpenBus() >> ((address & 3u) * 8u));
     case 0x02u:
         return ReadFromMirroredSpan(ewram_, kEwramBase, address);
     case 0x03u:
         return ReadFromMirroredSpan(iwram_, kIwramBase, address);
     case 0x04u: {
-        if (address >= kIoBase + kIoSize) {
-            return 0u;
-        }
         const uint32_t offset = address - kIoBase;
+        const uint32_t word = (offset >> 2u) * 2u;
+        if (offset >= kIoSize ||
+            ((kIoReadMask[word] | kIoReadMask[word + 1u]) == 0u && word * 2u != kMosaicAddress - kIoBase)) {
+            return static_cast<uint8_t>(OpenBus() >> ((address & 3u) * 8u)); // nothing readable in the whole word
+        }
+        const uint8_t read_mask = static_cast<uint8_t>(kIoReadMask[offset >> 1u] >> ((offset & 1u) * 8u));
         if (offset >= 0x100u && offset < 0x110u) {
             FlushTimers();
             const uint32_t timer = (offset - 0x100u) >> 2u;
@@ -487,7 +600,7 @@ uint8_t MemoryBus::Read8Slow(uint32_t address) const {
             FlushTimers();
             return apu_.ReadWave(address - kWaveRamAddress);
         }
-        return io_[offset];
+        return static_cast<uint8_t>(io_[offset] & read_mask);
     }
     case 0x05u:
         return palette_[address & (kPaletteSize - 1u)];
@@ -507,7 +620,7 @@ uint8_t MemoryBus::Read8Slow(uint32_t address) const {
     case 0x0Fu:
         return backup_.Read8(address - kSaveBase);
     default:
-        return 0u;
+        return static_cast<uint8_t>(OpenBus() >> ((address & 3u) * 8u));
     }
 }
 
@@ -631,6 +744,7 @@ MemoryBus::MemoryBus()
       write_pages_(arm::FastMemory::kPageCount, nullptr) {
     fast_memory_.read_pages = read_pages_.data();
     fast_memory_.write_pages = write_pages_.data();
+    bios_ = HleBiosImage();
     RefreshFastPages();
     RefreshAccessTimes();
 }
@@ -709,7 +823,7 @@ uint16_t MemoryBus::Read16(uint32_t address) const {
 uint16_t MemoryBus::Read16Slow(uint32_t address) const {
     if ((address & 1u) == 0u) {
         if (address < kBiosSize) {
-            if (!bios_loaded_ || !cpu_in_bios_) {
+            if (!cpu_in_bios_) {
                 return static_cast<uint16_t>(bios_latch_ >> ((address & 2u) * 8u));
             }
             uint16_t value;
@@ -717,10 +831,8 @@ uint16_t MemoryBus::Read16Slow(uint32_t address) const {
             return value;
         }
         const uint32_t io_offset = address - kIoBase;
-        if (io_offset < 0x60u) {
-            uint16_t value;
-            std::memcpy(&value, &io_[io_offset], sizeof(value));
-            return value;
+        if (io_offset < 0x60u && kIoReadMask[io_offset >> 1u] != 0u) {
+            return static_cast<uint16_t>(Io16(address) & kIoReadMask[io_offset >> 1u]);
         }
     }
     if (InEepromWindow(address)) {
@@ -762,7 +874,7 @@ uint32_t MemoryBus::Read32(uint32_t address) const {
 
 uint32_t MemoryBus::Read32Slow(uint32_t address) const {
     if ((address & 3u) == 0u && address < kBiosSize) {
-        if (!bios_loaded_ || !cpu_in_bios_) {
+        if (!cpu_in_bios_) {
             return bios_latch_;
         }
         uint32_t value;
@@ -828,6 +940,11 @@ void MemoryBus::Write8(uint32_t address, uint8_t value) {
         }
         if (address == kKeyInputAddress || address == kKeyInputAddress + 1u || address == kVCountAddress ||
             address == kVCountAddress + 1u) {
+            return;
+        }
+        if ((address & ~1u) == kKeyCntAddress) {
+            const uint32_t shift = (address & 1u) * 8u;
+            WriteKeyCnt(static_cast<uint16_t>((Io16(kKeyCntAddress) & ~(0xFFu << shift)) | (static_cast<uint32_t>(value) << shift)));
             return;
         }
         if (address == kPostFlgAddress + 1u) {
@@ -902,6 +1019,10 @@ void MemoryBus::Write8(uint32_t address, uint8_t value) {
         } else if (address == kDispStatAddress + 1u) {
             vcount_target_written_ = true;
         }
+        if (address - kBg2AffineAddress < 0x20u && (address & 8u) != 0u) {
+            const uint32_t register_index = ((address >> 3u) & 2u) | ((address >> 2u) & 1u); // BG2X, BG2Y, BG3X, BG3Y
+            affine_written_ = static_cast<uint8_t>(affine_written_ | (1u << register_index));
+        }
         const uint8_t previous = io_[address - kIoBase];
         io_[address - kIoBase] = value;
         if (address == kDispCntAddress || address == kDispCntAddress + 1u) {
@@ -912,6 +1033,7 @@ void MemoryBus::Write8(uint32_t address, uint8_t value) {
         return;
     }
     if (address >= kPaletteBase && address < kPaletteBase + 0x01000000u) {
+        palette_written_ = true;
         const size_t offset = static_cast<size_t>((address - kPaletteBase) & (palette_.size() - 1u)) & ~size_t{1u};
         palette_[offset] = value;
         palette_[offset + 1u] = value;
@@ -948,6 +1070,7 @@ void MemoryBus::Write16(uint32_t address, uint16_t value) {
         }
         const uint32_t region = address >> 24u;
         if (region == 0x05u) {
+            palette_written_ = true;
             std::memcpy(&palette_[address & (kPaletteSize - 1u)], &value, sizeof(value));
             return;
         }
@@ -956,6 +1079,7 @@ void MemoryBus::Write16(uint32_t address, uint16_t value) {
             return;
         }
         if (region == 0x07u) {
+            oam_written_ = true;
             std::memcpy(&oam_[address & (kOamSize - 1u)], &value, sizeof(value));
             return;
         }
@@ -972,6 +1096,10 @@ void MemoryBus::Write16(uint32_t address, uint16_t value) {
         Write8(address, static_cast<uint8_t>(value)); // 8-bit bus: one byte reaches the chip
         return;
     }
+    if (address == kKeyCntAddress) {
+        WriteKeyCnt(value); // both bytes at once: half a new combination must not raise the IRQ
+        return;
+    }
     Write8(address, static_cast<uint8_t>(value & 0xFFu));
     Write8(address + 1u, static_cast<uint8_t>(value >> 8u));
 }
@@ -986,6 +1114,7 @@ void MemoryBus::Write32(uint32_t address, uint32_t value) {
         }
         const uint32_t region = address >> 24u;
         if (region == 0x05u) {
+            palette_written_ = true;
             std::memcpy(&palette_[address & (kPaletteSize - 1u)], &value, sizeof(value));
             return;
         }
@@ -994,6 +1123,7 @@ void MemoryBus::Write32(uint32_t address, uint32_t value) {
             return;
         }
         if (region == 0x07u) {
+            oam_written_ = true;
             std::memcpy(&oam_[address & (kOamSize - 1u)], &value, sizeof(value));
             return;
         }
@@ -1042,7 +1172,7 @@ void MemoryBus::Write32Unaligned(uint32_t address, uint32_t value) {
 
 
 uint16_t MemoryBus::Fetch16(uint32_t address) const {
-    if (address < kBiosSize && bios_loaded_) {
+    if (address < kBiosSize) {
         const uint32_t aligned = address & ~3u;
         bios_latch_ = static_cast<uint32_t>(bios_[aligned]) |
             (static_cast<uint32_t>(bios_[aligned + 1u]) << 8u) |
@@ -1055,7 +1185,7 @@ uint16_t MemoryBus::Fetch16(uint32_t address) const {
 
 
 uint32_t MemoryBus::Fetch32(uint32_t address) const {
-    if (address < kBiosSize && bios_loaded_) {
+    if (address < kBiosSize) {
         const uint32_t aligned = address & ~3u;
         bios_latch_ = static_cast<uint32_t>(bios_[aligned]) |
             (static_cast<uint32_t>(bios_[aligned + 1u]) << 8u) |
@@ -1095,11 +1225,20 @@ void MemoryBus::SyncState(core::StateStream& s) {
     s.Value(dma_count_);
     s.Value(cpu_in_bios_);
     s.Value(bios_latch_);
+    if (s.version() >= 7u) {
+        s.Value(affine_written_);
+        s.Value(dma_cycles_);
+    } else if (s.loading()) {
+        affine_written_ = 0u;
+        dma_cycles_ = 0u;
+    }
     apu_.SyncState(s);
     rtc_.SyncState(s);
     backup_.SyncState(s);
     if (s.loading()) {
         pending_timer_cycles_ = 0u;
+        palette_written_ = true;
+        oam_written_ = true;
         RefreshTimerOverflow();
         RefreshFastPages();
         RefreshAccessTimes(); // WAITCNT

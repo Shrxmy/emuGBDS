@@ -18,34 +18,173 @@ python tools/bench.py
 python tools/bench.py --cores 2
 
 # Custom executable or frame window
-python tools/bench.py --exe build-prof/Release/emugbds.exe --warmup 600 --end 1800 --runs 3
+python tools/bench.py --exe build/prof/Release/emugbds.exe --warmup 600 --end 1800 --runs 3
 ```
+
+Repeat `--exe` to compare builds in turns. `--max-loss 5` makes the exit code 1 when one is more than 5%
+slower than the first, and `--json report.json` keeps every run.
 
 ### 2. Windows Sampling Profiler (`tools/sampleprof/`)
 
 Build the profiler once:
 
 ```powershell
-cmake -S tools/sampleprof -B build-sampleprof
-cmake --build build-sampleprof --config Release
+cmake -S tools/sampleprof -B build/sampleprof
+cmake --build build/sampleprof --config Release
 ```
 
 Build a separate Release tree of `emugbds` with PDB debug info (keeping full Release optimization):
 
 ```powershell
-cmake -S . -B build-prof -DBUILD_TESTING=OFF `
+cmake -S . -B build/prof -DBUILD_TESTING=OFF `
   -DCMAKE_CXX_FLAGS_RELEASE="/O2 /Ob2 /DNDEBUG /Zi" `
   -DCMAKE_EXE_LINKER_FLAGS_RELEASE="/DEBUG /OPT:REF /OPT:ICF"
-cmake --build build-prof --config Release --target emugbds --parallel
+cmake --build build/prof --config Release --target emugbds --parallel
 ```
 
 Run the profiler on a temporary copy of a ROM (never directly on `roms/`):
 
 ```powershell
-build-sampleprof\Release\sampleprof.exe profile.txt -- build-prof\Release\emugbds.exe <temp-rom-copy> --frames 1800
+build\sampleprof\Release\sampleprof.exe build\profile.txt -- build\prof\Release\emugbds.exe <temp-rom-copy> --frames 1800
 ```
 
 `sampleprof.exe` samples each thread's `RIP` every ~1 ms via `SuspendThread` / `GetThreadContext` / `ResumeThread`, resolves symbols with `dbghelp` using `emugbds.pdb`, and writes self-sample counts and percentages overall and per thread.
+
+---
+
+## 0.5.0 on a PC that cannot keep up
+
+On battery this PC needed about 17 ms of CPU time for a Pokémon Black frame, against 4.4 ms on mains, and a
+frame may take 16.7. What changed for that case:
+
+- While frames need more than 75% of their time and one comes late, every other picture at most is left out,
+  and a window that would look the same is not presented again. The game itself runs every frame.
+- Sound is stretched to the speed the game really has (a slightly lower pitch) instead of running dry.
+- Unchanged 3D scenes are not drawn again, and when both DS CPUs wait, time jumps to the next event. Both are
+  exact: pictures, sound and machine state were identical over 600 frames in four DS ROMs.
+
+A PC that keeps up behaves as before. Skipping equal pictures there too was tried and dropped: the NVIDIA
+driver stalled for up to 45 ms on the first picture after a pause.
+
+Both builds profile-guided, in turns. Headless (frames 0-900, median of 3) the new one is 1.00-1.05x on all
+cores, 1.01-1.04x with `--cores 2` and 1.01-1.04x with `--cores 1`; much of that is noise. Real windows for
+13 seconds, medians, sound gaps for each run:
+
+| CPU time taken away | Game | Before: fps, slowest 1%, longest frame, gaps | After |
+| --- | --- | --- | --- |
+| none | Pokémon Black | 59.8, 54.1, 18.6 ms, 0/0/0 | 59.7, 54.4, 18.8 ms, 0/0/0 |
+| none | Devil Survivor | 59.8, 54.5, 18.6 ms, 0/0/0 | 59.9, 54.8, 18.4 ms, 0/0/0 |
+| none | Emerald | 59.7, 54.4, 19.2 ms, 0/1/0 | 59.6, 54.6, 18.6 ms, 0/0/0 |
+| 60% of CPUs 12, 13 | Pokémon Black | 58.3, 30.8, 36.7 ms, 10/16/10 | 59.6, 30.4, 44.1 ms, 4/4/3 |
+| 60% of CPUs 12, 13 | Devil Survivor | 58.0, 26.7, 52.3 ms, 4/9/9 | 58.9, 30.9, 38.4 ms, 5/7/6 |
+| 60% of CPUs 12, 13 | Emerald | 59.7, 43.3, 24.5 ms, 0/0/0 | 59.6, 43.3, 24.4 ms, 0/0/0 |
+| 75% of CPUs 12, 13 | Pokémon Black | 50.9, 21.1, 52.3 ms, 36/40/38 | 52.2, 20.8, 54.3 ms, 21/20/24 |
+| 40% of CPU 12 | Pokémon Black | 59.6, 41.0, 48.5 ms, 2/3 | 59.0, 35.9, 183 ms, 2/2 |
+| 40% of CPU 12 | Devil Survivor | 59.8, 47.1, 22.3 ms, 0/0 | 59.8, 48.0, 21.9 ms, 0/0 |
+| 40% of CPU 12 | Emerald | 59.6, 42.7, 42.1 ms, 0/1 | 59.7, 49.7, 21.1 ms, 0/0 |
+
+So fewer sound gaps in Pokémon Black, not smoother frames: the slowest 1% did not improve there, and left-out
+pictures show as judder. Single long stalls remain in both builds; two of the new one's runs had one of 342 ms
+(handling window events) and one of 427 ms (in the graphics driver). This is a modern CPU made slower, not a
+PC on battery, where the new build has not been measured.
+
+```powershell
+python tools/pacing-test.py --exe old/emugbds.exe --exe new/emugbds.exe --rom roms/Pokemon_Black_Version.nds --cpus 12,13 --steal 60
+# As the PC is, for example on battery. "graphics", average_ms and worst_frame_ms in the report say where time went.
+python tools/pacing-test.py --exe old/emugbds.exe --exe new/emugbds.exe --rom roms/Pokemon_Black_Version.nds --json battery.json
+```
+
+## 0.5.0 polishing: same speed, steadier frames
+
+The build before the polishing work against the finished one, both profile-guided, in turns; frames
+0-900, median of 5 runs (`tools/bench.py --max-loss 5`). Differences this small are noise. The pictures
+of all games and test ROMs are identical at frames 300, 900, 1800 and 2700, with and without a BIOS.
+
+| Game | All cores: before | after | | `--cores 2`: before | after | |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Fire Emblem | 1050.3 | 1050.5 | 1.000x | 1067.6 | 1056.7 | 0.990x |
+| Emerald | 876.9 | 873.2 | 0.996x | 874.2 | 863.7 | 0.988x |
+| Shadow Dragon | 493.5 | 498.4 | 1.010x | 488.9 | 493.5 | 1.009x |
+| Devil Survivor | 515.7 | 519.9 | 1.008x | 427.4 | 430.2 | 1.006x |
+| Pokémon Black (underscore filename) | 347.3 | 346.8 | 0.999x | 345.1 | 345.1 | 1.000x |
+
+What a player sees is how evenly frames come. Real windows with Emerald and Pokémon Black at the same
+time, 25 seconds (plain Release builds; the old one had only the timer added):
+
+| | Slowest 1% of frames | Longest frame | Sound gaps |
+| --- | ---: | ---: | ---: |
+| before: paced by the sound queue | 29.3-29.6 fps | 35 ms | 0 |
+| after: paced by the clock | 53.8-55.1 fps | 19-21 ms | 0 |
+
+Short of CPU time (Pokémon Black for 21 seconds, sharing its CPUs with programs that compute half of the time):
+
+| CPUs, other programs | Before: slowest 1%, sound gaps | After |
+| --- | ---: | ---: |
+| 1, 1 | 15.0 fps, 1 | 47.4-49.7 fps, 0 |
+| 1, 2 | 14.1 fps, 51 | 44.7-53.8 fps, 0-1 |
+| 2, 3 | 16.9 fps, 46 | 43.1-49.8 fps, 0 |
+
+The last step was thread priority: without it the new pacing still had 23 to 32 gaps in the 2, 3 row.
+These are modern CPU cores under a limit, not an old PC. Before is one run each, after two; the PC
+was also doing other work, so read them as rough.
+
+31 minutes with three windows (start page, Emerald, Pokémon Black): slowest 1% at 54.6 and 53.9 fps,
+1 and 2 sound gaps in 111,000 frames each. Private memory went 38.1 to 38.2, 40.3 to 40.5 and 52.7 to
+54.1 MiB. Opening Emerald and Pokémon Black in turn 200 times: 52.0 to 52.3 MiB.
+On battery with the Windows power saver, Pokémon Black did not hold full speed on this PC: about 51 of 60 fps, with
+sound gaps (one 45-second run; another program had just been suspended for it).
+
+An idle start page wakes about 150 times a second. Nearly all of it is a thread of the Intel OpenGL
+driver; the app's own thread wakes about 4 times.
+
+## 0.5.0 startup and resource changes
+
+Three interleaved runs per profile-guided build, all cores, frames 0–900 including startup.
+These medians measure the intro only.
+
+| Game | Released 0.4.0 FPS | Earlier 0.5.0 FPS | Current 0.5.0 FPS |
+| --- | ---: | ---: | ---: |
+| Fire Emblem | 1072.0 | 1034.4 | 1039.0 |
+| Emerald | 873.2 | 848.8 | 845.2 |
+| Shadow Dragon | 480.8 | 449.4 | 477.1 |
+| Devil Survivor | 490.9 | 470.0 | 504.0 |
+| Pokémon Black (underscore filename) | 319.4 | 294.7 | 336.9 |
+
+The first two-core Pokémon Black measurements varied widely. A separate three-run
+comparison on two logical CPUs over the same 900 frames gave 298.0 FPS before
+and 336.9 FPS after. A longer Emerald check (1,800 frames, five runs, all cores)
+gave 836.1 and 847.6 FPS respectively.
+
+On this PC, the idle start page used 0.24% of one logical CPU and 81.4 MiB of
+working set, down from 2.48% and 97.9 MiB in the earlier 0.5.0 build. Playing
+Pokémon Black used 95.0 MiB instead of 363.6 MiB. These are short samples of
+the real window with the ROM on an internal SSD. Windows can cache mapped ROM
+pages outside the process working set. Other drives can still load the whole file.
+During a two-minute Pokémon Black run, the working set rose from 99.4 MiB at
+30 seconds to 123.2 MiB at 120 seconds. Private memory rose from 49.0 to 53.0 MiB.
+This short run cannot establish long-term memory stability.
+
+To reproduce, pass the two builds in the same order to both tools. The resource
+test opens temporary copies of the app and measures active, paused and minimized windows.
+
+```powershell
+python tools/bench.py --exe old/emugbds.exe --exe new/emugbds.exe --warmup 0 --end 900 --runs 3
+python tools/resource-test.py old/emugbds.exe new/emugbds.exe --seconds 3 --rom roms/Pokemon_Black_Version.nds
+```
+
+## Earlier 0.5.0 baseline (frames 0–1200, best of 2 runs)
+
+The released 0.4.0 exe against 0.5.0 built the same way (PGO), runs interleaved, start-up included. Do not compare with the tables below, which measure other frames and builds.
+
+| ROM | 0.4.0 (all cores) | 0.5.0 | | 0.4.0 (`--cores 2`) | 0.5.0 | |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `Fire_Emblem.gba` | 1067.6 | 1042.9 | 0.98x | 1023.3 | 1038.2 | 1.01x |
+| `Pokemon_Emerald.gba` | 876.4 | 838.5 | 0.96x | 879.7 | 847.8 | 0.96x |
+| `Fire_Emblem_Shadow_Dragon.nds` | 497.9 | 462.2 | 0.93x | 497.9 | 461.2 | 0.93x |
+| `Shin_Megami_Tensei_Devil_Survivor.nds` | 493.5 | 470.2 | 0.95x | 394.5 | 374.7 | 0.95x |
+| `Pokemon_Black_Version.nds` | 336.6 | 308.0 | 0.92x | 325.3 | 298.3 | 0.92x |
+
+The up to 8% goes to accuracy: the ARM9 checks its cache tags on each access, DMA and timers are exact within a slice, and the GBA picture is drawn a line at a time. Two things keep that cost down: the last cache line hit is remembered, and DS timers advance in batches up to the next overflow or register access.
 
 ---
 
@@ -98,166 +237,4 @@ The frame hashes in `tests/accuracy-expected.txt` cover the test ROMs. For the g
 
 Both `Pokemon_Black_Version.nds` and `Shin_Megami_Tensei_Devil_Survivor.nds` are well below the 150–180 FPS headroom needed for a 2010s PC, and `Pokemon_Emerald.gba` is borderline.
 
----
-
-## Baseline Hotspot Reports (Before the 0.4.0 Speed Work; 1800 Frames, Self Samples)
-
-Windows OS thread-pool threads (`NtWaitForWorkViaWorkerFactory`, `ZwWaitForMultipleObjects`, 100% idle) are omitted below; only active emulator threads (main thread and, on DS, the `Gpu3d` worker thread) are shown. Percentages are of that thread's samples.
-
-### 1. GBA: `Pokemon_Emerald.gba` (1910 main-thread samples, 9.74 s)
-
-#### Main Thread
-
-| Rank | Samples | % | Function |
-| ---: | ---: | ---: | --- |
-| 1 | 319 | 16.70% | `emugbds::ingba::Core::UpdateVideoFrame` (`sample_mode0_text_bg` lambda) |
-| 2 | 269 | 14.08% | `emugbds::ingba::MemoryBus::DirectReadPointer` |
-| 3 | 184 | 9.63% | `emugbds::ingba::Core::RunFrame` |
-| 4 | 156 | 8.17% | `emugbds::arm::ArmCpu::ExecuteThumbInstruction` |
-| 5 | 132 | 6.91% | `emugbds::ingba::Core::UpdateVideoFrame` |
-| 6 | 112 | 5.86% | `emugbds::ingba::MemoryBus::AdvanceTimers` |
-| 7 | 110 | 5.76% | `emugbds::arm::ArmCpu::ExecuteNext` |
-| 8 | 91 | 4.76% | `emugbds::ingba::MemoryBus::Read16` |
-| 9 | 66 | 3.46% | `emugbds::ingba::MemoryBus::Read8` |
-| 10 | 60 | 3.14% | `emugbds::ingba::MemoryBus::IncrementTimer` |
-| 11 | 56 | 2.93% | `emugbds::arm::ArmCpu::Step` |
-| 12 | 45 | 2.36% | `emugbds::arm::ArmCpu::ExecuteArmDataProcessing` |
-| 13 | 43 | 2.25% | `emugbds::ingba::Core::ServicePendingInterrupts` |
-| 14 | 41 | 2.15% | `memset_repstos` |
-| 15 | 40 | 2.09% | `emugbds::ingba::Apu::RunPsg` |
-
-**Top 5 — likely causes:**
-1. **`sample_mode0_text_bg` lambda (16.70%)**: Invoked per pixel per enabled BG layer, recomputing tile coordinates and calling `bus_.Read16`/`Read8` for the tilemap entry, tile byte, and palette on every pixel instead of once per tile/row.
-2. **`ingba::MemoryBus::DirectReadPointer` (14.08%)**: Switch/bounds/mirroring dispatch executed on every CPU fetch, data load, and per-pixel VRAM/palette read from `UpdateVideoFrame`.
-3. **`ingba::Core::RunFrame` (9.63%)**: Per-instruction outer loop polling halt/interrupts, calling `AdvanceTimers`, and doing modulo `% kCyclesPerScanline` / `% kCyclesPerFrame` LCD edge checks on every single CPU step.
-4. **`arm::ArmCpu::ExecuteThumbInstruction` (8.17%)**: Per-instruction Thumb decode/dispatch branch chain (GBA games run mostly Thumb code).
-5. **`ingba::Core::UpdateVideoFrame` (6.91%)**: Allocates 8 frame-sized `std::vector`s per frame (also driving `memset_repstos` and `NtFreeVirtualMemory`) and evaluates pixel composition/windows across all 38,400 pixels.
-
----
-
-### 2. 2D DS: `Fire_Emblem_Shadow_Dragon.nds` (1801 main / 1770 3D-worker samples, 9.05 s)
-
-#### Main Thread (1801 samples)
-
-| Rank | Samples | % | Function |
-| ---: | ---: | ---: | --- |
-| 1 | 274 | 15.21% | `emugbds::inds::Engine2d::RenderTextBg` |
-| 2 | 248 | 13.77% | `emugbds::inds::Engine2d::Compose` |
-| 3 | 205 | 11.38% | `emugbds::arm::ArmCpu::ExecuteNext` |
-| 4 | 183 | 10.16% | `emugbds::inds::MemoryBus::View::Read32` |
-| 5 | 178 | 9.88% | `emugbds::inds::Core::RunCpu` |
-| 6 | 137 | 7.61% | `emugbds::arm::ArmCpu::ExecuteArmDataProcessing` |
-| 7 | 54 | 3.00% | `emugbds::inds::Timers::Advance` |
-| 8 | 53 | 2.94% | `emugbds::arm::ArmCpu::ExecuteArmBlockDataTransfer` |
-| 9 | 34 | 1.89% | `emugbds::inds::Engine2d::DrawLine` |
-| 10 | 31 | 1.72% | `emugbds::inds::Engine2d::FillWindowMasks` |
-| 11 | 30 | 1.67% | `emugbds::inds::Engine2d::ComposeLine` |
-| 12 | 29 | 1.61% | `emugbds::arm::ArmCpu::DecodeArmOperand2` |
-| 13 | 28 | 1.55% | `emugbds::arm::ArmCpu::ConditionPassed` |
-| 14 | 26 | 1.44% | `emugbds::inds::Core::RunFrame` |
-| 15 | 25 | 1.39% | `emugbds::arm::ArmCpu::ExecuteArmSingleDataTransfer` |
-
-#### 3D Worker Thread (1770 samples)
-
-| Rank | Samples | % | Function |
-| ---: | ---: | ---: | --- |
-| 1 | 1727 | 97.57% | `ntdll.dll!ZwWaitForAlertByThreadId` (idle waiting on `worker_cv_`) |
-| 2 | 32 | 1.81% | `emugbds::inds::Gpu3d::Render` |
-| 3 | 6 | 0.34% | `memset_repstos` |
-| 4 | 4 | 0.23% | `ntdll.dll!RtlSleepConditionVariableSRW` |
-| 5 | 1 | 0.06% | `ntdll.dll!RtlWakeAllConditionVariable` |
-
-**Top 5 (Main Thread) — likely causes:**
-1. **`inds::Engine2d::RenderTextBg` (15.21%)**: Runs on both 2D engines for every visible scanline (384 lines/frame × active text BGs), doing per-pixel nibble/palette unpacking and branches inside the inner 8-pixel tile loop.
-2. **`inds::Engine2d::Compose` (13.77%)**: Called per pixel whenever windows, colour effects, or semi-transparent OBJs are enabled, scanning up to 4 BGs + OBJ + backdrop with per-pixel priority and blend logic.
-3. **`arm::ArmCpu::ExecuteNext` (11.38%)**: Per-instruction ARM/Thumb fetch + cascading bitmask decode chain executed at ~66 MHz (ARM9) + ~33 MHz (ARM7).
-4. **`inds::MemoryBus::View::Read32` (10.16%)**: Virtual `IBus` read dispatch and TCM/region address translation on every 32-bit ARM opcode fetch and word load.
-5. **`inds::Core::RunCpu` (9.88%)**: Per-instruction loop interleaved in 32-cycle slices checking halt state, IRQ assertion, `cpu.Step()`, `TakeCycles()`, and halt/GBA-mode flags every instruction.
-
----
-
-### 3. 3D DS Scene: `Shin_Megami_Tensei_Devil_Survivor.nds` (2350 main / 2320 3D-worker samples, 12.82 s)
-
-#### Main Thread (2350 samples)
-
-| Rank | Samples | % | Function |
-| ---: | ---: | ---: | --- |
-| 1 | 789 | 33.57% | `ntdll.dll!ZwWaitForAlertByThreadId` (stalled in `Gpu3d::FinishRender`) |
-| 2 | 217 | 9.23% | `emugbds::arm::ArmCpu::ExecuteNext` |
-| 3 | 182 | 7.74% | `emugbds::inds::Core::RunCpu` |
-| 4 | 165 | 7.02% | `emugbds::inds::Engine2d::Compose` |
-| 5 | 150 | 6.38% | `emugbds::inds::MemoryBus::View::Read32` |
-| 6 | 144 | 6.13% | `emugbds::arm::ArmCpu::ExecuteArmDataProcessing` |
-| 7 | 53 | 2.26% | `emugbds::arm::ArmCpu::ExecuteArmBlockDataTransfer` |
-| 8 | 53 | 2.26% | `emugbds::inds::Engine2d::ComposeLine` |
-| 9 | 50 | 2.13% | `emugbds::inds::Timers::Advance` |
-| 10 | 48 | 2.04% | `emugbds::inds::Engine2d::DrawLine` |
-| 11 | 45 | 1.91% | `emugbds::inds::Engine2d::RenderAffineBg` |
-| 12 | 43 | 1.83% | `emugbds::inds::Engine2d::RenderTextBg` |
-| 13 | 32 | 1.36% | `emugbds::arm::ArmCpu::ExecuteArmSingleDataTransfer` |
-| 14 | 29 | 1.23% | `emugbds::arm::ArmCpu::TimedBus::Read32` |
-| 15 | 26 | 1.11% | `emugbds::arm::ArmCpu::DecodeArmOperand2` |
-
-#### 3D Worker Thread (2320 samples)
-
-| Rank | Samples | % | Function |
-| ---: | ---: | ---: | --- |
-| 1 | 1301 | 56.08% | `ntdll.dll!ZwWaitForAlertByThreadId` (idle before 3D intro / between frames) |
-| 2 | 715 | 30.82% | `emugbds::inds::Gpu3d::DrawPolygon` |
-| 3 | 239 | 10.30% | `emugbds::inds::Gpu3d::TexelColor` |
-| 4 | 23 | 0.99% | `emugbds::inds::Gpu3d::Render` |
-| 5 | 23 | 0.99% | `floor` (CRT `std::floor`) |
-| 6 | 7 | 0.30% | `emugbds::inds::Gpu3d::ClearFrame` |
-| 7 | 6 | 0.26% | `memset_repstos` |
-| 8 | 2 | 0.09% | `ntdll.dll!RtlSleepConditionVariableSRW` |
-| 9 | 1 | 0.04% | `floor_sse41` |
-| 10 | 1 | 0.04% | `std::thread::_Invoke` |
-
-**Top 5 (Main + 3D Worker) — likely causes:**
-1. **`ntdll!ZwWaitForAlertByThreadId` on Main Thread (33.57%)**: Main thread blocks in `Gpu3d::FinishRender()` because the software 3D rasterizer on the worker thread takes longer than a full CPU+2D frame during the 3D intro.
-2. **`inds::Gpu3d::DrawPolygon` on Worker Thread (30.82%)**: Per-pixel `double`-precision division (`1.0 / at(left.inv_w, right.inv_w)`), `std::floor` calls, and branchy shading/blending/AA checks inside the innermost span loop.
-3. **`inds::Gpu3d::TexelColor` on Worker Thread (10.30%)**: Called per visible textured pixel; re-decodes texture format, dimensions, wrap flags, and palette base from `polygon.texture` on every pixel instead of hoisting per-polygon.
-4. **`arm::ArmCpu::ExecuteNext` on Main Thread (9.23%)**: Per-instruction ARM/Thumb fetch and decode chain across both DS CPUs.
-5. **`inds::Core::RunCpu` on Main Thread (7.74%)**: Per-instruction stepping loop with halt/IRQ/cycle-balance checks on every instruction in 32-cycle slices.
-
----
-
-### 4. CPU-Heavy DS Scene: `Pokemon_Black_Version.nds` (2963 main / 2880 3D-worker samples, 15.27 s)
-
-`Pokemon_Black_Version.nds` is the slowest ROM in the 600–1800 benchmark (118.5 FPS all cores / 106.5 FPS on 2 cores) and is overwhelmingly **CPU-interpreter and memory-bus bound** during frames 0–1800:
-
-#### Main Thread (2963 samples)
-
-| Rank | Samples | % | Function |
-| ---: | ---: | ---: | --- |
-| 1 | 496 | 16.74% | `emugbds::arm::ArmCpu::ExecuteNext` |
-| 2 | 404 | 13.63% | `emugbds::inds::Core::RunCpu` |
-| 3 | 370 | 12.49% | `emugbds::inds::MemoryBus::View::Read32` |
-| 4 | 357 | 12.05% | `emugbds::arm::ArmCpu::ExecuteArmDataProcessing` |
-| 5 | 124 | 4.18% | `emugbds::arm::ArmCpu::ExecuteArmBlockDataTransfer` |
-| 6 | 96 | 3.24% | `emugbds::inds::Engine2d::RenderAffineBg` |
-| 7 | 79 | 2.67% | `emugbds::arm::ArmCpu::TimedBus::Read8` |
-| 8 | 69 | 2.33% | `emugbds::arm::ArmCpu::ExecuteArmSingleDataTransfer` |
-| 9 | 64 | 2.16% | `emugbds::inds::Timers::Advance` |
-| 10 | 56 | 1.89% | `emugbds::inds::MemoryBus::View::Read8` |
-| 11 | 54 | 1.82% | `emugbds::inds::Engine2d::ComposeLine` |
-| 12 | 52 | 1.75% | `emugbds::arm::ArmCpu::TimedBus::Read32` |
-| 13 | 48 | 1.62% | `ntdll.dll!NtReadFile` (loading 256 MiB ROM at startup) |
-| 14 | 47 | 1.59% | `emugbds::arm::ArmCpu::DecodeArmOperand2` |
-| 15 | 42 | 1.42% | `emugbds::inds::Engine2d::DrawLine` |
-
-#### 3D Worker Thread (2880 samples)
-
-| Rank | Samples | % | Function |
-| ---: | ---: | ---: | --- |
-| 1 | 2830 | 98.26% | `ntdll.dll!ZwWaitForAlertByThreadId` (idle) |
-| 2 | 40 | 1.39% | `emugbds::inds::Gpu3d::Render` |
-| 3 | 9 | 0.31% | `memset_repstos` |
-| 4 | 1 | 0.03% | `ntdll.dll!RtlSleepConditionVariableSRW` |
-
-**Top 5 (Main Thread) — likely causes:**
-1. **`arm::ArmCpu::ExecuteNext` (16.74%)**: Per-instruction ARM decode cascade; Pokemon Black keeps ARM9 active without halting as much as 2D games, amplifying interpreter dispatch cost.
-2. **`inds::Core::RunCpu` (13.63%)**: Per-instruction loop checking halt, IRQ, and cycle balance on every executed instruction across 32-cycle slices.
-3. **`inds::MemoryBus::View::Read32` (12.49%)**: Virtual bus read + TCM/region lookup executed on every 32-bit instruction fetch and word load.
-4. **`arm::ArmCpu::ExecuteArmDataProcessing` (12.05%)**: High-frequency ALU instruction handler with per-instruction opcode switch, operand-2 barrel shifter decode, and CPSR flag updates.
-5. **`arm::ArmCpu::ExecuteArmBlockDataTransfer` (4.18%)**: `LDM`/`STM` loops issuing individual timed bus reads/writes per register bit in the 16-bit mask.
+The hotspot lists from before the 0.4.0 work named code that is gone since; they are in the git history of this file.

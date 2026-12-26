@@ -26,8 +26,10 @@ public:
     core::IEmuCore* active_core() const noexcept;
     const std::optional<TransitionIntent>& last_transition() const noexcept { return last_transition_; }
 
-private:
+    // DS or GBA; nothing when `config` names no game.
     static std::optional<core::EmuMode> ResolveMode(const BootConfig& config);
+
+private:
     core::BootRequest BuildCoreRequest(const BootConfig& config) const;
     bool SwitchToGbaFromSlot2(std::string& error);
     static TransitionIntent ConvertTransition(const core::TransitionEvent& event);

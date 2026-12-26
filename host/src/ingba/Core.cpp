@@ -39,6 +39,58 @@ bool Core::LoadRom(const std::filesystem::path& rom_path, std::string& error) {
 }
 
 
+// Runs one instruction, or takes the interrupt before it, unless the CPU is halted. Returns the
+// cycles it took (1 while halted), or 0 when the CPU met something it cannot run.
+EMUGBDS_ALWAYS_INLINE uint32_t Core::StepCpu(bool has_bios) {
+    arm::CpuState& state = cpu_.state();
+    if (halted_) {
+        if (!bus_.HasEnabledInterruptRequest()) {
+            return 1u;
+        }
+        halted_ = false;
+    }
+#ifndef NDEBUG
+    const uint32_t pre_step_pc = state.r[15];
+    const uint32_t pre_step_instr = state.thumb
+        ? static_cast<uint32_t>(bus_.Read16(pre_step_pc))
+        : bus_.Read32(pre_step_pc);
+    const uint32_t pre_step_cpsr = state.cpsr;
+#endif
+    if ((state.cpsr & arm::kCpsrIrqDisableBit) == 0u && bus_.PendingInterrupts() != 0u) {
+        state.thumb = (state.cpsr & arm::kCpsrThumbBit) != 0u;
+        ServicePendingInterrupts();
+    }
+    if (!has_bios && intr_wait_mask_ != 0u && !IntrWaitFinished()) {
+        halted_ = true;
+        return 1u;
+    }
+    bus_.SetCpuInBios(state.r[15] < kBiosSize);
+    if (!cpu_.StepPrefetchFast()) {
+        return 0u;
+    }
+    if (bus_.ConsumeHaltRequest()) {
+        halted_ = true;
+    }
+#ifndef NDEBUG
+    const uint32_t post_step_pc = state.r[15];
+    if (!arm::IsOpenBusPc(pre_step_pc) && arm::IsOpenBusPc(post_step_pc)) {
+        arm::ReportFirstPcEscape(
+            frame_counter_,
+            pre_step_pc,
+            post_step_pc,
+            pre_step_instr,
+            pre_step_cpsr,
+            (pre_step_cpsr & arm::kCpsrThumbBit) != 0u,
+            bus_.Read32(kIrqCallbackAddress),
+            bus_.Read16(kInterruptEnableAddress),
+            bus_.Read16(kInterruptMasterEnableAddress),
+            bus_.Read16(kInterruptFlagAddress));
+    }
+#endif
+    return cpu_.TakeCycles();
+}
+
+
 bool Core::RunFrame(std::string& error) {
     if (!initialized_ || !rom_loaded_) {
         error = "In-house GBA core is not initialized with a ROM";
@@ -48,72 +100,33 @@ bool Core::RunFrame(std::string& error) {
     uint32_t cycles = cycle_carry_;
     bus_.apu().ClearSamples();
     cpu_.set_trace_frame(frame_counter_);
-    AdvanceLcdTiming(lcd_cycle_in_frame_);
     uint32_t lcd_cycle = lcd_cycle_in_frame_;
     uint32_t line_cycle = lcd_cycle % kCyclesPerScanline;
     uint32_t line_start = lcd_cycle - line_cycle;
     const bool has_bios = bus_.HasBios();
-    arm::CpuState& state = cpu_.state();
 
+    // Cycles from here to the next H-Blank or line start.
+    const auto to_lcd_edge = [&line_cycle] {
+        return (line_cycle < kHBlankStartCycle ? kHBlankStartCycle : kCyclesPerScanline) - line_cycle;
+    };
     while (cycles < kCyclesPerFrame) {
-        if (halted_ && bus_.HasEnabledInterruptRequest()) {
-            halted_ = false;
-        }
         uint32_t elapsed = 1u;
-        if (!halted_) {
-#ifndef NDEBUG
-            const uint32_t pre_step_pc = state.r[15];
-            const uint32_t pre_step_instr = state.thumb
-                ? static_cast<uint32_t>(bus_.Read16(pre_step_pc))
-                : bus_.Read32(pre_step_pc);
-            const uint32_t pre_step_cpsr = state.cpsr;
-#endif
-            if ((state.cpsr & arm::kCpsrIrqDisableBit) == 0u && bus_.PendingInterrupts() != 0u) {
-                state.thumb = (state.cpsr & arm::kCpsrThumbBit) != 0u;
-                ServicePendingInterrupts();
-            }
-            bus_.SetCpuInBios(state.r[15] < kBiosSize);
-            if (!has_bios) {
-                lcd_cycle_in_frame_ = lcd_cycle;
-            }
-            if (!cpu_.StepPrefetchFast()) {
+        if (bus_.dma_cycles() != 0u) {
+            // The CPU waits while DMA has the bus; the LCD, timers and sound go on.
+            elapsed = std::min({bus_.dma_cycles(), to_lcd_edge(), bus_.CyclesUntilTimerOverflow(), kCyclesPerFrame - cycles});
+            bus_.ConsumeDmaCycles(elapsed);
+        } else {
+            elapsed = StepCpu(has_bios);
+            if (elapsed == 0u) {
                 error = cpu_.last_error();
                 lcd_cycle_in_frame_ = lcd_cycle;
                 bus_.FlushTimers();
                 return false;
             }
-            if (!has_bios && lcd_cycle != lcd_cycle_in_frame_) {
-                lcd_cycle = lcd_cycle_in_frame_;
-                line_cycle = lcd_cycle % kCyclesPerScanline;
-                line_start = lcd_cycle - line_cycle;
+            if (halted_ && !bus_.HasEnabledInterruptRequest()) {
+                // Nothing can wake the CPU before the next LCD edge or timer overflow.
+                elapsed = std::min({to_lcd_edge(), bus_.CyclesUntilTimerOverflow(), kCyclesPerFrame - cycles});
             }
-            if (bus_.ConsumeHaltRequest()) {
-                halted_ = true;
-            }
-#ifndef NDEBUG
-            const uint32_t post_step_pc = state.r[15];
-            if (!arm::IsOpenBusPc(pre_step_pc) && arm::IsOpenBusPc(post_step_pc)) {
-                arm::ReportFirstPcEscape(
-                    frame_counter_,
-                    pre_step_pc,
-                    post_step_pc,
-                    pre_step_instr,
-                    pre_step_cpsr,
-                    (pre_step_cpsr & arm::kCpsrThumbBit) != 0u,
-                    bus_.Read32(kIrqCallbackAddress),
-                    bus_.Read16(kInterruptEnableAddress),
-                    bus_.Read16(kInterruptMasterEnableAddress),
-                    bus_.Read16(kInterruptFlagAddress));
-            }
-#endif
-            elapsed = cpu_.TakeCycles();
-        }
-        if (halted_ && !bus_.HasEnabledInterruptRequest()) {
-            // Nothing can wake the CPU before the next LCD edge or timer overflow.
-            const uint32_t to_edge = line_cycle < kHBlankStartCycle
-                ? kHBlankStartCycle - line_cycle
-                : kCyclesPerScanline - line_cycle;
-            elapsed = std::min({to_edge, bus_.CyclesUntilTimerOverflow(), kCyclesPerFrame - cycles});
         }
         cycles += elapsed;
         bus_.AddTimerCycles(elapsed);
@@ -129,6 +142,9 @@ bool Core::RunFrame(std::string& error) {
                 AdvanceLcdTiming(lcd_cycle);
             }
         } else {
+            if (prev_line_cycle < kHBlankStartCycle) { // one long instruction ran over the whole H-Blank
+                AdvanceLcdTiming(line_start + kHBlankStartCycle);
+            }
             while (line_cycle >= kCyclesPerScanline) {
                 line_cycle -= kCyclesPerScanline;
                 line_start += kCyclesPerScanline;
@@ -150,7 +166,7 @@ bool Core::RunFrame(std::string& error) {
     bus_.FlushTimers();
     cycle_carry_ = cycles - kCyclesPerFrame; // the last step's overshoot belongs to the next frame
 
-    UpdateVideoFrame();
+    DumpVideoFrame();
     ++frame_counter_;
     FlushSaveWhenIdle();
     return true;
@@ -161,10 +177,10 @@ void Core::FlushSaveWhenIdle() {
     // Save after the game has stopped writing for a second, so bursts of writes cost one file write.
     constexpr uint32_t kIdleFrames = 60u;
     const Backup& backup = bus_.backup();
-    if (backup.revision() != save_revision_) {
-        save_revision_ = backup.revision();
+    if (backup.file().revision() != save_revision_) {
+        save_revision_ = backup.file().revision();
         save_idle_frames_ = 0u;
-    } else if (backup.dirty() && ++save_idle_frames_ >= kIdleFrames) {
+    } else if (backup.file().dirty() && ++save_idle_frames_ >= kIdleFrames) {
         std::string error;
         if (!FlushSave(error)) {
             std::cerr << "[ingba] " << error << "\n";
@@ -197,7 +213,13 @@ bool Core::Reset(std::string& error) {
         cpu_.state().r[15] = kRomBase;
         bus_.SetCpuInBios(false);
         bus_.SetBiosLatch(0xE129F000u);
+        // What the BIOS leaves behind: unscaled affine backgrounds and a centred sound output.
+        for (const uint32_t address : {0x04000020u, 0x04000026u, 0x04000030u, 0x04000036u}) {
+            bus_.Write16(address, 0x0100u);
+        }
+        bus_.Write16(kSoundBiasAddress, 0x0200u);
     }
+    intr_wait_mask_ = 0u;
     last_unsupported_swi_ = 0u;
     halted_ = false;
     bus_.ConsumeHaltRequest();
@@ -305,25 +327,16 @@ void Core::ServicePendingInterrupts() noexcept {
         return;
     }
 
-    const uint16_t bios_mirror = bus_.Read16(kBiosIrqFlagsMirrorAddress);
-    bus_.Write16(kBiosIrqFlagsMirrorAddress, static_cast<uint16_t>(bios_mirror | pending));
-    const uint16_t iwram_mirror = bus_.Read16(kBiosIrqFlagsMirrorIwramAddress);
-    bus_.Write16(kBiosIrqFlagsMirrorIwramAddress, static_cast<uint16_t>(iwram_mirror | pending));
-
     const uint32_t callback = bus_.Read32(kIrqCallbackAddress);
-    if (callback == 0u || callback == 0xFFFFFFFFu) {
-        return;
-    }
     if (callback < 0x02000000u || callback >= 0x10000000u) {
+        // No handler to run. Real hardware would crash here; reporting the interrupt keeps IntrWait going.
+        const uint16_t flags = bus_.Read16(kBiosIrqFlagsAddress);
+        bus_.Write16(kBiosIrqFlagsAddress, static_cast<uint16_t>(flags | pending));
         return;
     }
-
-    const bool callback_thumb = (callback & 1u) != 0u;
-    const uint32_t handler_address = callback_thumb ? (callback & ~1u) : (callback & ~3u);
-    const uint32_t return_address = (cpu_.state().r[15] + 4u) | (cpu_.state().thumb ? 1u : 0u);
-    cpu_.EnterException(arm::kCpuModeIrq, handler_address, callback_thumb, return_address, true);
+    // The built-in BIOS (HleBiosImage) has the real one's IRQ entry and exit code.
+    cpu_.EnterException(arm::kCpuModeIrq, 0x00000018u, false, cpu_.state().r[15] + 4u, true);
 }
-
 
 
 void Core::SyncState(core::StateStream& s) {
@@ -331,14 +344,49 @@ void Core::SyncState(core::StateStream& s) {
     cpu_.SyncState(s);
     bus_.SyncState(s);
     s.Value(video_buffer_);
-    s.Value(video_scanline_states_);
+    if (s.version() < 7u) {
+        s.Skip(kVideoHeight * 100u); // per-line register copies, which rendering line by line made unnecessary
+    }
     s.Value(halted_);
     s.Value(in_vblank_);
     s.Value(in_hblank_);
     s.Value(in_vcounter_match_);
     s.Value(lcd_cycle_in_frame_);
+    s.Require(lcd_cycle_in_frame_ < kCyclesPerFrame);
     s.Value(cycle_carry_);
     s.Value(frame_counter_);
+    if (s.version() >= 7u) {
+        s.Value(affine_x_);
+        s.Value(affine_y_);
+        s.Value(intr_wait_mask_);
+        s.Value(intr_wait_pc_);
+    } else if (s.ok()) {
+        UpgradeVersion6State();
+    }
+}
+
+
+// v0.4.0 kept no internal reference points, and without a BIOS it left out some of the BIOS's register setup.
+void Core::UpgradeVersion6State() noexcept {
+    intr_wait_mask_ = 0u;
+    cycle_carry_ = lcd_cycle_in_frame_; // its IntrWait could leave the picture out of step with RunFrame
+    if (!bus_.HasBios()) {
+        if ((bus_.Io16(kDispCntAddress) & kModeMask) >= 3u && bus_.Io32(kBg2AffineAddress) == 0u &&
+            bus_.Io32(kBg2AffineAddress + 4u) == 0u) {
+            bus_.Write16(kBg2AffineAddress, 0x0100u);
+            bus_.Write16(kBg2AffineAddress + 6u, 0x0100u);
+        }
+        if (bus_.Io16(kSoundBiasAddress) == 0u) {
+            bus_.Write16(kSoundBiasAddress, 0x0200u);
+        }
+    }
+    ReloadAffineReferences(0x0Fu);
+    const int32_t line = static_cast<int32_t>(lcd_cycle_in_frame_ / kCyclesPerScanline);
+    for (uint32_t i = 0u; line < static_cast<int32_t>(kVisibleScanlines) && i < 2u; ++i) {
+        const uint32_t base = kBg2AffineAddress + i * 0x10u;
+        affine_x_[i] += static_cast<int16_t>(bus_.Io16(base + 2u)) * line;
+        affine_y_[i] += static_cast<int16_t>(bus_.Io16(base + 6u)) * line;
+    }
 }
 
 

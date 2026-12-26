@@ -2,6 +2,12 @@
 
 ## Standard Dev Loop
 
+Keep generated files under `build/`. The preset writes to `build/Release/`.
+For experiments, use `cmake -S . -B build/<name>` with a fresh directory.
+The release script uses `build/pgo/` by default and accepts `-BuildDir build/<name>`.
+Treat moved CMake trees in `build/archive/` as snapshots. Their caches contain
+absolute paths, so configure a fresh directory before rebuilding.
+
 1. Build:
 
 ```powershell
@@ -12,10 +18,44 @@ cmake --build --preset build-msvc-release
 2. Run tests:
 
 ```powershell
-ctest --test-dir .\build -C Release --output-on-failure
+ctest --test-dir .\build -C Release --output-on-failure -j 8
 ```
 
+   One group only: `ctest --test-dir .\build -C Release -R unit_ds`.
+
 3. Run a focused emulator command for manual verification.
+
+## Checks Before a Release
+
+All of them work on temporary copies; `roms/` and `bios/` are only read.
+
+```powershell
+python tools/smoke-test.py                                       # every game in roms/ starts
+python tools/accuracy-test.py                                    # test ROMs, with your GBA BIOS
+python tools/accuracy-test.py --no-bios                          # and without
+python tools/compare-frames.py --ref old\emugbds.exe --exe new\emugbds.exe  # the games' pictures are the same
+python tools/bench.py --exe old\emugbds.exe --exe new\emugbds.exe --max-loss 5 --json build/report.json
+python tools/resource-test.py old\emugbds.exe new\emugbds.exe    # CPU and memory of real windows
+```
+
+The long ones are off by default (about an hour, real windows, `pip install psutil`):
+
+```powershell
+cmake --preset msvc-release -DEMUGBDS_LONG_TESTS=ON
+ctest --test-dir .\build -C Release -L long --output-on-failure
+```
+
+An old or busy PC, in under a minute: one CPU shared with another program. The line under the
+table is the frame pacing: average, slowest 1%, longest frame and audible sound gaps.
+
+```powershell
+python tools/endurance-test.py --exe new\emugbds.exe --minutes 0.75 --every 5 --cores 1 --busy 1 --state roms/Game.nds
+```
+
+Restoring a real save, on a copy: `emugbds_ui_tests --recover roms\Game.nds`. Memory after opening
+two games in turn many times: `emugbds_ui_tests --switch 200 roms\A.gba roms\B.nds`.
+
+`tools\build-release.ps1` makes the release zip.
 
 ## Common Run Commands
 
@@ -93,7 +133,11 @@ Then inspect:
 - `S` = R
 - `D` = X, `C` = Y (DS)
 - Left mouse button on the bottom screen = DS touchscreen
-- `Esc` = Quit
+- `F3` = speed over the picture, `F8` = swap the DS screens
+- `Esc` = close what is open, leave fullscreen, or quit
+
+Shortcuts and buttons can be changed in Settings > Controls. What went wrong is in `emugbds.log`
+next to the exe.
 
 ## SDL2 Runtime Note
 

@@ -19,6 +19,8 @@ public:
     bool Reset(std::string& error) override;
     bool SaveState(std::vector<uint8_t>& out, std::string& error) override;
     bool LoadState(const std::vector<uint8_t>& data, std::string& error) override;
+    bool FlushSave(std::string& error) override { return !core_ || core_->FlushSave(error); }
+    std::vector<core::UnsavedFile> UnsavedSaves() const override;
     bool IsRunning() const noexcept override;
     void Shutdown() noexcept override;
     bool SetSecondaryRom(const std::filesystem::path& rom_path, std::string& error) override;
@@ -31,9 +33,19 @@ public:
 
     // Read-only view for bring-up diagnostics.
     const inds::Core& core() const noexcept { return *core_; }
+    void SetLidClosed(bool closed) noexcept {
+        if (core_) {
+            core_->SetLidClosed(closed);
+        }
+    }
     void SetHiddenLayers(int engine, uint8_t mask) noexcept {
         if (core_) {
             core_->SetHiddenLayers(engine, mask);
+        }
+    }
+    void SetUnseen(bool unseen) noexcept {
+        if (core_) {
+            core_->SetUnseen(unseen);
         }
     }
 

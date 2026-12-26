@@ -1,0 +1,449 @@
+#include "AppWindow.h"
+#include "emugbds/boot/BootPolicy.h"
+
+namespace emugbds::frontend {
+
+void App::OpenRom(const std::filesystem::path& rom) {
+    const std::string extension = Lower(rom.extension().u8string());
+    if (extension != ".gba" && extension != ".nds") {
+        ShowError("Not a GBA or DS ROM (.gba / .nds): " + rom.u8string());
+        return;
+    }
+    std::error_code exists_error;
+    if (!std::filesystem::is_regular_file(rom, exists_error)) {
+        recents_stale_ = true;
+        ShowError("Cannot find " + rom.u8string() + ". It may have been moved, or its drive is not connected."); // the running game goes on
+        return;
+    }
+    runtime::BootConfig config;
+    if (extension == ".nds") {
+        config.mode_hint = core::ModeHint::DS;
+        config.nds_rom_path = rom;
+        config.slot2_rom_path = RememberedSlot2(rom); // a GBA cartridge left in Slot-2 for this game goes back in
+    } else if (settings_.gba_via_ds_firmware) {
+        config.mode_hint = core::ModeHint::DS;
+        config.slot2_rom_path = rom;
+        config.ds_boot_mode = core::DsBootMode::DsFirmware;
+    } else {
+        config.mode_hint = core::ModeHint::GBA;
+        config.gba_rom_path = rom;
+    }
+    const std::vector<std::string> problems = ResolvePaths(config);
+    Boot(config, problems);
+}
+
+
+std::vector<std::string> App::ResolvePaths(runtime::BootConfig& config) const {
+    const auto fill = [](std::optional<std::filesystem::path>& path, const std::string& setting) {
+        if (!path.has_value() && !setting.empty()) {
+            path = std::filesystem::u8path(setting);
+        }
+    };
+    fill(config.gba_bios_path, settings_.gba_bios);
+    fill(config.nds_bios7_path, settings_.nds_bios7);
+    fill(config.nds_bios9_path, settings_.nds_bios9);
+    fill(config.nds_firmware_path, settings_.nds_firmware);
+    // Besides the working folder, look for bios/ next to the executable and two folders up
+    // (a build folder such as build/Release inside the project).
+    std::filesystem::path base = BasePath();
+    if (!base.has_filename()) {
+        base = base.parent_path(); // SDL's base path ends with a separator
+    }
+    std::vector<std::string> problems;
+    boot::ResolveDefaultBootPaths(config, {base, base.parent_path(), base.parent_path().parent_path()}, &problems);
+    if (options_.no_gba_bios) {
+        config.gba_bios_path.reset();
+    }
+    return problems;
+}
+
+
+std::string App::MissingDsFiles(const runtime::BootConfig& config) {
+    std::string missing;
+    for (const auto& [path, name] : {std::make_pair(&config.nds_bios7_path, "ARM7 BIOS (biosnds7.bin)"),
+             std::make_pair(&config.nds_bios9_path, "ARM9 BIOS (biosnds9.bin)"), std::make_pair(&config.nds_firmware_path, "firmware (dsfirmware.bin)")}) {
+        if (!path->has_value()) {
+            missing += (missing.empty() ? "" : ", ") + std::string(name);
+        }
+    }
+    return missing;
+}
+
+
+void App::ShowMissingDsFiles(const std::string& missing) {
+    ShowError("The DS menu needs files from a real DS, and these are missing or unusable: " + missing +
+        ".\n\nPut them in bios\\nds-bios\\ next to emugbds.exe, or choose them in Settings > BIOS files. "
+        "DS games also start without them, straight from File > Open ROM.", ErrorAction::BiosSettings);
+}
+
+
+bool App::KeepSaves() {
+    core::IEmuCore* core = session_ ? session_->kernel().active_core() : nullptr;
+    std::string error;
+    if (core == nullptr || core->FlushSave(error)) {
+        return true;
+    }
+    save_trouble_ = true;
+    std::string copies;
+    for (const core::UnsavedFile& file : core->UnsavedSaves()) {
+        const std::string stamp = LocalTime(static_cast<int64_t>(std::time(nullptr)), "-%Y%m%d-%H%M%S");
+        const std::filesystem::path copy = NewOutputFile("rescued-saves", file.path.stem().u8string() + stamp, ".sav");
+        std::string copy_error;
+        if (!core::WriteFileReplacing(copy, file.bytes, copy_error)) {
+            ShowError("The game's save could not be written, so the game stays open. " + error + ".\n\nA copy failed as well: " + copy_error +
+                ".\n\nFree some disk space or check write access, then try again.");
+            return false;
+        }
+        copies += "\n" + copy.u8string();
+    }
+    ShowError("The game's save could not be written. " + error + ".\n\nYour progress is safe in:" + copies +
+        "\n\nWhen the problem is solved, copy it over the game's .sav file.");
+    return true;
+}
+
+
+void App::EndSession() {
+    if (!session_) {
+        return;
+    }
+    if (DsSession()) { // its cartridges stay in the slots for Start DS menu
+        idle_slots_ = {session_->config().nds_rom_path, session_->config().slot2_rom_path};
+    }
+    SaveSettings(); // while game_key_ still says whose playing time it was
+    played_ = 0.0;
+    session_.reset();
+}
+
+
+void App::Boot(const runtime::BootConfig& config, const std::vector<std::string>& problems, core::SaveLocks keep) {
+    const bool ds_boot = runtime::RuntimeKernel::ResolveMode(config) == core::EmuMode::DS;
+    if (ds_boot && (config.ds_menu || config.ds_boot_mode == core::DsBootMode::DsFirmware)) {
+        if (const std::string missing = MissingDsFiles(config); !missing.empty()) {
+            ShowMissingDsFiles(missing);
+            return;
+        }
+    }
+    std::vector<std::string> notices = problems;
+    for (std::string& problem : notices) {
+        problem += " The built-in replacement is used.";
+    }
+    for (const auto* rom : {&config.nds_rom_path, &config.gba_rom_path, &config.slot2_rom_path}) {
+        if (rom->has_value()) {
+            const boot::RomCheck check = boot::CheckRom(**rom, rom == &config.nds_rom_path);
+            if (!check.error.empty()) {
+                ShowError(check.error); // the running game goes on
+                return;
+            }
+            if (!check.warning.empty()) {
+                notices.push_back(check.warning);
+            }
+        }
+    }
+    if (!KeepSaves()) {
+        return;
+    }
+    // The old session goes first: it writes its save file before the new one reads it. Its
+    // cartridges stay in the slots, so a boot that fails does not lose them. Its save locks are
+    // handed over, so no other window slips in when the same game restarts.
+    const bool from_start_page = !session_;
+    if (session_) {
+        keep = session_->locks();
+    }
+    EndSession();
+    const std::pair<int, DsLayout> old_layout(Scale(), Layout());
+    game_key_.clear();
+    slots_stale_ = true;
+    vault_stale_ = true;
+    recents_stale_ = true;
+    have_frame_ = false;
+    previous_mask_ = 0u;
+    previous_touch_ = false;
+    quit_warned_ = false;
+    notices_.clear();
+    frame_stats_ = {};
+    frame_stats_skip_ = 60u;
+    underruns_ = 0u;
+    std::string error;
+    runtime::BootConfig boot = config;
+    boot.local_wireless = settings_.local_wireless;
+    session_ = Session::Start(boot, error, keep);
+    keep = {};
+    const auto& rom = config.nds_rom_path ? config.nds_rom_path : config.gba_rom_path ? config.gba_rom_path : config.slot2_rom_path;
+    if (!session_) {
+        RebuildBindings();
+        SDL_SetWindowTitle(window_, kTitle);
+        error_rom_ = rom.value_or(std::filesystem::path());
+        const bool backups = rom && !core::ListVault(std::filesystem::path(*rom).replace_extension(".sav")).empty();
+        ShowError("Could not start the game: " + error, backups ? ErrorAction::SaveBackups : ErrorAction::None);
+        return;
+    }
+    if (!config.ds_menu) {
+        game_key_ = rom ? AbsoluteKey(*rom) : std::string();
+    }
+    RebuildBindings();
+    if (old_layout != std::make_pair(Scale(), Layout()) || (from_start_page && Scale() < 2)) {
+        ResizeWindow();
+    }
+    paused_ = false;
+    auto_paused_ = false;
+    const runtime::BootConfig& started = session_->config();
+    std::vector<const char*> unkept;
+    if (started.save_in_memory) {
+        unkept.push_back("this game's save");
+    }
+    if (started.slot2_save_in_memory) {
+        unkept.push_back("the Slot-2 cartridge's save");
+    }
+    if (started.firmware_save_in_memory) {
+        unkept.push_back("the DS firmware's settings");
+    }
+    if (!unkept.empty()) {
+        std::string names;
+        for (size_t i = 0; i < unkept.size(); ++i) {
+            if (i != 0) {
+                names += i + 1 == unkept.size() ? " and " : ", ";
+            }
+            names += unkept[i];
+        }
+        std::string warning = "Another window is using " + names + ", so changes to " +
+            (unkept.size() == 1 ? "it" : "them") + " will NOT be kept in this window.";
+        if (started.save_in_memory || started.slot2_save_in_memory) {
+            warning += " To play side by side, copy the ROM under another name with its own .sav.";
+        }
+        notices.push_back(std::move(warning));
+    }
+    for (std::string& notice : notices) {
+        ShowNotice(std::move(notice));
+    }
+    const std::string name = GameName();
+    SDL_SetWindowTitle(window_, (std::string(kTitle) + " - " + name).c_str());
+    std::cerr << "[emugbds] started a " << (session_->kernel().active_mode() == core::EmuMode::GBA ? "GBA" : "DS") << " game\n";
+    if (rom) {
+        const std::filesystem::path stored = std::filesystem::u8path(AbsoluteKey(*rom));
+        settings_.AddRecentRom(stored.u8string()); // absolute, so the list works from any working folder
+        settings_.last_directory = stored.parent_path().u8string();
+    }
+    SaveSettings();
+}
+
+
+void App::ResetGame() {
+    if (session_) {
+        const runtime::BootConfig config = session_->config();
+        Boot(config);
+        ShowStatus("Restarted");
+    }
+}
+
+
+std::string App::AbsoluteKey(const std::filesystem::path& path) {
+    std::error_code error;
+    const std::filesystem::path absolute = std::filesystem::absolute(path, error);
+    return (error ? path : absolute).u8string();
+}
+
+
+bool App::DsSession() const {
+    return session_ && session_->config().mode_hint == core::ModeHint::DS;
+}
+
+
+std::optional<std::filesystem::path> App::SlotCartridge(int slot) const {
+    if (DsSession()) {
+        return slot == 1 ? session_->config().nds_rom_path : session_->config().slot2_rom_path;
+    }
+    return idle_slots_[slot == 1 ? 0 : 1];
+}
+
+
+std::optional<std::filesystem::path> App::RememberedSlot2(const std::filesystem::path& nds) const {
+    const auto slot2 = settings_.slot2_carts.find(AbsoluteKey(nds));
+    std::error_code error;
+    if (slot2 == settings_.slot2_carts.end() || !std::filesystem::is_regular_file(std::filesystem::u8path(slot2->second), error)) {
+        return std::nullopt;
+    }
+    return std::filesystem::u8path(slot2->second);
+}
+
+
+void App::SetSlot(int slot, const std::optional<std::filesystem::path>& rom) {
+    const std::optional<std::filesystem::path> card = slot == 1 ? rom : SlotCartridge(1);
+    const auto remember = [&] { // Slot-2 is remembered per DS game
+        if (slot != 2 || !card.has_value()) {
+            return;
+        }
+        if (rom.has_value()) {
+            settings_.slot2_carts[AbsoluteKey(*card)] = AbsoluteKey(*rom);
+        } else {
+            settings_.slot2_carts.erase(AbsoluteKey(*card));
+        }
+        SaveSettings();
+    };
+    if (!DsSession()) {
+        remember();
+        idle_slots_[slot == 1 ? 0 : 1] = rom;
+        if (slot == 1 && rom.has_value() && !idle_slots_[1].has_value()) {
+            idle_slots_[1] = RememberedSlot2(*rom);
+        }
+        ShowStatus(rom.has_value() ? "Inserted; File > Start DS menu boots with it" : "Slot emptied");
+        return;
+    }
+    runtime::BootConfig config = session_->config();
+    // A session without a card was already in the DS menu, and one left without a card goes to it.
+    if (!config.nds_rom_path.has_value() || (slot == 1 && !rom.has_value())) {
+        config.ds_menu = true;
+        config.ds_boot_mode = core::DsBootMode::DsFirmware;
+        if (const std::string missing = MissingDsFiles(config); !missing.empty()) {
+            ShowMissingDsFiles(missing);
+            return;
+        }
+    }
+    (slot == 1 ? config.nds_rom_path : config.slot2_rom_path) = rom;
+    Boot(config); // the DS reads its slots at power-on, so it restarts
+    if (session_) {
+        remember(); // only a cartridge the DS could boot with
+        ShowStatus(rom.has_value() ? "Cartridge inserted; the DS restarted" : "Slot emptied; the DS restarted");
+    }
+}
+
+
+void App::StartDsMenu() {
+    runtime::BootConfig config;
+    config.mode_hint = core::ModeHint::DS;
+    config.nds_rom_path = SlotCartridge(1);
+    config.slot2_rom_path = SlotCartridge(2);
+    config.ds_boot_mode = core::DsBootMode::DsFirmware;
+    config.ds_menu = true;
+    ResolvePaths(config); // Boot says which files are missing
+    Boot(config);
+}
+
+
+void App::CloseGame() {
+    if (!KeepSaves()) {
+        return;
+    }
+    EndSession();
+    game_key_.clear();
+    notices_.clear();
+    recents_stale_ = true;
+    RebuildBindings();
+    have_frame_ = false;
+    SDL_SetWindowTitle(window_, kTitle);
+}
+
+
+std::optional<std::filesystem::path> App::GameRom() const {
+    if (!session_) {
+        return std::nullopt;
+    }
+    const runtime::BootConfig& config = session_->config();
+    return session_->kernel().active_mode() == core::EmuMode::DS ? config.nds_rom_path
+        : config.gba_rom_path ? config.gba_rom_path : config.slot2_rom_path;
+}
+
+
+// For the status bar: what became of the running game's battery save.
+std::string App::SaveStatus() const {
+    const std::optional<std::filesystem::path> rom = GameRom();
+    if (!rom.has_value()) {
+        return {};
+    }
+    const core::BatteryFile& battery = session_->battery();
+    if (battery.path().empty()) {
+        const runtime::BootConfig& config = session_->config();
+        return config.save_in_memory || config.slot2_save_in_memory ? "Save: not kept (open in another window)" : "Save: none";
+    }
+    if (battery.write_failed()) {
+        return "Save: CANNOT BE WRITTEN";
+    }
+    if (battery.dirty()) {
+        return "Save: writing";
+    }
+    if (battery.archive_failed()) {
+        return "Saved without backup";
+    }
+    std::error_code error;
+    return std::filesystem::exists(battery.path(), error) ? "Save: on disk" : "Save: none yet";
+}
+
+
+std::string App::GameName() const {
+    if (!session_) {
+        return {};
+    }
+    const runtime::BootConfig& config = session_->config();
+    if (config.ds_menu) {
+        return "DS menu";
+    }
+    for (const auto* rom : {&config.nds_rom_path, &config.gba_rom_path, &config.slot2_rom_path}) {
+        if (rom->has_value()) {
+            return rom->value().stem().u8string();
+        }
+    }
+    return "game";
+}
+
+
+std::optional<std::filesystem::path> App::DsSavePath() const {
+    if (!session_ || !session_->config().nds_rom_path.has_value()) {
+        return std::nullopt;
+    }
+    std::filesystem::path path = *session_->config().nds_rom_path;
+    path.replace_extension(".sav"); // as inds::Core::LoadPrimaryRom
+    return path;
+}
+
+
+void App::RecreateSave(const std::filesystem::path& save, uint32_t size) {
+    // The dialog named this file; a ROM dropped while it was open may have started another game.
+    if (DsSavePath() != save) {
+        ShowError("A different game is running now; no save was replaced.");
+        return;
+    }
+    if (ReplaceSave(save, std::vector<uint8_t>(size, 0xFFu))) { // an erased chip reads FFh
+        ShowStatus("New save chip created; the game restarted");
+    }
+}
+
+
+// Puts `bytes` in place of `save`, whose game may be running here: then it ends first (its last changes
+// go to the backups), and starts again with the new save. The lock is held throughout.
+bool App::ReplaceSave(const std::filesystem::path& save, const std::vector<uint8_t>& bytes) {
+    constexpr const char* kElsewhere = "Another emuGBDS window has this game open. Close it there first; the save was not changed.";
+    core::SaveLocks locks;
+    std::optional<runtime::BootConfig> restart;
+    if (session_) {
+        const runtime::BootConfig& config = session_->config();
+        for (const auto* rom : {&config.nds_rom_path, &config.gba_rom_path, &config.slot2_rom_path}) {
+            if (rom->has_value() && AbsoluteKey(std::filesystem::path(**rom).replace_extension(".sav")) == AbsoluteKey(save)) {
+                restart = config;
+            }
+        }
+        if (restart) {
+            locks = session_->locks();
+        }
+    }
+    if (restart ? !locks.Holds(save) : !locks.Claim(save, {})) {
+        ShowError(kElsewhere);
+        return false;
+    }
+    if (restart) {
+        if (!KeepSaves()) {
+            return false;
+        }
+        EndSession();
+    }
+    std::string error;
+    const bool replaced = core::RestoreSave(save, bytes, error);
+    vault_stale_ = true;
+    if (restart) {
+        Boot(*restart, {}, locks);
+    }
+    if (!replaced) {
+        ShowError(error);
+    }
+    return replaced && (!restart || session_);
+}
+
+} // namespace emugbds::frontend

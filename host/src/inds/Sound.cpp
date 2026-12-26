@@ -227,7 +227,9 @@ void Sound::Start(uint32_t index) {
     const uint32_t format = (channel.control >> 29u) & 3u;
     channel.active = true;
     channel.ending = false;
-    channel.sample = 0;
+    if ((channel.control & kHold) == 0u) {
+        channel.sample = 0; // held output stays for one more sample (GBATEK "Hold Flag")
+    }
     channel.position = 0u;
     channel.remaining = Period(channel.timer);
     if (format == kFormatPsg) {
@@ -265,6 +267,7 @@ void Sound::Step(uint32_t index) {
         return;
     }
     if (channel.delay > 0u && --channel.delay > 0u) {
+        channel.sample = 0;
         return; // the overflow that ends the delay plays the first sample
     }
 
@@ -354,14 +357,24 @@ void Sound::Mixers(int64_t& left_sum, int64_t& right_sum, std::array<int64_t, 4>
     left_sum = 0;
     right_sum = 0;
     for (uint32_t i = 0u; i < channels_.size(); ++i) {
-        if (channels_[i].sample == 0) {
+        const bool plain = i > 3u || !Adding(i / 2u);
+        if (channels_[i].sample == 0 && plain) {
             if (i == 1u || i == 3u) {
                 routed[i - 1u] = 0;
                 routed[i] = 0;
             }
             continue;
         }
-        const int64_t value = Volume(i);
+        // "ch(a)+ch(b)": channel 0 (2) goes out with channel 1 (3) added, which is then muted itself.
+        // GBATEK: the sum is silent while channel 0 (2) is disabled, and obeys "Ch1/Ch3 to Mixer".
+        if ((i == 1u || i == 3u) && Adding(i / 2u)) {
+            routed[i - 1u] = 0;
+            routed[i] = 0;
+            continue;
+        }
+        const bool sum = (i == 0u || i == 2u) && Adding(i / 2u) && channels_[i].active &&
+            (control_ & (i == 0u ? 0x1000u : 0x2000u)) == 0u;
+        const int64_t value = Volume(i) + (sum ? Volume(i + 1u) : 0);
         const int64_t pan = Scale((channels_[i].control >> 16u) & 0x7Fu);
         const int64_t left = (value * (128 - pan)) >> 10; // 16.18 -> 16.8
         const int64_t right = (value * pan) >> 10;
@@ -403,7 +416,14 @@ void Sound::StepCapture(uint32_t index) {
     // Source, sampled now: channel 0/2 after its volume, or the left/right mixer clipped to 16 bits.
     int32_t value = 0;
     if ((capture.control & 2u) != 0u) {
-        value = static_cast<int32_t>(Volume(index * 2u) >> 11);
+        // Both hardware bugs of GBATEK's "Capture Bugs".
+        const int64_t a = Volume(index * 2u);
+        const int64_t b = Volume(index * 2u + 1u);
+        if ((capture.control & 1u) != 0u) {
+            value = static_cast<int16_t>((a + b) >> 11); // not clipped: the sum wraps
+        } else {
+            value = a < 0 && b < 0 ? -0x8000 : static_cast<int32_t>(a >> 11);
+        }
     } else {
         int64_t left = 0;
         int64_t right = 0;

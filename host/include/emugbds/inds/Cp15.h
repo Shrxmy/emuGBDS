@@ -1,8 +1,11 @@
 #pragma once
 
 // ARM946E-S system control coprocessor (CP15) of the DS ARM9: ID registers, the
-// control register, TCM regions, and the wait-for-interrupt halt. Cache and
-// protection-unit registers are stored but have no effect.
+// control register, TCM regions, the caches' tags with the protection unit's cacheable regions, and
+// the wait-for-interrupt halt.
+// shortcut: access permissions and cache lockdown are stored but have no effect.
+
+#include "emugbds/arm/Bus.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -39,12 +42,17 @@ public:
     uint32_t exception_base() const noexcept { return (control_ & (1u << 13)) != 0u ? 0xFFFF0000u : 0u; }
     // Control bit 15 restores ARMv4 behavior for loads into PC (no Thumb interworking).
     bool load_interworking() const noexcept { return (control_ & (1u << 15)) == 0u; }
-    // Changes whenever the control register or a TCM region changes (anything that moves the memory map).
+    // Changes whenever the control register, a TCM region or a cacheable region changes (anything that moves the memory map).
     uint32_t map_revision() const noexcept { return map_revision_; }
+    arm::CacheModel& caches() noexcept { return caches_; }
+    // Recomputes which memory is cacheable from the control register and the protection unit.
+    void RefreshCacheable() noexcept;
     bool ConsumeHaltRequest() noexcept {
-        const bool requested = halt_requested_;
+        if (!halt_requested_) { // asked after every instruction: do not write each time
+            return false;
+        }
         halt_requested_ = false;
-        return requested;
+        return true;
     }
 
 private:
@@ -54,12 +62,16 @@ private:
         return uint64_t{512u} << shift;
     }
 
+    uint32_t Stored(uint32_t crn, uint32_t crm, uint32_t opcode2) const noexcept;
+    void CacheCommand(uint32_t crm, uint32_t opcode2, uint32_t value) noexcept;
+
     uint32_t control_ = 0u;
     uint32_t itcm_region_ = 0u;
     uint32_t dtcm_region_ = 0u;
     bool halt_requested_ = false;
     uint32_t map_revision_ = 0u;
-    std::map<uint32_t, uint32_t> stored_; // Cache/PU registers: kept for read-back only.
+    std::map<uint32_t, uint32_t> stored_; // Cache/PU registers as written
+    arm::CacheModel caches_{};
 };
 
 } // namespace emugbds::inds

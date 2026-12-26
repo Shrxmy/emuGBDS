@@ -1,0 +1,520 @@
+#include "TestSupport.h"
+
+namespace emugbds::tests {
+namespace {
+
+void TestIndsVramBanking(TestContext& t) {
+    emugbds::inds::MemoryBus bus;
+    auto& arm9 = bus.arm9();
+    auto& arm7 = bus.arm7();
+    arm9.Write8(0x04000240u, 0x80u); // A: LCDC
+    arm9.Write16(0x06800010u, 0x1234u);
+    t.Expect(arm9.Read16(0x06800010u) == 0x1234u, "VRAM A in LCDC mode is read/write at 6800000h");
+    arm9.Write8(0x06800010u, 0xFFu);
+    t.Expect(arm9.Read16(0x06800010u) == 0x1234u, "ARM9 byte writes to VRAM are ignored");
+    t.Expect(bus.video().LcdcBank16(0u, 8u) == 0x1234u, "VRAM display reads an LCDC bank by pixel");
+    arm9.Write8(0x04000240u, 0x89u); // A: engine A BG, offset 1
+    t.Expect(arm9.Read16(0x06800010u) == 0u, "a bank leaves LCDC when remapped");
+    t.Expect(arm9.Read16(0x06020010u) == 0x1234u, "engine A BG offset 1 maps the bank at 6020000h");
+    t.Expect(arm9.Read16(0x06020010u + 0x80000u) == 0x1234u, "engine A BG VRAM mirrors every 512 KiB");
+    t.Expect(bus.video().Read16(emugbds::inds::VideoMemory::Area::EngineABg, 0x20010u) == 0x1234u,
+        "the display reads the same BG VRAM");
+    arm9.Write8(0x04000242u, 0x82u); // C: ARM7
+    arm7.Write8(0x06000003u, 0x5Au);
+    t.Expect(arm7.Read8(0x06000003u) == 0x5Au, "VRAM C in ARM7 mode takes ARM7 byte writes");
+    t.Expect((arm7.Read8(0x04000240u) & 3u) == 1u, "VRAMSTAT shows bank C allocated to the ARM7");
+    arm9.Write8(0x04000249u, 0x81u); // I: engine B BG at 6208000h
+    arm9.Write16(0x06208000u, 0xBEEFu);
+    t.Expect(bus.video().Read16(emugbds::inds::VideoMemory::Area::EngineBBg, 0x8000u) == 0xBEEFu,
+        "VRAMCNT_I at 4000249h maps bank I to engine B BG at 6208000h");
+    arm9.Write16(0x05000402u, 0x7FFFu);
+    t.Expect(arm9.Read16(0x05000C02u) == 0x7FFFu && bus.video().Palette(1, false, 1u) == 0x7FFFu,
+        "palette RAM mirrors every 2 KiB; 5000400h is engine B's BG palette");
+}
+
+// Display capture (GBATEK "DS Video Capture"): engine A's composed picture into an LCDC VRAM bank.
+void TestIndsDisplayCapture(TestContext& t) {
+    emugbds::inds::MemoryBus bus;
+    auto& arm9 = bus.arm9();
+    std::vector<uint32_t> line(256u);
+    arm9.Write32(0x04000304u, 0x0003u);            // POWCNT1: LCDs and engine A on
+    arm9.Write8(0x04000240u, 0x80u);               // VRAMCNT_A: LCDC
+    arm9.Write32(0x04000000u, 0x00010000u);        // DISPCNT A: graphics display, no layers (backdrop only)
+    arm9.Write16(0x05000000u, 0x1234u);            // backdrop colour
+    arm9.Write32(0x04000064u, 0x80300000u);        // DISPCAPCNT: enable, source A, bank A offset 0, 256x192
+    bus.engine(0).RenderLine(5u, true, line.data()); // capture waits for line 0
+    t.Expect(bus.video().LcdcBank16(0u, 5u * 256u) == 0u, "capture starts only at line 0");
+    for (uint32_t y = 0u; y < 192u; ++y) {
+        bus.engine(0).RenderLine(y, true, line.data());
+    }
+    t.Expect(bus.video().LcdcBank16(0u, 0u) == 0x9234u && bus.video().LcdcBank16(0u, 191u * 256u + 255u) == 0x9234u,
+        "capture writes engine A's colour, opaque, over the whole 256x192 area");
+    t.Expect((arm9.Read32(0x04000064u) & 0x80000000u) == 0u, "capture clears its enable bit when the frame ends");
+
+    // A picture nobody will see is still captured, and the line for the screen is left as it was.
+    std::fill(line.begin(), line.end(), 0x12345678u);
+    arm9.Write16(0x05000000u, 0x4321u);
+    arm9.Write32(0x04000064u, 0x80300000u);
+    bus.engine(0).set_unseen(true);
+    for (uint32_t y = 0u; y < 192u; ++y) {
+        bus.engine(0).RenderLine(y, true, line.data());
+    }
+    bus.engine(0).set_unseen(false);
+    t.Expect(bus.video().LcdcBank16(0u, 191u * 256u + 255u) == 0xC321u && (arm9.Read32(0x04000064u) & 0x80000000u) == 0u,
+        "an unseen picture is still captured");
+    t.Expect(line[0] == 0x12345678u, "an unseen picture is not drawn");
+    arm9.Write16(0x05000000u, 0x1234u);
+    arm9.Write32(0x04000064u, 0x80300000u);
+    for (uint32_t y = 0u; y < 192u; ++y) {
+        bus.engine(0).RenderLine(y, true, line.data());
+    }
+
+    // Blend source A with source B (the bank as it is now) at EVA = EVB = 8: the same colour comes back.
+    arm9.Write32(0x04000064u, 0xC0300808u);        // enable, A+B blended, EVA 8, EVB 8
+    for (uint32_t y = 0u; y < 192u; ++y) {
+        bus.engine(0).RenderLine(y, true, line.data());
+    }
+    t.Expect(bus.video().LcdcBank16(0u, 100u * 256u + 7u) == 0x9234u, "A+B capture blends by EVA/EVB");
+}
+
+// The 3D engine driven through its registers (GBATEK "DS 3D Video"), with identity matrices so vertex
+// coordinates are clip coordinates.
+void TestIndsGpu3d(TestContext& t) {
+    using emugbds::inds::Gpu3d;
+    emugbds::inds::VideoMemory video;
+    Gpu3d gpu(video);
+    const auto port = [&](uint32_t command, uint32_t value) { gpu.WriteWord(0x04000400u + command * 4u, value, 0xFFFFFFFFu); };
+    const auto settle = [&] { gpu.Advance(1u << 20); }; // long enough for every queued command
+    const auto vertex = [&](int32_t x, int32_t y, int32_t z) {
+        port(0x23u, (static_cast<uint32_t>(x) & 0xFFFFu) | (static_cast<uint32_t>(y) << 16u));
+        port(0x23u, static_cast<uint32_t>(z) & 0xFFFFu);
+    };
+
+    // Packed commands: MTX_MODE(1), MTX_IDENTITY, MTX_TRANS(1.0, 2.0, 3.0), then their parameters.
+    gpu.WriteWord(0x04000400u, 0x001C1510u, 0xFFFFFFFFu);
+    for (uint32_t value : {1u, 0x1000u, 0x2000u, 0x3000u}) {
+        gpu.WriteWord(0x04000400u, value, 0xFFFFFFFFu);
+    }
+    settle();
+    t.Expect(gpu.ReadWord(0x04000670u) == 0x1000u && gpu.ReadWord(0x04000674u) == 0x2000u && gpu.ReadWord(0x04000678u) == 0x3000u,
+        "packed GXFIFO commands translate the clip matrix");
+    port(0x15u, 0u); // back to identity
+
+    // A blue triangle over the lower middle of the screen, rear plane transparent.
+    gpu.WriteWord(0x04000350u, 0x00000000u, 0xFFFFFFFFu); // CLEAR_COLOR: alpha 0
+    gpu.WriteWord(0x04000354u, 0x7FFFu, 0x0000FFFFu);     // CLEAR_DEPTH: far
+    port(0x29u, 0x001F00C0u);                               // POLYGON_ATTR: solid, both sides
+    port(0x40u, 0u);                                        // BEGIN_VTXS: triangles
+    port(0x20u, 0x7C00u);                                   // COLOR: blue
+    vertex(-0x1000, -0x1000, 0);
+    vertex(0x1000, -0x1000, 0);
+    vertex(0, 0x1000, 0);
+    port(0x50u, 0u); // SWAP_BUFFERS
+    settle();
+    t.Expect((gpu.ReadWord(0x04000600u) & (1u << 27)) != 0u, "SWAP_BUFFERS keeps the geometry engine busy until V-Blank");
+    for (int i = 0; i < 5; ++i) { // the first four sit in the PIPE, which GXSTAT does not count
+        port(0x20u, 0x001Fu);
+    }
+    t.Expect(((gpu.ReadWord(0x04000600u) >> 16u) & 0x1FFu) == 1u, "commands after a pending swap wait in the FIFO");
+    gpu.StartVBlank();
+    t.Expect((gpu.ReadWord(0x04000600u) & (1u << 27)) != 0u, "the swap itself takes time after V-Blank starts");
+    settle();
+    t.Expect((gpu.ReadWord(0x04000600u) & ((1u << 27) | (1u << 26))) == (1u << 26), "the swap at V-Blank lets the FIFO drain");
+    gpu.RenderFrame(0u);
+    t.Expect(gpu.alpha(128u, 150u) == 31u && gpu.color(128u, 150u) == 0x7C00u, "the triangle is drawn in its colour");
+    t.Expect(gpu.alpha(4u, 4u) == 0u, "outside the triangle the rear plane shows (transparent)");
+
+    // A quad textured from texture slot 0 (bank A): 8x8 direct-colour green, modulated by white.
+    video.SetBankControl(0u, 0x80u); // LCDC, to fill it
+    uint8_t* texels = video.CpuPointer(true, 0x06800000u);
+    for (uint32_t i = 0u; i < 64u; ++i) {
+        texels[i * 2u] = 0xE0u; // 83E0h: green, opaque
+        texels[i * 2u + 1u] = 0x83u;
+    }
+    video.SetBankControl(0u, 0x83u); // texture image slot 0
+    port(0x2Au, (7u << 26) | (1u << 16) | (1u << 17)); // TEXIMAGE_PARAM: direct colour, 8x8, repeat
+    port(0x40u, 1u);                                     // quads
+    port(0x20u, 0x7FFFu);                                // white
+    port(0x22u, 0u);
+    vertex(-0x1000, -0x1000, 0);
+    port(0x22u, 0x80u);
+    vertex(0x1000, -0x1000, 0);
+    port(0x22u, 0x00800080u);
+    vertex(0x1000, 0x1000, 0);
+    port(0x22u, 0x00800000u);
+    vertex(-0x1000, 0x1000, 0);
+    port(0x50u, 0u);
+    settle();
+    gpu.StartVBlank();
+    gpu.RenderFrame(1u); // DISP3DCNT: texture mapping on
+    t.Expect(gpu.color(10u, 10u) == 0x03E0u && gpu.alpha(10u, 10u) == 31u, "a direct-colour texture modulates to its own colour");
+
+    // Frames without a new list keep the picture, but only while everything it is drawn from stays the same.
+    gpu.RenderFrame(1u);
+    t.Expect(gpu.color(10u, 10u) == 0x03E0u, "the same list again shows the same picture");
+    video.SetBankControl(0u, 0x80u);
+    std::fill(texels, texels + 128u, uint8_t{0xFFu}); // white
+    video.SetBankControl(0u, 0x83u);
+    gpu.RenderFrame(1u);
+    t.Expect(gpu.color(10u, 10u) == 0x7FFFu, "a changed texture shows without a new list");
+    gpu.RenderFrame(0u);
+    t.Expect(gpu.color(10u, 10u) == 0x7FFFu, "without texture mapping the quad is its own white");
+    gpu.WriteWord(0x04000350u, 0x001F001Fu, 0xFFFFFFFFu); // CLEAR_COLOR: red
+    port(0x50u, 0u); // an empty list
+    settle();
+    gpu.StartVBlank();
+    gpu.RenderFrame(0u);
+    t.Expect(gpu.color(10u, 10u) == 0x001Fu, "a new empty list shows the rear plane");
+    gpu.WriteWord(0x04000350u, 0x001F03E0u, 0xFFFFFFFFu);
+    gpu.RenderFrame(0u);
+    t.Expect(gpu.color(10u, 10u) == 0x03E0u, "a changed render register shows without a new list");
+    gpu.WriteWord(0x04000350u, 0u, 0xFFFFFFFFu);
+
+    // Clipping rounds this triangle's left corner to just outside the screen (x = -15, w = 14). On line 53 only
+    // column 0 is left of the span, and the palette-texture path has to draw it.
+    video.SetBankControl(4u, 0x80u); // LCDC, to fill it
+    uint8_t* colors = video.CpuPointer(true, 0x06880000u);
+    std::fill(colors, colors + 32u, uint8_t{0xFFu});
+    video.SetBankControl(4u, 0x83u); // texture palette slots 0-3
+    port(0x10u, 0u);                 // projection: w = z, and z = 0
+    for (const uint32_t value : {0x1000u, 0u, 0u, 0u, 0u, 0x1000u, 0u, 0u, 0u, 0u, 0u, 0x1000u, 0u, 0u, 0u, 0u}) {
+        port(0x16u, value);
+    }
+    port(0x10u, 1u);
+    port(0x2Au, (3u << 26) | (1u << 16) | (1u << 17)); // 16-colour texture, 8x8, repeat
+    port(0x2Bu, 0u);
+    port(0x40u, 0u);
+    port(0x22u, 0u);
+    vertex(-1, 18, 29);
+    vertex(-26, -3, 4);
+    vertex(-11, 23, 29);
+    port(0x50u, 0u);
+    settle();
+    gpu.StartVBlank();
+    gpu.RenderFrame(1u);
+    t.Expect(gpu.alpha(0u, 53u) == 31u, "a span clipped down to its last column is still drawn");
+    port(0x10u, 0u);
+    port(0x15u, 0u);
+    port(0x10u, 1u);
+
+    // BOX_TEST: a box inside the view volume, then one entirely outside it.
+    port(0x70u, (0xF800u) | (0xF800u << 16u));
+    port(0x70u, 0xF800u | (0x1000u << 16u));
+    port(0x70u, 0x1000u | (0x1000u << 16u));
+    t.Expect((gpu.ReadWord(0x04000600u) & 1u) != 0u, "GXSTAT reports a test that is still queued");
+    settle();
+    t.Expect((gpu.ReadWord(0x04000600u) & 1u) == 0u, "GXSTAT reports the test finished");
+    t.Expect((gpu.ReadWord(0x04000600u) & 2u) != 0u, "a box inside the view volume passes the box test");
+    port(0x70u, 0x2000u | (0x2000u << 16u));
+    port(0x70u, 0x2000u | (0x0800u << 16u));
+    port(0x70u, 0x0800u | (0x0800u << 16u));
+    settle();
+    t.Expect((gpu.ReadWord(0x04000600u) & 2u) == 0u, "a box outside the view volume fails it");
+}
+
+void TestIndsGpu3dEffects(TestContext& t) {
+    using emugbds::inds::Gpu3d;
+    emugbds::inds::VideoMemory video;
+    Gpu3d gpu(video);
+    const auto port = [&](uint32_t command, uint32_t value) { gpu.WriteWord(0x04000400u + command * 4u, value, 0xFFFFFFFFu); };
+    const auto settle = [&] { gpu.Advance(1u << 20); }; // long enough for every queued command
+    const auto reg = [&](uint32_t address, uint32_t value) { gpu.WriteWord(address, value, 0xFFFFFFFFu); };
+    // A quad from (x0, y0) to (x1, y1) in clip space (w = 1.0), at depth z, in one colour.
+    const auto quad = [&](uint32_t attr, uint32_t color, int32_t x0, int32_t y0, int32_t x1, int32_t y1, int32_t z) {
+        port(0x29u, attr);
+        port(0x40u, 1u);
+        port(0x20u, color);
+        for (const auto& [x, y] : {std::pair{x0, y0}, std::pair{x1, y0}, std::pair{x1, y1}, std::pair{x0, y1}}) {
+            port(0x23u, (static_cast<uint32_t>(x) & 0xFFFFu) | (static_cast<uint32_t>(y) << 16u));
+            port(0x23u, static_cast<uint32_t>(z) & 0xFFFFu);
+        }
+    };
+    const auto frame = [&](uint32_t swap, uint16_t disp3dcnt) {
+        port(0x50u, swap);
+        settle();
+        gpu.StartVBlank();
+        gpu.RenderFrame(disp3dcnt);
+    };
+    constexpr uint32_t kSolid = 31u << 16, kBothSides = 0xC0u;
+    const auto id = [](uint32_t polygon_id) { return polygon_id << 24; };
+    reg(0x04000350u, 0x001F0000u); // CLEAR_COLOR: black, opaque, polygon ID 0, no fog
+    reg(0x04000354u, 0x7FFFu);     // CLEAR_DEPTH: far
+
+    // Edge marking: an opaque red square with ID 8 gets edge colour 1 on its outline only.
+    reg(0x04000330u, 0x03E0u << 16); // EDGE_COLOR 1 (IDs 08h-0Fh, upper half): green
+    quad(kSolid | kBothSides | id(8u), 0x001Fu, -0x0800, -0x0800, 0x0800, 0x0800, 0);
+    frame(0u, 1u << 5);
+    t.Expect(gpu.color(64u, 96u) == 0x03E0u, "edge marking colours the polygon's outline");
+    t.Expect(gpu.color(128u, 96u) == 0x001Fu, "the interior keeps the polygon colour");
+    gpu.RenderFrame(0u); // the same list without edge marking
+    t.Expect(gpu.color(64u, 96u) == 0x001Fu, "no outline when edge marking is off");
+
+    // Fog: full density everywhere turns fogged polygon pixels the fog colour; the rear plane has no fog.
+    reg(0x04000358u, 0x001F7C00u); // FOG_COLOR: blue, alpha 31
+    reg(0x0400035Cu, 0u);          // FOG_OFFSET
+    for (uint32_t i = 0u; i < 32u; i += 4u) {
+        reg(0x04000360u + i, 0x7F7F7F7Fu); // FOG_TABLE: full
+    }
+    quad(kSolid | kBothSides | (1u << 15), 0x001Fu, -0x0800, -0x0800, 0x0800, 0x0800, 0);
+    frame(0u, 1u << 7);
+    t.Expect(gpu.color(128u, 96u) == 0x7C00u, "fog replaces a fogged pixel at full density");
+    t.Expect(gpu.color(4u, 4u) == 0x0000u, "the rear plane without its fog flag stays unfogged");
+
+    // Shadow polygons (manual sort): a white floor (ID 1), a mask over the left half (ID 0), then a
+    // black shadow volume at alpha 16 over the whole floor (ID 2): only the right half is darkened.
+    quad(kSolid | kBothSides | id(1u), 0x7FFFu, -0x1000, -0x1000, 0x1000, 0x1000, 0x0800);
+    quad((3u << 4) | (16u << 16) | kBothSides | id(0u), 0x0000u, -0x1000, -0x1000, 0, 0x1000, 0);
+    quad((3u << 4) | (16u << 16) | kBothSides | id(2u), 0x0000u, -0x1000, -0x1000, 0x1000, 0x1000, 0);
+    frame(1u, 1u << 3);
+    t.Expect(gpu.color(64u, 96u) == 0x7FFFu, "the shadow mask keeps its area lit");
+    const uint16_t shaded = gpu.color(192u, 96u);
+    t.Expect(shaded != 0x7FFFu && shaded != 0u && gpu.alpha(192u, 96u) == 31u, "the shadow volume darkens the rest of the floor");
+    quad(kSolid | kBothSides | id(1u), 0x7FFFu, -0x1000, -0x1000, 0x1000, 0x1000, 0x0800);
+    quad((3u << 4) | (16u << 16) | kBothSides | id(1u), 0x0000u, -0x1000, -0x1000, 0x1000, 0x1000, 0);
+    frame(1u, 1u << 3);
+    t.Expect(gpu.color(192u, 96u) == 0x7FFFu, "a shadow is not cast on polygons with its own ID");
+
+    // Anti-aliasing: a white square whose left edge is at x = 64.5 covers half of pixel 64.
+    quad(kSolid | kBothSides, 0x7FFFu, -0x07F0, -0x0800, 0x0800, 0x0800, 0);
+    frame(0u, 1u << 4);
+    const uint16_t edge = gpu.color(64u, 96u);
+    t.Expect((edge & 31u) > 8u && (edge & 31u) < 24u, "anti-aliasing blends a half-covered edge pixel");
+    t.Expect(gpu.color(100u, 96u) == 0x7FFFu, "the interior is not anti-aliased");
+    gpu.RenderFrame(0u);
+    t.Expect(gpu.color(64u, 96u) == 0x7FFFu, "without anti-aliasing the edge pixel is solid");
+    // Drawn before the red square behind it, the white edge still mixes with red, not the rear plane.
+    quad(kSolid | kBothSides, 0x7FFFu, -0x07F0, -0x0800, 0x0800, 0x0800, 0);
+    quad(kSolid | kBothSides | id(5u), 0x001Fu, -0x1000, -0x1000, 0x1000, 0x1000, 0x0800);
+    frame(0u, 1u << 4);
+    const uint16_t over_red = gpu.color(64u, 96u);
+    t.Expect((over_red & 31u) == 31u && ((over_red >> 5u) & 31u) > 8u && ((over_red >> 5u) & 31u) < 24u,
+        "an anti-aliased edge blends with a polygon drawn behind it later");
+    // An edge at x = 64.75 covers a quarter of pixel 64, whose centre is outside the square.
+    quad(kSolid | kBothSides, 0x7FFFu, -0x07E8, -0x0800, 0x0800, 0x0800, 0);
+    frame(0u, 1u << 4);
+    const uint16_t quarter = gpu.color(64u, 96u);
+    t.Expect((quarter & 31u) > 2u && (quarter & 31u) < 14u, "a quarter-covered edge pixel is blended in");
+    // Two white quads sharing an edge at x = 128.25, the farther one drawn first: the seam pixel is
+    // covered by both, so it must stay white rather than blend towards the black rear plane.
+    quad(kSolid | kBothSides, 0x7FFFu, -0x0800, -0x0800, 0x0008, 0x0800, 0x0010);
+    quad(kSolid | kBothSides, 0x7FFFu, 0x0008, -0x0800, 0x0800, 0x0800, 0);
+    frame(0u, 1u << 4);
+    t.Expect(gpu.color(128u, 96u) == 0x7FFFu, "a seam between two anti-aliased polygons does not darken");
+}
+
+void TestIndsGeometryFifoTiming(TestContext& t) {
+    emugbds::inds::VideoMemory video;
+    emugbds::inds::Gpu3d gpu(video);
+    const auto port = [&](uint32_t command, uint32_t value) { gpu.WriteWord(0x04000400u + command * 4u, value, 0xFFFFFFFFu); };
+    const auto busy = [&] { return (gpu.ReadWord(0x04000600u) & (1u << 27)) != 0u; };
+    port(0x15u, 0u); // MTX_IDENTITY: 19 cycles
+    gpu.Advance(18u);
+    t.Expect(busy(), "MTX_IDENTITY is still running after 18 cycles");
+    gpu.Advance(1u);
+    t.Expect(!busy() && !gpu.working(), "MTX_IDENTITY ends after 19 cycles");
+
+    // 1 command runs, 4 wait in the PIPE and 256 in the FIFO; one more finds it full.
+    for (int i = 0; i < 1 + 4 + 256; ++i) {
+        port(0x15u, 0u);
+    }
+    t.Expect(!gpu.fifo_overfull() && ((gpu.ReadWord(0x04000600u) >> 16u) & 0x1FFu) == 256u, "the FIFO holds 256 entries");
+    t.Expect((gpu.ReadWord(0x04000600u) & (3u << 25)) == 0u, "a full FIFO is neither empty nor less than half full");
+    port(0x15u, 0u);
+    t.Expect(gpu.fifo_overfull(), "a write to a full FIFO has to wait");
+    gpu.Advance(19u);
+    t.Expect(!gpu.fifo_overfull(), "it goes through once a command has finished");
+    gpu.Advance(19u * 128u);
+    t.Expect((gpu.ReadWord(0x04000600u) & (1u << 25)) == 0u, "exactly 128 entries are not less than half");
+    gpu.Advance(19u);
+    t.Expect((gpu.ReadWord(0x04000600u) & (1u << 25)) != 0u, "127 entries are less than half");
+
+    // The ARM9 packs 1200 commands of 19 bus cycles each into 300 writes; the last write waits for all but 260 of them.
+    const std::vector<uint32_t> arm9 = {
+        EncodeLdrLiteralAt(0u, 0x00u, 0x40u), EncodeLdrLiteralAt(1u, 0x04u, 0x44u), EncodeLdrLiteralAt(2u, 0x08u, 0x48u),
+        EncodeStrReg(2u, 1u, 0u),                                  // start timer 0 (F/64)
+        EncodeLdrLiteralAt(3u, 0x10u, 0x4Cu),                      // r3 = 300
+        EncodeLdrLiteralAt(5u, 0x14u, 0x50u),                      // r5 = MTX_IDENTITY four times
+        EncodeStrReg(5u, 0u, 0u),                                  // loop
+        EncodeSubImmSetFlags(3u, 3u, 1u), (EncodeBranchRelativeWords(-4) & 0x0FFFFFFFu) | 0x10000000u,
+        EncodeLdrhImm(4u, 1u, 0u), EncodeBranchRelativeWords(-2), 0u, 0u, 0u, 0u, 0u,
+        0x04000400u, 0x04000100u, 0x00810000u, 300u, 0x15151515u};
+    const auto dir = MakeTempRoot() / "inds-gxfifo";
+    WriteFile(dir / "gx.nds", BuildDualCpuNdsRom(arm9, {EncodeBranchRelativeWords(-2)}));
+    emugbds::inds::Core core;
+    std::string error;
+    if (BootSyntheticDs(t, core, dir / "gx.nds")) {
+        t.Expect(core.RunFrame(error), "the geometry FIFO program runs a frame");
+        const uint32_t ticks = core.arm9().r[4];
+        const uint32_t expected = (1200u - 261u) * 19u / 64u;
+        t.Expect(ticks >= expected - 2u && ticks <= expected + 6u, "the ARM9 waits while the geometry FIFO is full");
+    }
+}
+
+// Main memory display (GBATEK "DS Video Capture and Main Memory Display Mode"): DMA start mode 4
+// streams a bitmap from main RAM through DISP_MMEM_FIFO to engine A, and to capture source B.
+void TestIndsMainMemoryDisplay(TestContext& t) {
+    emugbds::inds::MemoryBus bus;
+    auto& arm9 = bus.arm9();
+    std::array<uint32_t, 256> line{};
+    arm9.Write16(0x04000304u, 0x0003u);               // POWCNT1: LCDs and engine A on
+    for (uint32_t x = 0u; x < 256u; ++x) {
+        arm9.Write16(0x02000000u + x * 2u, static_cast<uint16_t>(x < 128u ? 0x001Fu : 0x7C00u)); // red, then blue
+    }
+    arm9.Write32(0x04000000u, 0x00030000u);           // DISPCNT A: main memory display
+    arm9.Write32(0x040000B0u, 0x02000000u);           // DMA0 source: main RAM
+    arm9.Write32(0x040000B4u, 0x04000068u);           // DMA0 destination: DISP_MMEM_FIFO
+    // Enable, mode 4 (main memory display), 32-bit, repeat, fixed destination, 4 words.
+    arm9.Write32(0x040000B8u, 0x80000000u | (4u << 27) | (1u << 26) | (1u << 25) | (2u << 21) | 4u);
+    bus.io().StartLine(100u);
+    t.Expect(bus.arm9().Read32(0x040000B0u) == 0x02000000u && bus.engine(0).ReadWord(0x68u) == 0u,
+        "main memory display DMA enabled mid-frame waits for the next frame");
+    bus.io().StartLine(0u);
+    bus.engine(0).RenderLine(0u, true, line.data());
+    t.Expect(line[0] == 0xFF0000FFu && line[127] == 0xFF0000FFu && line[128] == 0xFFFF0000u && line[255] == 0xFFFF0000u,
+        "main memory display shows the DMA'd bitmap line");
+
+    arm9.Write8(0x04000240u, 0x80u);                  // VRAM A: LCDC
+    arm9.Write32(0x04000064u, 0x80000000u | (1u << 29) | (1u << 25) | (3u << 20)); // capture source B = FIFO, 256x192
+    arm9.Write32(0x040000B0u, 0x02000000u);
+    arm9.Write32(0x040000B8u, 0u);
+    arm9.Write32(0x040000B8u, 0x80000000u | (4u << 27) | (1u << 26) | (1u << 25) | (2u << 21) | 4u);
+    bus.io().StartLine(0u);
+    bus.engine(0).RenderLine(0u, true, line.data());
+    t.Expect(bus.video().LcdcBank16(0u, 0u) == 0x801Fu && bus.video().LcdcBank16(0u, 200u) == 0xFC00u,
+        "capture source B takes the main memory display line");
+}
+
+// Mosaic (GBATEK "LCD I/O Mosaic Function"): blocks show their first pixel / first line.
+void TestIndsEngine2dMosaic(TestContext& t) {
+    emugbds::inds::MemoryBus bus;
+    auto& arm9 = bus.arm9();
+    std::array<uint32_t, 256> line{};
+    auto& engine = bus.engine(1); // engine B: no 3D
+    constexpr uint32_t kRed = 0xFF0000FFu, kGreen = 0xFF00FF00u, kBlue = 0xFFFF0000u;
+    arm9.Write16(0x04000304u, 0x8207u);               // POWCNT1: both engines on
+    arm9.Write8(0x04000242u, 0x84u);                  // VRAM C: engine B BG at 6200000h
+    arm9.Write8(0x04000243u, 0x84u);                  // VRAM D: engine B OBJ at 6600000h
+    arm9.Write16(0x05000402u, 0x001Fu);               // engine B BG colour 1: red
+    arm9.Write16(0x05000404u, 0x03E0u);               // colour 2: green
+    arm9.Write16(0x05000604u, 0x7C00u);               // engine B OBJ colour 2: blue
+    arm9.Write16(0x05000602u, 0x7FFFu);               // OBJ colour 1: white
+    for (uint32_t row = 0u; row < 8u; ++row) {
+        arm9.Write16(0x06200020u + row * 4u, 0x2221u); // tile 1: column 0 red, the rest green
+        arm9.Write16(0x06200022u + row * 4u, 0x2222u);
+        const uint16_t fill = row == 0u ? 0x1111u : 0x2222u; // tile 2: row 0 red, the rest green
+        arm9.Write16(0x06200040u + row * 4u, fill);
+        arm9.Write16(0x06200042u + row * 4u, fill);
+        arm9.Write16(0x06600020u + row * 4u, 0x2221u); // OBJ tile 1: column 0 white, the rest blue
+        arm9.Write16(0x06600022u + row * 4u, 0x2222u);
+    }
+    arm9.Write16(0x06200800u, 0x0001u);               // map: tile 1, tile 2, tile 1
+    arm9.Write16(0x06200802u, 0x0002u);
+    arm9.Write16(0x06200804u, 0x0001u);
+    arm9.Write32(0x04001000u, 0x00010100u);           // engine B: BG0 only
+    arm9.Write16(0x04001008u, 0x0100u);               // BG0CNT: map at 2 KiB, 16 colours
+    engine.RenderLine(2u, true, line.data());
+    t.Expect(line[0] == kRed && line[1] == kGreen && line[8] == kGreen, "without mosaic every pixel shows itself");
+    arm9.Write16(0x04001008u, 0x0140u);               // BG0 mosaic on
+    arm9.Write16(0x0400104Cu, 0x0033u);               // MOSAIC: BG blocks 4x4
+    engine.RenderLine(2u, true, line.data());
+    t.Expect(line[1] == kRed && line[3] == kRed && line[4] == kGreen && line[16] == kRed,
+        "horizontal mosaic repeats each block's first pixel");
+    t.Expect(line[8] == kRed, "vertical mosaic shows the block's first line");
+
+    // OBJ at x=5: with 4-pixel OBJ mosaic, pixels 5-7 sample x=4 (outside it) and 8-11 sample x=8.
+    arm9.Write32(0x04001000u, 0x00011010u);           // OBJ only, 1D mapping
+    arm9.Write16(0x07000400u, 0x0000u);               // OBJ 0: y=0, 8x8
+    arm9.Write16(0x07000402u, 0x0005u);
+    arm9.Write16(0x07000404u, 0x0001u);
+    engine.RenderLine(0u, true, line.data());
+    t.Expect(line[5] == 0xFFFFFFFFu && line[6] == kBlue, "without mosaic the OBJ starts at x=5");
+    arm9.Write16(0x07000400u, 0x1000u);               // OBJ mosaic on
+    arm9.Write16(0x0400104Cu, 0x0300u);               // MOSAIC: OBJ blocks 4 wide
+    engine.RenderLine(0u, true, line.data());
+    t.Expect(line[5] != 0xFFFFFFFFu && line[5] != kBlue && line[8] == kBlue && line[11] == kBlue,
+        "OBJ mosaic samples each block's first screen pixel");
+}
+
+void TestIndsEngine2dRendering(TestContext& t) {
+    emugbds::inds::MemoryBus bus;
+    auto& arm9 = bus.arm9();
+    std::array<uint32_t, 256> line{};
+    auto& engine = bus.engine(0);
+    engine.RenderLine(0u, true, line.data());
+    t.Expect(line[0] == 0xFFFFFFFFu, "display mode 0 shows a white line");
+    {
+        emugbds::inds::MemoryBus bright_bus;
+        bright_bus.arm9().Write32(0x04000000u, 0x00010000u);
+        bright_bus.arm9().Write16(0x05000000u, 0x001Fu);
+        bright_bus.arm9().Write16(0x0400006Cu, 0xFFFFu); // reserved mode 3: no brightness change
+        bright_bus.engine(0).RenderLine(0u, true, line.data());
+        t.Expect(line[0] == 0xFF0000FFu, "MASTER_BRIGHT FFFFh on the first line leaves the picture alone");
+    }
+
+    arm9.Write8(0x04000240u, 0x81u);                 // VRAM A: engine A BG at 6000000h
+    arm9.Write8(0x04000241u, 0x82u);                 // VRAM B: engine A OBJ at 6400000h
+    arm9.Write16(0x05000000u, 0x0000u);              // backdrop black
+    arm9.Write16(0x05000002u, 0x001Fu);              // BG palette 1: red
+    arm9.Write16(0x05000202u, 0x7C00u);              // OBJ palette 1: blue
+    arm9.Write16(0x04000008u, 0x0100u);              // BG0CNT: char base 0, screen base 2 KiB, 16 colours
+    arm9.Write16(0x06000800u, 0x0001u);              // map entry (0,0) = tile 1
+    for (uint32_t i = 0u; i < 32u; ++i) {
+        arm9.Write16(0x06000020u + i * 2u, 0x1111u); // tile 1: all colour 1
+        arm9.Write16(0x06400020u + i * 2u, 0x1111u); // OBJ tile 1
+    }
+    arm9.Write32(0x04000000u, 0x00011110u);          // graphics display, BG0 + OBJ, 1D OBJ mapping
+    arm9.Write16(0x07000000u, 0x0000u);              // OBJ 0: y=0, 8x8
+    arm9.Write16(0x07000002u, 0x0004u);              // x=4
+    arm9.Write16(0x07000004u, 0x0001u);              // tile 1, priority 0
+    engine.RenderLine(0u, true, line.data());
+    t.Expect(line[0] == 0xFF0000FFu, "a text BG tile draws its palette colour (red)");
+    t.Expect(line[4] == 0xFFFF0000u, "an OBJ draws over a BG of equal priority (blue)");
+    t.Expect(line[12] == 0xFF000000u, "beyond the tile and OBJ the backdrop shows");
+    engine.set_hidden_layers(0x10u); // debug: hide OBJ
+    engine.RenderLine(0u, true, line.data());
+    t.Expect(line[4] == 0xFF0000FFu, "hiding OBJ shows the BG under it");
+    engine.set_hidden_layers(0x01u); // hide BG0
+    engine.RenderLine(0u, true, line.data());
+    t.Expect(line[0] == 0xFF000000u && line[4] == 0xFFFF0000u, "hiding BG0 leaves the OBJ over the backdrop");
+    engine.set_hidden_layers(0u);
+    for (uint32_t i = 0u; i < 32u; ++i) {
+        arm9.Write16(0x06400040u + i * 2u, 0x0101u); // 2D 256-colour OBJ data at tile 2 (64 bytes): colour 1
+    }
+    arm9.Write32(0x04000000u, 0x00011100u);          // 2D OBJ mapping
+    arm9.Write16(0x07000000u, 0x2000u);              // 256 colours
+    arm9.Write16(0x07000004u, 0x0003u);              // odd tile 3: bit 0 ignored -> tile 2
+    engine.RenderLine(0u, true, line.data());
+    t.Expect(line[4] == 0xFFFF0000u, "a 256-colour 2D OBJ ignores tile number bit 0");
+    arm9.Write32(0x04000000u, 0x00011110u);
+    arm9.Write16(0x07000000u, 0x0000u);
+    arm9.Write16(0x07000004u, 0x0001u);
+    arm9.Write16(0x0400006Cu, 0x8010u);              // master brightness down, factor 16
+    engine.RenderLine(0u, true, line.data());
+    t.Expect(line[0] == 0xFF000000u, "master brightness down 16 makes black");
+    arm9.Write16(0x0400006Cu, 0u);
+
+    arm9.Write8(0x04000242u, 0x80u);                 // VRAM C: LCDC
+    arm9.Write16(0x06840000u + (2u * 256u + 3u) * 2u, 0x03E0u); // pixel (3, 2): green
+    arm9.Write32(0x04000000u, 0x00020000u | (2u << 18)); // VRAM display of bank C
+    engine.RenderLine(2u, true, line.data());
+    t.Expect(line[3] == 0xFF00FF00u, "VRAM display mode shows the LCDC bank as a bitmap");
+    engine.RenderLine(2u, false, line.data());
+    t.Expect(line[3] == 0xFFFFFFFFu, "a powered-off engine shows white");
+}
+
+} // namespace
+
+std::vector<NamedTest> DsVideoTests() {
+    return {
+        {"inds_vram_banking", &TestIndsVramBanking},
+        {"inds_display_capture", &TestIndsDisplayCapture},
+        {"inds_gpu3d", &TestIndsGpu3d},
+        {"inds_gpu3d_effects", &TestIndsGpu3dEffects},
+        {"inds_engine2d_mosaic", &TestIndsEngine2dMosaic},
+        {"inds_main_memory_display", &TestIndsMainMemoryDisplay},
+        {"inds_geometry_fifo_timing", &TestIndsGeometryFifoTiming},
+        {"inds_engine2d_rendering", &TestIndsEngine2dRendering},
+    };
+}
+
+} // namespace emugbds::tests

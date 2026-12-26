@@ -26,11 +26,12 @@ another emulator's source. See [`CLEAN_ROOM_POLICY.md`](CLEAN_ROOM_POLICY.md).
 
 **Game Boy Advance**
 - ARM7TDMI with real instruction timings (memory waitstates, WAITCNT, multiplies, branches).
-- Video (all BG modes, sprites, windows, blending), sound (Direct Sound and the four PSG channels), timers, DMA.
+- Video drawn line by line (all BG modes, sprites, windows, mosaic, blending), sound (Direct Sound and the four PSG channels), timers, DMA.
 - Cartridge saves (SRAM/FRAM, FLASH 64K/128K, EEPROM) and the real-time clock.
+- Runs with or without a GBA BIOS file.
 
 **Nintendo DS**
-- ARM9 and ARM7 with cycle timing, CP15, the math unit, IPC, timers, DMA and the RTC.
+- ARM9 and ARM7 with cycle timing (including the ARM9 caches), CP15, the math unit, IPC, timers, DMA and the RTC.
 - Both 2D engines, display capture, and the **3D engine**: geometry, lighting, clipping,
   textures in every format, toon/highlight shading, translucency, edge marking, fog,
   anti-aliasing and shadow polygons.
@@ -41,10 +42,14 @@ another emulator's source. See [`CLEAN_ROOM_POLICY.md`](CLEAN_ROOM_POLICY.md).
   and Pokémon Black/White's Union Room with battles and trades.
 
 **App**
-- SDL2 + Dear ImGui window: open a ROM from the menu or drop it on the window.
-- Pause, frame step, fast-forward, window scale, DS screen layouts, fullscreen.
-- Keyboard and gamepad (hot-plug), all rebindable; volume and mute.
-- Save states (`F5` / `F7`), one per game.
+- Open a ROM from the start page or the menu, or drop it on the window. Recent games can be pinned or
+  removed, and show how long you played. Dark and light themes, or the one Windows uses.
+- Pause, frame step, fast-forward, whole-number scaling, DS screen layouts with swap and gap,
+  fullscreen with nothing but the game (and its speed, if you like).
+- Keyboard and gamepad (hot-plug), game buttons and shortcuts all rebindable; volume and mute.
+- 12 save-state slots per game with pictures, times and names (`F6`); `F5` / `F7` for the first one.
+- Backups of each game's own save, to restore or export in the app.
+- Window size, DS layout, sound and controls can be set per game.
 - Debug panels: live CPU/IO state, layer toggles, screenshots, memory dumps.
 
 **Not yet:** online play (Nintendo Wi-Fi Connection); wireless between different PCs.
@@ -57,7 +62,7 @@ another emulator's source. See [`CLEAN_ROOM_POLICY.md`](CLEAN_ROOM_POLICY.md).
 2. Optional for DS games started with **File > Open ROM**: emuGBDS includes built-in DS BIOS
    and firmware replacements (slightly less accurate than real dumps). Your own dumps are still
    needed for the real DS menu and starting GBA games from it (none are included). Either set
-   them in **Settings > BIOS & boot**, or place them next to `emugbds.exe`:
+   them in **File > Settings > BIOS files**, or place them next to `emugbds.exe`:
 
    ```
    emugbds.exe
@@ -84,7 +89,7 @@ need for Pal Park.
 Open one window per player, each with **its own ROM file and `.sav`**: copy the ROM under another
 name (`Game.nds` and `Game 2.nds`), since a save goes with the ROM's name. A second window on the
 same ROM file can play, but it says so and does not keep its in-game saves. Then use the game's
-wireless features as usual. **Settings > Local wireless between windows (DS)** turns it off.
+wireless features as usual. **Settings > Nintendo DS > Local wireless** turns it off.
 
 <img src="docs/images/ds-local-wireless-pokemon-black.png" width="528" alt="Pokémon Black in two windows: one player proposes a battle in the Union Room, the other is asked to accept it">
 
@@ -98,17 +103,42 @@ yet. Two things to know:
   window that stops for seconds (paused, or the PC busy) can end the session.
 - Save protection covers the Slot-1 card, the Slot-2 cartridge and the DS firmware save
   (`dsfirmware.sav`): a second window still loads them, says which ones are in memory, and never
-  writes them. (Standalone GBA-mode games opened in two windows are not guarded yet.)
+  writes them.
+  GBA games are guarded the same way.
 
 ### Where things are saved
 
 | What | Where |
 |---|---|
 | Game saves | `<rom>.sav` next to each ROM |
+| Save backups (Save Vault) | The previous in-game saves, five unless you change it, in `<rom>.sav.vault\` beside the save |
+| Exported backups | `exports\` next to the exe |
+| Saves that could not be written | `rescued-saves\` next to the exe |
+| What went wrong and when | `emugbds.log` next to the exe; it never leaves the PC |
 | DS firmware settings (name, birthday, language, touch calibration) | `dsfirmware.sav` next to your firmware dump; the dump itself is never modified |
-| App settings | `emugbds.ini` next to the exe |
+| App settings, also the ones per game | `emugbds.ini` next to the exe |
 | Screenshots (BMP) and memory dumps | `screenshots\` and `dumps\` next to the exe |
-| Save states | `states\<game>-<id>.state` next to the exe; they hold everything except your save files, which a load never rolls back |
+| Save states | `states\<game>-<id>.state` (slot 1) and `...-slot2.state` to `-slot12.state` next to the exe, each with its picture and name inside; they hold everything except your save files, which a load never rolls back |
+
+### Recover an earlier in-game save
+
+The first time a game writes to disk after you open it, emuGBDS copies the existing
+`.sav` into its backups. Later autosaves in the same session leave that copy alone.
+A brand-new game has no previous save to copy. These are the saves you make inside a
+game; save states (`F5`, `F6`) are something else and stay separate.
+
+1. Open **Game > Save backups**, or right-click the game on the start page.
+2. Pick one by its date and choose **Restore**. The current save becomes the newest
+   backup, so a restore can be undone. A running game starts again with the restored save.
+
+Damaged backups are marked and cannot be restored, only exported. A game open in another
+window has to be closed there first. **Settings > Saves** sets how many backups to keep (1-20).
+If the status bar says **Saved without backup**, the game saved normally but the copy could not
+be made: check free space and write access. The files are plain copies, so they also work by
+hand: with every window closed, copy `previous-1.sav` (the newest) over the `.sav`.
+
+If a save cannot be written at all, emuGBDS says so before closing the game and puts it in
+`rescued-saves\`.
 
 ## Controls
 
@@ -123,19 +153,23 @@ yet. Two things to know:
 | Blow into the microphone (DS) | hold `V` | left stick click |
 
 Face buttons go by position, as on a Nintendo pad. Keys and buttons can be changed in
-**Settings > Controls**. For games that listen to the microphone, **Settings > Use PC microphone
-(DS)** passes your real microphone through.
+**Settings > Controls**, or for one game in **Settings > This game**. For games that listen to the
+microphone, **Settings > Nintendo DS > Use the PC microphone** passes your real microphone through.
+**Game > Close the DS lid** puts most games to sleep until it opens again.
 
 | Hotkey | Action |
 |---|---|
-| `Ctrl+O` / `Ctrl+R` | open ROM / reset |
+| `Ctrl+O` / `Ctrl+R` / `Ctrl+,` | open ROM / restart the game / settings |
+| `F8` / `F3` | swap the DS screens / show the speed over the picture |
 | `P` / `N` | pause / step one frame while paused |
 | hold `Tab` (or right trigger) | fast-forward |
 | `M` | mute |
 | `F1` | CPU/IO panel |
-| `F5` / `F7` | save state / load state |
+| `F5` / `F7` / `F6` | save state / load state / all save states |
 | `F11` / `F12` | fullscreen / screenshot |
-| `Esc` | leave fullscreen, or quit when windowed |
+| `Esc` | close what is open, then leave fullscreen, then quit (asks first while a game runs) |
+
+All of them but `Esc` can be changed in **Settings > Controls**.
 
 ## Command line
 

@@ -24,7 +24,7 @@ constexpr uint32_t kEmptySlotData = 0xFFFFFFFFu;
 } // namespace
 
 void GameCard::Reset() noexcept {
-    const std::vector<uint8_t>* rom = rom_;
+    const core::RomImage* rom = rom_;
     const std::vector<uint8_t>* bios7 = bios7_;
     Backup backup = std::move(backup_);
     backup.Deselect();

@@ -15,6 +15,7 @@
 #include "emugbds/inds/Timers.h"
 #include "emugbds/inds/Wifi.h"
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 
@@ -33,6 +34,8 @@ public:
     static constexpr uint32_t kIrqVBlank = 1u << 0;
     static constexpr uint32_t kIrqHBlank = 1u << 1;
     static constexpr uint32_t kIrqVCount = 1u << 2;
+    static constexpr uint32_t kIrqKeypad = 1u << 12;
+    static constexpr uint32_t kIrqHinge = 1u << 22;
     static constexpr uint16_t kVisibleLines = 192u;
     static constexpr uint16_t kTotalLines = 263u;
     static constexpr uint16_t kRenderStartLine = 214u; // the 3D renderer starts on the next frame here
@@ -48,12 +51,33 @@ public:
 
     // Scheduler hooks.
     void AdvanceTimers(uint32_t cycles);
+    // A CPU is about to run `cycles` of its own clock, counting `balance` down to 0: timer accesses until the
+    // next AdvanceTimers see the time within that slice.
+    void BeginSlice(int cpu, const int64_t& balance, uint32_t cycles) noexcept { slice_clocks_[cpu] = {&balance, cycles, 0u}; }
+    void EndSlice(int cpu) noexcept { slice_clocks_[cpu].balance = nullptr; }
     void StartLine(uint16_t vcount);
     void StartHBlank();
+    // The geometry engine for `cycles` ARM7 cycles, with the DMA and IRQ its FIFO drives.
+    void AdvanceGeometry(uint32_t cycles);
+    // Clock cycles of `cpu` that DMA kept the bus busy since the last call.
+    uint32_t TakeDmaCycles(int cpu) noexcept {
+        const uint32_t cycles = dma_cycles_[cpu];
+        dma_cycles_[cpu] = 0u;
+        return cycles;
+    }
+    bool dma_cycles_pending() const noexcept { return (dma_cycles_[0] | dma_cycles_[1]) != 0u; }
+    // ARM7 cycles until AdvanceTimers next has something to do.
+    uint32_t CyclesUntilEvent() const noexcept {
+        uint32_t cycles = wifi_.CyclesUntilSync();
+        for (const TimerBatch& batch : timer_batches_) {
+            cycles = std::min(cycles, batch.until_overflow - std::min(batch.pending, batch.until_overflow));
+        }
+        return cycles;
+    }
 
     // IME && (IE & IF): the CPU takes an IRQ unless CPSR.I is set.
     bool IrqAsserted(int cpu) const noexcept {
-        return (cpus_[cpu].ime & 1u) != 0u && (cpus_[cpu].ie & cpus_[cpu].iflags) != 0u;
+        return (cpus_[cpu].ie & cpus_[cpu].iflags) != 0u && (cpus_[cpu].ime & 1u) != 0u; // the rarer one first
     }
     // Halt release: any enabled request (the ARM9's CP15 halt also needs IME).
     bool WakeRequested(int cpu) const noexcept {
@@ -61,19 +85,37 @@ public:
     }
     void RequestIrq(int cpu, uint32_t bits) noexcept { cpus_[cpu].iflags |= bits; }
     bool ConsumeArm7HaltRequest() noexcept { return Consume(arm7_halt_requested_); }
+    // The ARM7 wrote HALTCNT power-down mode 3: both CPUs, video and sound stop until an ARM7 IRQ.
+    bool sleeping() const noexcept { return sleeping_; }
+    void WakeUp() noexcept { sleeping_ = false; }
+    // Folding the console shut or open; opening it raises the ARM7's hinge IRQ.
+    void SetLidClosed(bool closed) noexcept {
+        if (lid_closed_ && !closed) {
+            cpus_[1].iflags |= kIrqHinge;
+        }
+        lid_closed_ = closed;
+    }
+    bool lid_closed() const noexcept { return lid_closed_; }
     // The ARM7 wrote HALTCNT power-down mode 1: switch the console to GBA mode.
     bool gba_mode_requested() const noexcept { return gba_mode_requested_; }
     bool ConsumeGbaModeRequest() noexcept { return Consume(gba_mode_requested_); }
     uint16_t vcount() const noexcept { return vcount_; }
     uint16_t powcnt(int cpu) const noexcept { return cpus_[cpu].powcnt; }
     GameCard& card() noexcept { return card_; }
+    const GameCard& card() const noexcept { return card_; }
     uint64_t firmware_revision() const noexcept { return spi_.firmware_revision(); }
     // The CPU that owns the GBA slot (EXMEMCNT bit 7): 0 = ARM9, 1 = ARM7.
     int Slot2Owner() const noexcept { return (exmem_shared_ & (1u << 7)) != 0u ? 1 : 0; }
     Sound& sound() noexcept { return sound_; }
     const Sound& sound() const noexcept { return sound_; }
     // Held buttons as input::GbaKey bits (A..L in bits 0-9, X in 10, Y in 11).
-    void SetKeys(uint32_t held) noexcept { held_keys_ = held; }
+    void SetKeys(uint32_t held) noexcept {
+        const std::array<bool, 2> before = {KeyCombinationHeld(0), KeyCombinationHeld(1)};
+        held_keys_ = held;
+        for (int cpu = 0; cpu < 2; ++cpu) {
+            cpus_[cpu].iflags |= !before[cpu] && KeyCombinationHeld(cpu) ? kIrqKeypad : 0u;
+        }
+    }
     void SetTouch(bool down, uint16_t adc_x, uint16_t adc_y) noexcept {
         pen_down_ = down;
         spi_.SetTouch(down, adc_x, adc_y);
@@ -109,14 +151,21 @@ private:
     };
 
     static bool Consume(bool& flag) noexcept {
-        const bool value = flag;
+        if (!flag) { // asked after every instruction: do not write each time
+            return false;
+        }
         flag = false;
-        return value;
+        return true;
     }
     static uint32_t Merge(uint32_t old_value, uint32_t value, uint32_t mask) noexcept {
         return (old_value & ~mask) | (value & mask);
     }
     void CollectIpcIrqs() noexcept;
+    // KEYCNT enables its IRQ and its button condition is met; the IRQ comes when that becomes true.
+    bool KeyCombinationHeld(int cpu) const noexcept;
+    void SyncTimers(int cpu) noexcept;  // brings them up to the CPU's current instruction
+    void FlushTimers(int cpu) noexcept; // counts the cycles saved up in timer_batches_
+    void ChargeDma(int cpu, uint32_t source, uint32_t destination, uint32_t units, bool wide) noexcept;
     uint32_t DmaStartMode(int cpu, uint32_t control) const noexcept;
     void WriteDma(int cpu, uint32_t channel, uint32_t field, uint32_t value, uint32_t mask);
     void RunDma(int cpu, uint32_t channel);
@@ -151,6 +200,21 @@ private:
     uint16_t vcount_ = 0;
     bool arm7_halt_requested_ = false;
     bool gba_mode_requested_ = false;
+    bool sleeping_ = false;
+    bool lid_closed_ = false;
+    std::array<uint32_t, 2> dma_cycles_{};
+    struct SliceClock {
+        const int64_t* balance = nullptr; // null between slices
+        uint32_t cycles = 0u;
+        uint32_t timers_done = 0u;        // ARM7 cycles of this slice the timers already counted
+    };
+    std::array<SliceClock, 2> slice_clocks_{};
+    // The timers count in one go at the next overflow or register access.
+    struct TimerBatch {
+        uint32_t pending = 0u;
+        uint32_t until_overflow = 0u;
+    };
+    std::array<TimerBatch, 2> timer_batches_{};
 };
 
 } // namespace emugbds::inds

@@ -190,7 +190,7 @@ void Engine2d::DrawLine(uint32_t y, bool enabled, uint32_t* out) noexcept {
     }
     const bool capture_graphics = capturing_ && (capture & (1u << 24)) == 0u && ((capture >> 29u) & 3u) != 1u;
     // The layers are composed for the screen, and for capture whatever the screen shows.
-    const bool compose = enabled && (display_mode == 1u || capture_graphics);
+    const bool compose = enabled && ((display_mode == 1u && !unseen_) || capture_graphics);
     if (compose) {
         ComposeLine(y, control);
     }
@@ -200,6 +200,9 @@ void Engine2d::DrawLine(uint32_t y, bool enabled, uint32_t* out) noexcept {
             capturing_ = false;
             regs_[kCaptureControl + 3u] &= 0x7Fu;
         }
+    }
+    if (unseen_) {
+        return;
     }
 
     const uint16_t bright = Reg16(kMasterBright);

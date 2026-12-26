@@ -48,8 +48,9 @@ constexpr uint32_t kGxFifoIrq = 1u << 21;
 
 constexpr uint16_t kDispStatWritable = 0xFFB8u; // IRQ enables, LYC bit 8, LYC
 constexpr uint16_t kKeysReleased = 0x03FFu;
-constexpr uint16_t kExtKeysReleased = 0x007Fu; // X, Y, debug, and pen up; hinge open (bit 7 = 0)
+constexpr uint16_t kExtKeysReleased = 0x007Fu; // X, Y, debug, and pen up
 constexpr uint16_t kExtPenUp = 1u << 6;
+constexpr uint16_t kExtLidClosed = 1u << 7;
 constexpr uint32_t kDmaEnable = 1u << 31;
 
 bool EngineRegister(uint32_t address) noexcept {
@@ -82,6 +83,9 @@ void Io::Reset() {
     vcount_ = 0u;
     arm7_halt_requested_ = false;
     gba_mode_requested_ = false;
+    sleeping_ = false;
+    dma_cycles_ = {}; // the lid stays as the player left it
+    timer_batches_ = {};
 }
 
 
@@ -106,6 +110,7 @@ bool Io::ReadWord(int cpu, uint32_t address, uint32_t mask, uint32_t& value) {
         return true;
     }
     if (address >= kTimerFirst && address <= kTimerLast) {
+        SyncTimers(cpu);
         value = self.timers.ReadWord(address - kTimerFirst);
         return true;
     }
@@ -223,7 +228,9 @@ bool Io::WriteWord(int cpu, uint32_t address, uint32_t value, uint32_t mask) {
         return true;
     }
     if (address >= kTimerFirst && address <= kTimerLast) {
+        SyncTimers(cpu);
         self.timers.WriteWord(address - kTimerFirst, value, mask);
+        timer_batches_[cpu].until_overflow = 0u; // recomputed after the next slice
         return true;
     }
     if (cpu == 0 && address != kDispStat && EngineRegister(address)) {
@@ -272,9 +279,12 @@ bool Io::WriteWord(int cpu, uint32_t address, uint32_t value, uint32_t mask) {
         self.dispstat = static_cast<uint16_t>(Merge(self.dispstat, value, mask & kDispStatWritable));
         UpdateVCountMatch(cpu);
         return true; // VCOUNT writes (for linked consoles) are ignored.
-    case kKeyInput:
+    case kKeyInput: {
+        const bool before = KeyCombinationHeld(cpu);
         self.keycnt = static_cast<uint16_t>(Merge(self.keycnt, value >> 16u, (mask >> 16u) & 0xC3FFu));
+        self.iflags |= !before && KeyCombinationHeld(cpu) ? kIrqKeypad : 0u;
         return true;
+    }
     case kRcntExtKey:
         if (cpu != 1) {
             return false;
@@ -346,8 +356,8 @@ bool Io::WriteWord(int cpu, uint32_t address, uint32_t value, uint32_t mask) {
         if (cpu == 1 && (mask & 0xFF00u) != 0u) {
             switch ((value >> 14u) & 3u) { // HALTCNT bits 6-7
             case 1u: gba_mode_requested_ = true; break;
-            case 2u:
-            case 3u: arm7_halt_requested_ = true; break; // shortcut: Sleep behaves like Halt.
+            case 2u: arm7_halt_requested_ = true; break;
+            case 3u: arm7_halt_requested_ = sleeping_ = true; break;
             default: break;
             }
         }
@@ -361,14 +371,72 @@ bool Io::WriteWord(int cpu, uint32_t address, uint32_t value, uint32_t mask) {
 }
 
 
+void Io::FlushTimers(int cpu) noexcept {
+    TimerBatch& batch = timer_batches_[cpu];
+    cpus_[cpu].iflags |= cpus_[cpu].timers.Advance(batch.pending);
+    batch = {0u, cpus_[cpu].timers.CyclesUntilOverflow()};
+}
+
+
+void Io::SyncTimers(int cpu) noexcept {
+    SliceClock& clock = slice_clocks_[cpu];
+    if (clock.balance == nullptr) {
+        FlushTimers(cpu);
+        return;
+    }
+    const int64_t position = std::clamp<int64_t>(static_cast<int64_t>(clock.cycles) - *clock.balance, 0, clock.cycles);
+    const uint32_t now = static_cast<uint32_t>(position) >> (cpu == 0 ? 1u : 0u);
+    if (now > clock.timers_done) {
+        timer_batches_[cpu].pending += now - clock.timers_done;
+        clock.timers_done = now;
+    }
+    FlushTimers(cpu);
+}
+
+
 void Io::AdvanceTimers(uint32_t cycles) {
-    for (CpuIo& cpu : cpus_) {
-        cpu.iflags |= cpu.timers.Advance(cycles);
+    for (int cpu = 0; cpu < 2; ++cpu) {
+        timer_batches_[cpu].pending += cycles - slice_clocks_[cpu].timers_done;
+        slice_clocks_[cpu].timers_done = 0u;
+        if (timer_batches_[cpu].pending >= timer_batches_[cpu].until_overflow) {
+            FlushTimers(cpu);
+        }
     }
     wifi_.Advance(cycles);
     if (wifi_.ConsumeIrq()) {
         cpus_[1].iflags |= Wifi::kIrq;
     }
+}
+
+
+void Io::AdvanceGeometry(uint32_t cycles) {
+    memory_.gpu3d().Advance(cycles);
+    PumpGeometryDma();
+    AssertGeometryIrq();
+}
+
+
+// KEYCNT: bit 14 enables the IRQ; bit 15 asks for all selected buttons instead of any.
+bool Io::KeyCombinationHeld(int cpu) const noexcept {
+    const uint32_t keycnt = cpus_[cpu].keycnt;
+    const uint32_t selected = keycnt & 0x3FFu;
+    const uint32_t pressed = held_keys_ & selected;
+    return (keycnt & 0x4000u) != 0u && pressed != 0u && ((keycnt & 0x8000u) == 0u || pressed == selected);
+}
+
+
+// The time a DMA burst holds the bus, from GBATEK's data access table without the ARM9's own penalty.
+// shortcut: the CPU waits for all of it, though one running from TCM or cache could carry on; and the
+// data moves at once, so the other CPU can see the end of a long transfer early.
+void Io::ChargeDma(int cpu, uint32_t source, uint32_t destination, uint32_t units, bool wide) noexcept {
+    const arm::AccessTimes& times = *memory_.arm7().access_times();
+    const bool both_main = (source >> 24u) == 2u && (destination >> 24u) == 2u; // never sequential
+    uint32_t cycles = 0u;
+    for (const uint32_t address : {source, destination}) {
+        const auto& cost = times.cost[(address >> 24u) & 0xFu][0];
+        cycles += cost[0][wide ? 1 : 0] + (units - 1u) * cost[both_main ? 0 : 1][wide ? 1 : 0];
+    }
+    dma_cycles_[cpu] += cpu == 0 ? cycles * 2u : cycles;
 }
 
 
@@ -492,6 +560,7 @@ void Io::RunDma(int cpu, uint32_t channel_index) {
     const int32_t destination_step = step(destination_mode);
     const int32_t source_step = step((control >> 23u) & 3u);
     const bool arm9 = cpu == 0;
+    ChargeDma(cpu, channel.internal_source, channel.internal_destination, units, unit == 4u);
     for (uint32_t i = 0u; i < units; ++i) {
         const uint32_t data = memory_.DmaRead(arm9, channel.internal_source & ~(unit - 1u), unit);
         memory_.DmaWrite(arm9, channel.internal_destination & ~(unit - 1u), data, unit);
@@ -558,6 +627,7 @@ void Io::PumpGeometryDma() {
             const uint32_t burst = std::min(remaining, 112u);
             const uint32_t source_mode = (channel.control >> 23u) & 3u;
             const int32_t source_step = source_mode == 1u ? -4 : source_mode == 2u ? 0 : 4;
+            ChargeDma(0, channel.internal_source, channel.internal_destination, burst, true);
             for (uint32_t i = 0u; i < burst; ++i) {
                 const uint32_t data = memory_.DmaRead(true, channel.internal_source & ~3u, 4u);
                 memory_.DmaWrite(true, channel.internal_destination & ~3u, data, 4u); // GXFIFO, fixed
@@ -579,6 +649,7 @@ void Io::PumpGeometryDma() {
 
 uint16_t Io::ExtKeys() const noexcept {
     uint16_t keys = kExtKeysReleased & ~static_cast<uint16_t>((held_keys_ >> 10u) & 3u); // X, Y
+    keys |= lid_closed_ ? kExtLidClosed : 0u;
     return pen_down_ ? static_cast<uint16_t>(keys & ~kExtPenUp) : keys;
 }
 
@@ -601,6 +672,8 @@ void Io::TriggerDma(int cpu, uint32_t mode) {
 
 
 void Io::SyncState(core::StateStream& s) {
+    FlushTimers(0);
+    FlushTimers(1);
     s.Tag("DSIO");
     s.Value(cpus_);
     ipc_.SyncState(s);
@@ -620,6 +693,21 @@ void Io::SyncState(core::StateStream& s) {
     s.Value(arm7_halt_requested_);
     s.Value(gba_mode_requested_);
     s.Value(display_dma_started_);
+    if (s.version() >= 7u) {
+        s.Value(sleeping_);
+        s.Value(dma_cycles_);
+        bool closed = lid_closed_;
+        s.Value(closed);
+        if (s.loading()) { // the lid stays where the player has it: a game saved asleep wakes when it is open
+            cpus_[1].iflags |= closed && !lid_closed_ ? kIrqHinge : 0u;
+        }
+    } else {
+        sleeping_ = false;
+        dma_cycles_ = {};
+    }
+    if (s.loading()) {
+        timer_batches_ = {};
+    }
 }
 
 } // namespace emugbds::inds

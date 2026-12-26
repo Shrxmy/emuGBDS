@@ -4,6 +4,7 @@
 // that map them (GBATEK "DS Memory Maps").
 
 #include "emugbds/arm/Bus.h"
+#include "emugbds/core/RomImage.h"
 #include "emugbds/inds/Cp15.h"
 #include "emugbds/inds/Engine2d.h"
 #include "emugbds/inds/Gpu3d.h"
@@ -78,7 +79,7 @@ public:
     bool HasFirmware() const noexcept { return has_real_firmware_; }
     bool HasNdsRom() const noexcept { return !nds_rom_.empty(); }
     bool HasSlot2Rom() const noexcept { return !slot2_rom_.empty(); }
-    const std::vector<uint8_t>& nds_rom() const noexcept { return nds_rom_; }
+    const core::RomImage& nds_rom() const noexcept { return nds_rom_; }
     // The Slot-2 GBA cartridge's save chip (SRAM/FLASH at 0A000000h), saved to <gba rom>.sav.
     ingba::Backup& slot2_backup() noexcept { return slot2_backup_; }
     const ingba::Backup& slot2_backup() const noexcept { return slot2_backup_; }
@@ -113,6 +114,7 @@ public:
     const Cp15& cp15() const noexcept { return cp15_; }
     VideoMemory& video() noexcept { return video_; }
     Gpu3d& gpu3d() noexcept { return gpu3d_; }
+    const Gpu3d& gpu3d() const noexcept { return gpu3d_; }
     const VideoMemory& video() const noexcept { return video_; }
     Engine2d& engine(int index) noexcept { return engines_[index]; }
     Io& io() noexcept { return io_; }
@@ -234,8 +236,8 @@ private:
     std::vector<uint8_t> arm7_wram_;
     std::vector<uint8_t> itcm_;
     std::vector<uint8_t> dtcm_;
-    std::vector<uint8_t> nds_rom_;
-    std::vector<uint8_t> slot2_rom_;
+    core::RomImage nds_rom_;
+    core::RomImage slot2_rom_;
     ingba::Backup slot2_backup_;
     uint8_t wramcnt_ = 3u;
     Cp15 cp15_{};

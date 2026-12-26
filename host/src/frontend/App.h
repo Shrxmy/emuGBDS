@@ -8,6 +8,7 @@
 #include "emugbds/runtime/Types.h"
 
 #include <cstdint>
+#include <filesystem>
 #include <memory>
 #include <string>
 
@@ -19,6 +20,11 @@ struct AppOptions {
     bool no_gba_bios = false;
     uint64_t frame_limit = 0; // 0 = run until the window closes
     bool uncapped = false;
+    // For the UI tests: where settings, states and screenshots go (empty: next to the executable), and no visible window.
+    std::filesystem::path home;
+    bool hidden = false;
+    float ui_scale = 0.0f; // 0 = the screen's, as set in Windows
+    std::filesystem::path frame_stats; // where to write how evenly the frames came, as JSON; empty: nowhere
 };
 
 // Runs until the window closes. On return `session` holds the last session (for reports).

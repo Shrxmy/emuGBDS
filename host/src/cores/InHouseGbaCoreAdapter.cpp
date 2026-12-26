@@ -35,6 +35,9 @@ bool InHouseGbaCoreAdapter::LoadPrimaryRom(const std::filesystem::path& rom_path
     if (!core_->LoadRom(rom_path, error)) {
         return false;
     }
+    if (save_in_memory_) {
+        core_->DetachSave();
+    }
     loaded_ = true;
     return true;
 }
@@ -55,6 +58,16 @@ bool InHouseGbaCoreAdapter::Reset(std::string& error) {
     return core_->Reset(error);
 }
 
+std::vector<core::UnsavedFile> InHouseGbaCoreAdapter::UnsavedSaves() const {
+    if (core_) {
+        const ingba::Backup& backup = core_->bus().backup();
+        if (backup.file().dirty() && !backup.file().path().empty()) {
+            return {{backup.file().path(), backup.data()}};
+        }
+    }
+    return {};
+}
+
 bool InHouseGbaCoreAdapter::IsRunning() const noexcept {
     return initialized_ && loaded_ && core_->IsRunning();
 }
@@ -71,7 +84,7 @@ void InHouseGbaCoreAdapter::Shutdown() noexcept {
 
 bool InHouseGbaCoreAdapter::SetBiosPath(const std::filesystem::path& bios_path, std::string& error) {
     if (!std::filesystem::exists(bios_path)) {
-        error = "GBA BIOS file does not exist: " + bios_path.string();
+        error = "GBA BIOS file does not exist: " + bios_path.u8string();
         return false;
     }
     bios_path_ = bios_path;

@@ -1,0 +1,233 @@
+#include "WindowsShell.h"
+
+#ifdef _WIN32
+
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <dwmapi.h>
+#include <ole2.h>
+#include <shellapi.h>
+
+#define SDL_MAIN_HANDLED
+#include <SDL.h>
+#include <SDL_syswm.h>
+
+#include <algorithm>
+#include <filesystem>
+#include <string>
+#include <utility>
+
+namespace emugbds::frontend {
+namespace {
+
+bool g_drag_over = false;
+
+void SetDragOver(bool over) {
+    if (g_drag_over != over) {
+        g_drag_over = over;
+        SDL_Event event{};
+        event.type = SDL_USEREVENT;
+        SDL_PushEvent(&event);
+    }
+}
+
+
+HWND Handle(SDL_Window* window) {
+    SDL_SysWMinfo info;
+    SDL_VERSION(&info.version);
+    return SDL_GetWindowWMInfo(window, &info) ? info.info.win.window : nullptr;
+}
+
+
+// One lives as long as the program, so the reference counts mean nothing.
+class DropTarget final : public IDropTarget {
+public:
+    Uint32 window_id = 0u;
+
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID id, void** out) override {
+        if (id == IID_IUnknown || id == IID_IDropTarget) {
+            *out = static_cast<IDropTarget*>(this);
+            return S_OK;
+        }
+        *out = nullptr;
+        return E_NOINTERFACE;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override { return 1u; }
+    ULONG STDMETHODCALLTYPE Release() override { return 1u; }
+
+    HRESULT STDMETHODCALLTYPE DragEnter(IDataObject* data, DWORD, POINTL, DWORD* effect) override {
+        FORMATETC format = kFiles;
+        has_files_ = data != nullptr && data->QueryGetData(&format) == S_OK;
+        SetDragOver(has_files_);
+        return DragOver(0u, {}, effect);
+    }
+    HRESULT STDMETHODCALLTYPE DragOver(DWORD, POINTL, DWORD* effect) override {
+        *effect = has_files_ ? (*effect & DROPEFFECT_COPY) : DROPEFFECT_NONE;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE DragLeave() override {
+        SetDragOver(false);
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE Drop(IDataObject* data, DWORD, POINTL, DWORD* effect) override {
+        SetDragOver(false);
+        FORMATETC format = kFiles;
+        STGMEDIUM medium{};
+        if (data != nullptr && data->GetData(&format, &medium) == S_OK) {
+            const HDROP drop = static_cast<HDROP>(medium.hGlobal);
+            const UINT count = DragQueryFileW(drop, 0xFFFFFFFFu, nullptr, 0u);
+            for (UINT i = 0u; i < count; ++i) {
+                std::wstring path(DragQueryFileW(drop, i, nullptr, 0u), L'\0');
+                DragQueryFileW(drop, i, path.data(), static_cast<UINT>(path.size() + 1u));
+                SDL_Event event{};
+                event.type = SDL_DROPFILE;
+                event.drop.windowID = window_id;
+                event.drop.file = SDL_strdup(std::filesystem::path(path).u8string().c_str());
+                if (SDL_PushEvent(&event) != 1) {
+                    SDL_free(event.drop.file);
+                }
+            }
+            ReleaseStgMedium(&medium);
+        }
+        return DragOver(0u, {}, effect);
+    }
+
+private:
+    static constexpr FORMATETC kFiles = {CF_HDROP, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
+    bool has_files_ = false;
+};
+
+DropTarget g_target;
+bool g_ole_ready = false;
+
+} // namespace
+
+
+std::vector<uint8_t> LoadAppIcon(int size) {
+    std::vector<uint8_t> pixels;
+    const auto icon = static_cast<HICON>(LoadImageW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(1), IMAGE_ICON, size, size, 0u));
+    ICONINFO parts{};
+    if (icon != nullptr && GetIconInfo(icon, &parts)) {
+        BITMAPINFO format{};
+        format.bmiHeader.biSize = sizeof(format.bmiHeader);
+        format.bmiHeader.biWidth = size;
+        format.bmiHeader.biHeight = -size; // top row first
+        format.bmiHeader.biPlanes = 1;
+        format.bmiHeader.biBitCount = 32;
+        pixels.resize(static_cast<size_t>(size) * static_cast<size_t>(size) * 4u);
+        const HDC screen = GetDC(nullptr);
+        if (GetDIBits(screen, parts.hbmColor, 0u, static_cast<UINT>(size), pixels.data(), &format, DIB_RGB_COLORS) != size) {
+            pixels.clear();
+        }
+        ReleaseDC(nullptr, screen);
+        // Clear pixels are black, which would draw a dark rim when the picture is scaled: give them the
+        // colour of the icon's own edge, found going down the middle.
+        size_t edge = static_cast<size_t>(size) / 2u * 4u;
+        while (edge + static_cast<size_t>(size) * 4u < pixels.size() && pixels[edge + 3u] != 0xFFu) {
+            edge += static_cast<size_t>(size) * 4u;
+        }
+        for (size_t i = 0u; i < pixels.size(); i += 4u) {
+            if (pixels[i + 3u] == 0u) {
+                std::copy_n(&pixels[edge], 3, &pixels[i]);
+            }
+        }
+        for (size_t i = 0u; i < pixels.size(); i += 4u) {
+            std::swap(pixels[i], pixels[i + 2u]); // BGRA
+        }
+        DeleteObject(parts.hbmColor);
+        DeleteObject(parts.hbmMask);
+    }
+    if (icon != nullptr) {
+        DestroyIcon(icon);
+    }
+    return pixels;
+}
+
+
+void WatchFileDrags(SDL_Window* window) {
+    const HWND handle = Handle(window);
+    if (handle == nullptr || FAILED(OleInitialize(nullptr))) {
+        return;
+    }
+    g_target.window_id = SDL_GetWindowID(window);
+    g_ole_ready = SUCCEEDED(RegisterDragDrop(handle, &g_target));
+    if (!g_ole_ready) {
+        OleUninitialize();
+    }
+}
+
+
+void UnwatchFileDrags(SDL_Window* window) {
+    if (g_ole_ready) {
+        RevokeDragDrop(Handle(window));
+        OleUninitialize();
+        g_ole_ready = false;
+    }
+    g_drag_over = false;
+}
+
+
+bool FileDragOver() noexcept { return g_drag_over; }
+
+
+bool SystemUsesLightTheme() {
+    DWORD light = 0u; // dark where Windows has no such setting
+    DWORD size = sizeof(light);
+    RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", L"AppsUseLightTheme",
+        RRF_RT_REG_DWORD, nullptr, &light, &size);
+    return light != 0u;
+}
+
+
+bool AnimationsEnabled() {
+    BOOL enabled = TRUE;
+    SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0u, &enabled, 0u);
+    return enabled != FALSE;
+}
+
+
+void SetDarkTitleBar(SDL_Window* window, bool dark) {
+    constexpr DWORD kUseImmersiveDarkMode = 20u; // DWMWA_USE_IMMERSIVE_DARK_MODE; older Windows refuse it
+    const BOOL value = dark ? TRUE : FALSE;
+    if (const HWND handle = Handle(window)) {
+        DwmSetWindowAttribute(handle, kUseImmersiveDarkMode, &value, sizeof(value));
+    }
+}
+
+
+bool ShowInFolder(const std::filesystem::path& path) {
+    std::error_code error;
+    const std::filesystem::path full = std::filesystem::absolute(path, error);
+    if (error || !std::filesystem::exists(full, error)) {
+        return false;
+    }
+    HINSTANCE result = nullptr;
+    if (std::filesystem::is_directory(full, error)) {
+        result = ShellExecuteW(nullptr, L"explore", full.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    } else {
+        const std::wstring select = L"/select,\"" + full.wstring() + L"\"";
+        result = ShellExecuteW(nullptr, L"open", L"explorer.exe", select.c_str(), nullptr, SW_SHOWNORMAL);
+    }
+    return reinterpret_cast<INT_PTR>(result) > 32;
+}
+
+} // namespace emugbds::frontend
+
+#else
+
+namespace emugbds::frontend {
+
+std::vector<uint8_t> LoadAppIcon(int) { return {}; }
+void WatchFileDrags(SDL_Window*) {}
+void UnwatchFileDrags(SDL_Window*) {}
+bool FileDragOver() noexcept { return false; }
+bool SystemUsesLightTheme() { return false; }
+bool AnimationsEnabled() { return true; }
+void SetDarkTitleBar(SDL_Window*, bool) {}
+bool ShowInFolder(const std::filesystem::path&) { return false; }
+
+} // namespace emugbds::frontend
+
+#endif

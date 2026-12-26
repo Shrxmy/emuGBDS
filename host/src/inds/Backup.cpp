@@ -22,7 +22,7 @@ constexpr uint8_t kWrite = 0x02u;     // 0.5K EEPROM: WRLO; FLASH: page program
 constexpr uint8_t kWriteHigh = 0x0Au; // 0.5K EEPROM: WRHI; FLASH: page write
 constexpr uint8_t kPageErase = 0xDBu; // FLASH only
 constexpr uint8_t kSectorErase = 0xD8u;
-constexpr uint32_t kMaxSize = 0x800000u;
+constexpr uint32_t kMaxSize = static_cast<uint32_t>(core::kMaxSaveSize);
 
 bool FlashOnly(uint8_t command) noexcept {
     return command == kReadId || command == kPageErase || command == kSectorErase;
@@ -32,20 +32,30 @@ bool FlashOnly(uint8_t command) noexcept {
 
 bool Backup::Load(const std::filesystem::path& path, std::string& error) {
     Clear();
-    path_ = path;
+    file_ = core::BatteryFile(path);
     std::error_code exists_error;
-    if (!std::filesystem::exists(path, exists_error)) {
+    const bool exists = std::filesystem::exists(path, exists_error);
+    if (exists_error) {
+        error = "Cannot check save file " + path.u8string() + ": " + exists_error.message(); // never start blank over it
+        return false;
+    }
+    if (!exists) {
         return true; // New save: blank chip, type found on first write.
     }
     std::ifstream input(path, std::ios::binary);
     if (!input.is_open()) {
-        error = "Failed to open save file: " + path.string();
+        error = "Failed to open save file: " + path.u8string();
         return false;
     }
     data_.assign(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
+    if (input.bad()) {
+        error = "Failed to read save file: " + path.u8string();
+        data_.clear();
+        return false;
+    }
     const size_t size = data_.size();
-    if (size == 0u || size > kMaxSize || (size & (size - 1u)) != 0u) {
-        error = "Save file size is not a power of two up to 8 MiB: " + path.string();
+    if (!ValidSize(size)) {
+        error = "Save file size is not a power of two up to 8 MiB: " + path.u8string();
         data_.clear();
         return false;
     }
@@ -169,8 +179,7 @@ uint8_t Backup::Process(uint32_t position, uint8_t out) {
                         *byte = 0xFFu;
                     }
                 }
-                dirty_ = true;
-                ++revision_;
+                file_.Changed();
             }
             return 0xFFu;
         }
@@ -188,8 +197,7 @@ uint8_t Backup::Process(uint32_t position, uint8_t out) {
             if (uint8_t* byte = At(target, true)) {
                 // FLASH page program only clears bits; EEPROM writes and FLASH page write replace.
                 *byte = flash_ && command == kWrite ? static_cast<uint8_t>(*byte & out) : out;
-                dirty_ = true;
-                ++revision_;
+                file_.Changed();
             }
         }
         return 0xFFu;
@@ -231,14 +239,7 @@ uint8_t* Backup::At(uint32_t address, bool grow) {
 
 
 bool Backup::Flush(std::string& error) {
-    if (!dirty_ || path_.empty() || data_.empty()) {
-        return true;
-    }
-    if (!core::WriteFileReplacing(path_, data_, error)) {
-        return false;
-    }
-    dirty_ = false;
-    return true;
+    return file_.Flush(data_, error);
 }
 
 

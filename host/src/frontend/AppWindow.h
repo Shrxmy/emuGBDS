@@ -1,0 +1,471 @@
+#pragma once
+
+// The window itself, behind RunApp (App.h). One class, one file per part of the job:
+//   App.cpp          start-up, the main loop, sleeping while idle, settings
+//   AppInput.cpp     events, shortcuts, gamepad, microphone, what the core gets
+//   AppGameplay.cpp  running frames: sound, picture, pacing, layout
+//   AppSession.cpp   opening, closing and restarting games, cartridge slots
+//   AppSaves.cpp     save states
+//   AppVault.cpp     the backups of battery saves (Save Vault)
+//   AppStart.cpp     the start page
+//   AppSettings.cpp  the Settings window
+//   AppUi.cpp        menus, status bar, debug panel, dialogs, messages
+
+#include "App.h"
+
+#include "FileBrowser.h"
+#include "Theme.h"
+#include "WindowsShell.h"
+#include "emugbds/core/SaveFile.h"
+#include "emugbds/core/SaveVault.h"
+#include "emugbds/frontend/FrameStats.h"
+#include "emugbds/frontend/LogFile.h"
+#include "emugbds/frontend/SaveSlots.h"
+#include "emugbds/frontend/Settings.h"
+#include "emugbds/frontend/Text.h"
+
+#include "imgui.h"
+#include "imgui_impl_opengl3.h"
+#include "imgui_impl_sdl2.h"
+
+#define SDL_MAIN_HANDLED
+#include <SDL.h>
+#include <SDL_opengl.h>
+
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cstdint>
+#include <cstdio>
+#include <filesystem>
+#include <iostream>
+#include <memory>
+#include <optional>
+#include <string>
+#include <system_error>
+#include <utility>
+#include <vector>
+
+namespace emugbds::frontend {
+
+using Clock = std::chrono::steady_clock;
+
+constexpr int kDsWidth = 256;
+constexpr int kDsScreenHeight = 192;
+constexpr double kFrameRate = 59.7275;
+constexpr auto kFrameTarget = std::chrono::duration<double>(1.0 / kFrameRate);
+constexpr int kSampleRate = 32768; // of both consoles
+constexpr uint32_t kSampleBytes = 2u * sizeof(int16_t); // one stereo sample
+// About 60 ms of queued audio: enough to ride out frame jitter.
+constexpr uint32_t kAudioQueueTargetBytes = 2048u * kSampleBytes;
+constexpr double kStatusSeconds = 4.0;
+constexpr double kPointerSeconds = 2.0; // in fullscreen, until a still pointer hides
+// How long the UI goes on drawing after an event: past ImGui's slowest reaction, a tooltip at 0.55 s.
+constexpr auto kAwakeTime = std::chrono::milliseconds(700);
+constexpr int kLogoPixels = 128;
+constexpr const char* kTitle = "emuGBDS " EMUGBDS_VERSION;
+
+struct MemoryRegion {
+    const char* name;
+    bool arm9; // DS: which CPU's bus to read through
+    uint32_t base;
+    uint32_t size;
+};
+
+struct SaveChip {
+    const char* name;
+    uint32_t size;
+};
+
+// The DS core picks the chip type from the save file's size (see inds::Backup).
+constexpr std::array<SaveChip, 7> kSaveChips = {{
+    {"EEPROM 512 B", 0x200u},
+    {"EEPROM 8 KB", 0x2000u},
+    {"EEPROM 64 KB", 0x10000u},
+    {"EEPROM 128 KB", 0x20000u},
+    {"FLASH 256 KB", 0x40000u},
+    {"FLASH 512 KB", 0x80000u},
+    {"FLASH 1 MB", 0x100000u},
+}};
+
+inline double SecondsSince(Clock::time_point time) {
+    return std::chrono::duration<double>(Clock::now() - time).count();
+}
+
+inline const char* LayoutLabel(DsLayout layout) {
+    return layout == DsLayout::Horizontal ? "Side by side" : "Top above bottom";
+}
+
+inline GLuint NewTexture() {
+    GLuint texture = 0u;
+    glGenTextures(1, &texture);
+    glBindTexture(GL_TEXTURE_2D, texture);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    return texture;
+}
+
+class App {
+public:
+    App(const AppOptions& options, std::unique_ptr<Session>& session) : options_(options), session_(session) {}
+    bool Run(uint64_t& executed_frames, std::string& error);
+
+
+#ifdef EMUGBDS_UI_TESTS
+public: // the tests look at and set everything
+#else
+private:
+#endif
+    enum class Browse { Rom, GbaBios, Bios7, Bios9, Firmware, Slot1, Slot2 };
+    enum class Page { General, Video, Sound, Controls, Saves, Ds, Bios, Game }; // of the Settings window
+    enum class SlotAction { Overwrite, Rename, Delete };                 // that a dialog asks about
+    enum class ErrorAction { None, BiosSettings, SaveBackups };           // a button besides OK
+    struct Chord { // a keyboard shortcut
+        SDL_Scancode key = SDL_SCANCODE_UNKNOWN;
+        Uint16 modifiers = 0; // KMOD_CTRL | KMOD_ALT | KMOD_SHIFT
+    };
+    struct RecentGame { // a row of the start page
+        std::string rom;
+        bool missing = false;
+    };
+    struct VaultRow {
+        core::VaultEntry entry;
+        std::string state;   // "OK", "Same as now", ...
+        std::string problem; // why it cannot be restored
+    };
+    struct SlotView {
+        SlotInfo info;
+        GLuint texture = 0u;
+    };
+
+    void Frame();
+    // With no game running, or a paused one, the picture only changes when something happens: sleep until then.
+    void WaitWhileIdle();
+    // The window is minimized and no dialog is outside it, so nothing drawn would be seen.
+    bool Hidden() const;
+
+    bool InitSdl(std::string& error);
+    void LoadFonts();
+    // Theme, text size and bar height, from the settings and the screen the window is on.
+    void ApplyLook();
+    void CheckLook(); // whether Windows' theme or the screen's scale changed
+    float DisplayScale() const;
+    void PlaceWindow(); // where it was last time, if that is still on a screen
+    void ShutdownSdl();
+    std::filesystem::path BasePath() const;
+    void LoadSettings();
+    void SaveSettings();
+    void RebuildBindings();
+    std::string* PathSetting(int index);
+
+    // Sessions
+    void OpenRom(const std::filesystem::path& rom);
+    // Fills in the BIOS files; returns what is wrong with the ones it had to leave out.
+    std::vector<std::string> ResolvePaths(runtime::BootConfig& config) const;
+    // Starts `config` in place of the running game, which goes on if the new one cannot start.
+    // `keep` holds save locks to take over.
+    void Boot(const runtime::BootConfig& config, const std::vector<std::string>& problems = {}, core::SaveLocks keep = {});
+    // Writes the running game's saves, or if that fails, copies of them to rescued-saves. False: neither worked.
+    bool KeepSaves();
+    bool MayQuit();
+    void EndSession(); // the game's own part of closing: settings, playtime, slots
+    void CommitPlaytime();
+    // The console's DS files that `config` lacks for starting the DS menu; empty: none.
+    static std::string MissingDsFiles(const runtime::BootConfig& config);
+    void ShowMissingDsFiles(const std::string& missing);
+    std::optional<std::filesystem::path> GameRom() const; // the one whose battery save is in use
+    void ResetGame();
+    // The running game's save states: states/<game>-<id>.state next to the executable is slot 1
+    // (F5 / F7), see SaveSlots.h for the others.
+    void SaveGameState(int slot);
+    void LoadGameState(int slot);
+    std::filesystem::path StatePath() const;
+    // The cartridges in Slot-1 (NDS card) and Slot-2 (GBA cartridge): the running DS session's, or,
+    // with no DS session, the ones set aside for Start DS menu.
+    bool DsSession() const;
+    std::optional<std::filesystem::path> SlotCartridge(int slot) const;
+    // Puts a cartridge into (or with nullopt, takes it out of) a slot. A running DS session restarts
+    // with it, as the DS reads its slots at power-on; otherwise it waits for Start DS menu.
+    void SetSlot(int slot, const std::optional<std::filesystem::path>& rom);
+    // The GBA cartridge last used in Slot-2 with this DS game, if it still exists.
+    std::optional<std::filesystem::path> RememberedSlot2(const std::filesystem::path& nds) const;
+    // Boots the DS menu with whatever is in both slots.
+    void StartDsMenu();
+    static std::string AbsoluteKey(const std::filesystem::path& path);
+    void CloseGame();
+    std::string GameName() const;
+    std::optional<std::filesystem::path> DsSavePath() const;
+    bool ReplaceSave(const std::filesystem::path& save, const std::vector<uint8_t>& bytes);
+    void RecreateSave(const std::filesystem::path& save, uint32_t size);
+
+    // Frame loop
+    void HandleEvent(const SDL_Event& event);
+    void HandleHotkey(const SDL_KeyboardEvent& key);
+    static Chord ParseChord(const std::string& name);
+    static std::string ChordName(const Chord& chord);
+    const char* HotkeyLabel(Hotkey key) const { return settings_.hotkeys[static_cast<size_t>(key)].c_str(); }
+    bool Capturing() const noexcept { return capture_button_ >= 0 || capture_pad_button_ >= 0 || capture_hotkey_ >= 0; }
+    void StopCapturing() { capture_button_ = capture_pad_button_ = capture_hotkey_ = -1; }
+    void SetHotkey(size_t index, const std::string& name);
+    void OpenNextPad(bool announce);
+    void SetPaused(bool paused);
+    void SwapScreens();
+    void SendInput();
+    // The sound device is only open while a game runs: an open one costs CPU time even when silent.
+    void OpenAudio();
+    void CloseAudio();
+    // Opens or closes the PC microphone to match the setting and what is running.
+    void UpdateMicrophone();
+    void RunEmulation(Clock::time_point frame_begin);
+    bool TickOnce(bool queue_audio);
+    void QueueAudio(const runtime::AudioChunk& audio);
+    void StretchAudio(); // audio_tail_ to the game's real speed, when the PC cannot hold the full one
+    void FadeOutAudio(); // plays the last moment backwards into silence: a cut would click
+    // True when the picture is another one than before; only then the graphics card gets it.
+    bool UpdateTexture();
+    // Puts the window on the screen, unless it would look exactly as it does.
+    void Render(bool new_picture);
+    bool InterfaceChanged(); // since it was last drawn
+    void UpdateFps();
+    void Pace(Clock::time_point frame_begin, bool emulated, bool fast);
+
+    // The value in effect: the running game's own, or else the one for all games.
+    template <typename T>
+    T& InEffect(std::optional<T> GameOverrides::*own, T& all) {
+        const auto game = settings_.games.find(game_key_);
+        return game != settings_.games.end() && game->second.*own ? *(game->second.*own) : all;
+    }
+    int& Scale() { return InEffect(&GameOverrides::scale, ShowingDs() ? settings_.ds_scale : settings_.gba_scale); }
+    DsLayout Layout() const {
+        const auto game = settings_.games.find(game_key_);
+        return game != settings_.games.end() ? game->second.ds_layout.value_or(settings_.ds_layout) : settings_.ds_layout;
+    }
+    DsLayout& Layout() { return InEffect(&GameOverrides::ds_layout, settings_.ds_layout); }
+    int& Volume() { return InEffect(&GameOverrides::volume, settings_.volume); }
+    bool& Muted() { return InEffect(&GameOverrides::muted, settings_.muted); }
+    Bindings& Keys() { return InEffect(&GameOverrides::keys, settings_.keys); }
+    Bindings& Pad() { return InEffect(&GameOverrides::pad, settings_.pad); }
+    GameOverrides Overrides() const {
+        const auto game = settings_.games.find(game_key_);
+        return game != settings_.games.end() ? game->second : GameOverrides{};
+    }
+
+    // Layout
+    bool ShowingDs() const noexcept { return texture_height_ == 2u * kDsScreenHeight; }
+    bool FastForward() const noexcept { return fast_forward_toggle_ || fast_forward_hold_ || trigger_fast_forward_; }
+    void UpdateStick();
+    std::pair<int, int> ContentSize() const; // of the picture, in the console's pixels
+    // Where each DS screen (top, bottom) or the GBA one goes.
+    int Screens(std::array<SDL_Rect, 2>& src, std::array<SDL_Rect, 2>& dst);
+    int StatusBarHeight() const noexcept { return settings_.show_status_bar && !fullscreen_ ? menu_height_ : 0; }
+    void ResizeWindow();
+    void ToggleFullscreen();
+
+    // UI
+    void DrawUi();
+    // Begins a window that Esc closes and that has the keyboard while it is in front.
+    bool BeginDialog(const char* name, bool* open, const ImVec2& size);
+    bool DialogHasKeys() const noexcept { return dialog_focus_ || popup_open_; }
+    void DrawMenuBar();
+    void DrawNotices();
+    void DrawFps();
+    void DrawAbout();
+    std::string Diagnostics() const;
+    void DrawStatusBar();
+    void DrawStartPage();
+    void DrawRecentGames(float width);
+    void DrawRecentMenu(const RecentGame& game);
+    void DrawSparkles(const ImVec2& middle, float size);
+    void RefreshRecents();
+    void BrowseForRom();
+    void OpenSettings(Page page);
+    void DrawSettingsWindow();
+    void DrawGeneralPage();
+    void DrawVideoPage();
+    void DrawSoundPage();
+    void DrawControlsPage();
+    void DrawHotkeys();
+    void DrawSavesPage();
+    void DrawDsPage();
+    void DrawBiosPage();
+    void DrawGamePage();
+    void DrawBindings(Bindings& keys, Bindings& pad, bool for_game);
+    // Save Vault: the previous versions of one game's battery save.
+    void OpenVault(const std::filesystem::path& rom);
+    void RefreshVault();
+    void DrawVaultWindow();
+    void DrawVaultPopup();
+    std::string VaultProblem(const std::vector<uint8_t>& bytes) const;
+    bool AskToRestore(const VaultRow& row);
+    void RestoreBackup();
+    void ExportBackup(const VaultRow& row);
+    static bool ScaleCombo(const char* label, int& scale);
+    static bool LayoutCombo(const char* label, DsLayout& current);
+    static void NoteOverride(bool own);
+    void DrawSlotsWindow();
+    void RefreshSlots();
+    void AskAboutSlot(SlotAction action, int number);
+    void DrawSlotPopup();
+    void DrawDebugWindow();
+    void DrawPopups();
+    std::string SaveStatus() const;
+    void ShowStatus(std::string text);
+    void ShowError(std::string text, ErrorAction action = ErrorAction::None);
+    // Something to know that does not stop the game; stays in the corner until it is dismissed.
+    void ShowNotice(std::string text);
+
+    // Debug outputs
+    void SaveScreenshot();
+    void DumpMemory(const MemoryRegion& region);
+    std::filesystem::path OutputFile(const char* folder, const std::string& name) const;
+    // <folder>/<name><extension>, or with -2, -3... if there is one already.
+    std::filesystem::path NewOutputFile(const char* folder, const std::string& name, const char* extension) const;
+
+    AppOptions options_;
+    std::unique_ptr<Session>& session_;
+    Settings settings_;
+    std::filesystem::path settings_path_;
+    std::optional<LogFile> log_;
+    std::array<SDL_Scancode, Settings::kButtonCount> bindings_{};
+    std::array<Chord, kHotkeyCount> hotkeys_{};
+    FileBrowser browser_;
+    Browse browse_ = Browse::Rom;
+    std::array<std::optional<std::filesystem::path>, 2> idle_slots_{}; // Slot-1, Slot-2 with no DS session
+
+    SDL_Window* window_ = nullptr;
+    SDL_GLContext gl_context_ = nullptr;
+    GLuint texture_ = 0u;
+    GLuint logo_ = 0u;    // the program's icon, for the start page; 0 where it could not be read
+    size_t greeting_ = 0; // which of the hour's greetings, a new one each launch
+    Clock::time_point sparkle_time_{}; // when the pointer reached the logo
+    bool logo_hovered_ = false;
+    std::vector<RecentGame> recents_;
+    bool recents_stale_ = true;
+    Clock::time_point awake_until_{};
+    SDL_AudioDeviceID audio_device_ = 0;
+    bool audio_failed_ = false; // opening it failed: tried again after the next pause
+    float audio_gain_ = 0.0f;   // of the last sample queued; every change is a ramp
+    std::vector<int16_t> audio_tail_; // the last chunk queued
+    std::array<int16_t, 2> audio_last_{}; // and its last sample
+    bool audio_fed_ = false;    // the queue should not run dry
+    uint64_t underruns_ = 0;    // times it did
+    SDL_AudioDeviceID mic_device_ = 0; // PC microphone, open while a DS game runs (not paused) and it is enabled
+    bool mic_failed_ = false;          // opening it failed: not retried until the setting is toggled
+    bool imgui_ready_ = false;
+    bool settings_writable_ = true; // false after a failed load, so the unread file is not overwritten
+    uint32_t texture_width_ = 240u;
+    uint32_t texture_height_ = 160u;
+    bool have_frame_ = false;
+    std::vector<uint32_t> picture_;       // what the texture holds
+    std::vector<unsigned char> interface_; // everything ImGui drew last, to compare with
+    std::vector<unsigned char> interface_now_;
+    Clock::time_point presented_{};       // when the window last went to the screen; reset: draw it again
+    bool Overloaded() const { return busy_ > 0.75; } // a late frame is more than a hiccup of the driver or Windows
+    bool behind_ = false;                 // overloaded, and the last frame at normal speed ended too late
+    bool unseen_ = false;                 // this frame's picture is left out to catch up
+    uint64_t pictures_ = 0;               // that went to the screen while playing at normal speed
+    uint64_t pictures_left_out_ = 0;
+    int menu_height_ = 19; // and the status bar's; the real one follows from the font
+    bool menu_visible_ = true;
+    ImFont* title_font_ = nullptr;
+    ImFont* mono_font_ = nullptr;
+    bool fullscreen_ = false;
+    SDL_Rect windowed_{};         // the window before it went fullscreen
+    bool resize_pending_ = false; // the picture changed shape in fullscreen
+    float ui_scale_ = 1.0f;
+    bool light_ = false; // the theme in use
+    Clock::time_point look_time_{};
+
+    bool quit_ = false;
+    bool quit_warned_ = false;  // said that a save cannot be written: the next try to leave succeeds
+    bool save_trouble_ = false; // KeepSaves had to rescue something
+    bool ask_quit_ = false;
+    bool resume_after_ask_ = false;
+    bool paused_ = false;
+    bool was_playing_ = false;
+    bool step_ = false;
+    bool fast_forward_toggle_ = false;
+    bool fast_forward_hold_ = false;
+    uint64_t executed_frames_ = 0;
+
+    uint32_t held_mask_ = 0u;
+    uint32_t previous_mask_ = 0u;
+    bool mouse_down_ = false;
+    int mouse_x_ = 0;
+    int mouse_y_ = -1; // not seen yet
+    Clock::time_point mouse_time_ = Clock::now();
+    bool previous_touch_ = false;
+    uint32_t previous_touch_x_ = 0u;
+    uint32_t previous_touch_y_ = 0u;
+
+    bool show_settings_ = false;
+    Page settings_page_ = Page::General;
+    bool show_debug_ = false;
+    int capture_button_ = -1;
+    int capture_pad_button_ = -1;
+    int capture_hotkey_ = -1;
+    bool dialog_focus_ = false; // as the last frame was drawn: a dialog is in front
+    bool popup_open_ = false;   // or a menu or question
+    bool capture_for_game_ = false; // the captured key goes to the running game's own controls
+    std::string game_key_;          // the running game in settings_.games; empty with no game (or the DS menu)
+
+    bool show_slots_ = false;
+    bool slots_stale_ = true; // read the slot files again before drawing them
+    std::array<SlotView, kSaveSlots> slots_{};
+    bool slot_popup_ = false;
+    SlotAction slot_action_ = SlotAction::Overwrite;
+    int slot_number_ = 1;
+    std::filesystem::path slot_path_; // the file the open dialog is about
+    std::array<char, kMaxSlotName + 1u> slot_name_{};
+    SDL_GameController* pad_ = nullptr;
+    std::array<SDL_GameControllerButton, Settings::kButtonCount> pad_bindings_{};
+    uint32_t pad_mask_ = 0u;            // gamepad buttons, as game buttons
+    uint32_t stick_mask_ = 0u;          // the left stick as the D-pad
+    bool trigger_fast_forward_ = false; // right trigger held
+    bool auto_paused_ = false;          // paused because the window lost focus
+    std::array<std::array<char, 1024>, 4> path_edit_{};
+    bool show_vault_ = false;
+    bool vault_stale_ = true;
+    std::filesystem::path vault_rom_;
+    std::filesystem::path vault_save_;
+    int64_t vault_save_time_ = 0;
+    std::optional<ingba::BackupType> vault_chip_; // of a GBA game whose ROM could be read
+    std::string vault_now_;                       // the current save in words
+    uint64_t vault_now_size_ = 0;
+    std::vector<VaultRow> vault_rows_;
+    bool vault_popup_ = false;
+    std::vector<uint8_t> vault_bytes_; // of the backup the open question is about
+    std::string vault_question_;
+    int save_chip_choice_ = 4;
+    bool confirm_save_chip_ = false;
+    bool about_popup_ = false;
+    std::filesystem::path confirm_save_path_; // the file the open "Replace save?" dialog is about
+    std::array<uint8_t, 3> hidden_layers_{}; // GBA, DS engine A, DS engine B
+
+    std::string status_;
+    Clock::time_point status_time_{};
+    std::string error_;
+    bool error_popup_ = false;
+    ErrorAction error_action_ = ErrorAction::None;
+    std::filesystem::path error_rom_; // whose save backups the button opens
+    std::vector<std::string> notices_;
+    Clock::time_point fps_time_ = Clock::now();
+    uint64_t fps_frames_ = 0;
+    double fps_ = 0.0;
+    std::string save_status_;
+    FrameStats frame_stats_;               // of the running game at normal speed
+    bool ahead_ = false;                   // our thread has priority over other programs
+    uint64_t frame_stats_skip_ = 0;        // frames to leave out: a start is never even
+    Clock::time_point last_frame_{};       // when the last such frame ended
+    std::chrono::duration<double> frame_time_ = kFrameTarget; // the last frame's length on the console
+    Clock::time_point next_frame_{};
+    double audio_level_ = 0.0; // the queue's length in seconds, smoothed
+    double frame_ratio_ = 1.0;     // how long frames take, 1 = as on the console, smoothed over about 20
+    double busy_ = 0.0;            // the part of its time a frame needs, smoothed the same way
+    uint64_t slowed_chunks_ = 0;   // frames whose sound was stretched
+    double played_ = 0.0;      // seconds not in settings_.playtime yet
+};
+
+} // namespace emugbds::frontend

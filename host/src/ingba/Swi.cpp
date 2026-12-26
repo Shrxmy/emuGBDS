@@ -37,6 +37,7 @@ bool Core::OnSoftwareInterrupt(uint8_t swi_imm, uint32_t next_pc, bool from_thum
     cpu_.SetThumbState(from_thumb);
     const uint32_t old_pc = cpu_.state().r[15];
     cpu_.state().r[15] = next_pc & (from_thumb ? ~1u : ~3u);
+    intr_wait_pc_ = cpu_.state().r[15];
     arm::RecordPcFlowEvent("SWI.RETURN", old_pc, cpu_.state().r[15], static_cast<uint32_t>(swi_imm), cpu_.state().cpsr, cpu_.state().r[14], cpu_.state().r[13], frame_counter_);
     return handled;
 }
@@ -58,7 +59,7 @@ bool Core::HandleSoftwareInterrupt(uint8_t swi_imm, std::string& error) {
             }
         }
         if ((flags & 0x02u) != 0u) {
-            for (uint32_t offset = 0u; offset < 0x8000u; offset += 4u) {
+            for (uint32_t offset = 0u; offset < 0x7E00u; offset += 4u) {
                 bus_.Write32(kIwramBase + offset, 0u);
             }
         }
@@ -77,11 +78,29 @@ bool Core::HandleSoftwareInterrupt(uint8_t swi_imm, std::string& error) {
                 bus_.Write32(kOamBase + offset, 0u);
             }
         }
-        if ((flags & 0x20u) != 0u || (flags & 0x40u) != 0u || (flags & 0x80u) != 0u) {
-            for (uint32_t offset = 0u; offset < 0x400u; offset += 4u) {
-                bus_.Write32(kIoBase + offset, 0u);
+        const auto clear_io = [this](uint32_t first, uint32_t end) {
+            for (uint32_t offset = first; offset < end; offset += 2u) {
+                bus_.Write16(kIoBase + offset, 0u);
+            }
+        };
+        if ((flags & 0x20u) != 0u) {
+            clear_io(0x120u, 0x130u); // SIO
+            clear_io(0x134u, 0x15Au);
+        }
+        if ((flags & 0x40u) != 0u) {
+            clear_io(0x60u, 0xA8u); // sound
+            bus_.Write16(kSoundBiasAddress, 0x0200u);
+        }
+        if ((flags & 0x80u) != 0u) {
+            clear_io(0x00u, 0x60u); // LCD, DMA, timers, keypad, interrupts
+            clear_io(0xB0u, 0x110u);
+            clear_io(0x132u, 0x134u);
+            clear_io(0x200u, 0x20Au);
+            for (const uint32_t offset : {0x20u, 0x26u, 0x30u, 0x36u}) {
+                bus_.Write16(kIoBase + offset, 0x0100u);
             }
         }
+        bus_.Write16(kDispCntAddress, 0x0080u); // forced blank, whatever the flags
         return true;
     }
     case 0x02: // Halt
@@ -96,9 +115,11 @@ bool Core::HandleSoftwareInterrupt(uint8_t swi_imm, std::string& error) {
     case 0x0E: // BgAffineSet
         return ExecuteBgAffineSet();
     case 0x04: // IntrWait
-        return ExecuteIntrWait(false, error);
+        ExecuteIntrWait(false);
+        return true;
     case 0x05: // VBlankIntrWait
-        return ExecuteIntrWait(true, error);
+        ExecuteIntrWait(true);
+        return true;
     case 0x06: { // Div
         const int64_t numerator = static_cast<int64_t>(static_cast<int32_t>(cpu_.state().r[0]));
         const int64_t denominator = static_cast<int64_t>(static_cast<int32_t>(cpu_.state().r[1]));
@@ -165,8 +186,7 @@ bool Core::ExecuteCpuSet(bool fast) {
     const bool fill = (control & (1u << 24)) != 0u;
 
     if (fast) {
-        const uint32_t units = control & 0x001FFFFFu;
-        const uint32_t words = units * 8u;
+        const uint32_t words = ((control & 0x001FFFFFu) + 7u) & ~7u; // whole 32-byte blocks
         if (words == 0u) {
             return true;
         }
@@ -230,45 +250,32 @@ bool Core::ExecuteCpuSet(bool fast) {
 }
 
 
-bool Core::ExecuteIntrWait(bool force_vblank, std::string& error) {
-    (void)error;
+// GBATEK SWI 04h/05h: sets IME, then halts until the game's handler reports one of the interrupts at 3007FF8h.
+void Core::ExecuteIntrWait(bool force_vblank) {
     if (force_vblank) {
         cpu_.state().r[0] = 1u;
         cpu_.state().r[1] = 1u;
     }
-
-    uint16_t mask = static_cast<uint16_t>(cpu_.state().r[1] & 0x3FFFu);
-    if (mask == 0u) {
-        mask = 0x0001u;
+    const uint16_t mask = static_cast<uint16_t>(cpu_.state().r[1] & 0x3FFFu);
+    if ((cpu_.state().r[0] & 1u) != 0u) { // discard old flags
+        bus_.Write16(kBiosIrqFlagsAddress, static_cast<uint16_t>(bus_.Read16(kBiosIrqFlagsAddress) & ~mask));
     }
-    const bool discard_old = (cpu_.state().r[0] & 0x1u) != 0u;
+    bus_.Write16(kInterruptMasterEnableAddress, 1u);
+    intr_wait_mask_ = mask;
+}
 
-    uint16_t iflags = bus_.Read16(kInterruptFlagAddress);
-    if (discard_old) {
-        bus_.AcknowledgeInterruptFlags(mask);
-        iflags = bus_.Read16(kInterruptFlagAddress);
-    }
 
-    if ((iflags & mask) == 0u) {
-        for (uint32_t i = 0u; i < (kCyclesPerFrame * 2u); ++i) {
-            lcd_cycle_in_frame_ = (lcd_cycle_in_frame_ + 1u) % kCyclesPerFrame;
-            bus_.AdvanceTimers(1u);
-            AdvanceLcdTiming(lcd_cycle_in_frame_);
-            iflags = bus_.Read16(kInterruptFlagAddress);
-            if ((iflags & mask) != 0u) {
-                break;
-            }
-        }
+// True once the wait is over, or while the interrupt that woke it is still being handled.
+bool Core::IntrWaitFinished() noexcept {
+    if (cpu_.state().r[15] != intr_wait_pc_ || (cpu_.state().cpsr & arm::kCpuModeMask) == arm::kCpuModeIrq) {
+        return true;
     }
-
-    const uint16_t matched = static_cast<uint16_t>(iflags & mask);
-    if (matched != 0u) {
-        const uint16_t bios_mirror = bus_.Read16(kBiosIrqFlagsMirrorAddress);
-        bus_.Write16(kBiosIrqFlagsMirrorAddress, static_cast<uint16_t>(bios_mirror | matched));
-        const uint16_t iwram_mirror = bus_.Read16(kBiosIrqFlagsMirrorIwramAddress);
-        bus_.Write16(kBiosIrqFlagsMirrorIwramAddress, static_cast<uint16_t>(iwram_mirror | matched));
-        bus_.AcknowledgeInterruptFlags(matched);
+    const uint16_t flags = bus_.Read16(kBiosIrqFlagsAddress);
+    if ((flags & intr_wait_mask_) == 0u) {
+        return false;
     }
+    bus_.Write16(kBiosIrqFlagsAddress, static_cast<uint16_t>(flags & ~intr_wait_mask_));
+    intr_wait_mask_ = 0u;
     return true;
 }
 

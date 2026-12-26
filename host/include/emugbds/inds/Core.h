@@ -67,6 +67,10 @@ public:
     // bottom screen in pixels; the touchscreen reports it through the firmware's calibration.
     void SetKeys(uint32_t held) noexcept { bus_.io().SetKeys(held); }
     void SetTouch(bool down, uint32_t x, uint32_t y);
+    // Folds the console shut; games usually go to sleep then, and wake when it is opened.
+    void SetLidClosed(bool closed) noexcept { bus_.io().SetLidClosed(closed); }
+    bool lid_closed() const noexcept { return bus_.io().lid_closed(); }
+    bool sleeping() const noexcept { return bus_.io().sleeping(); }
     // Microphone: hold `blow` to blow into it, or feed PC microphone samples (signed 16-bit, mono).
     void SetMicrophoneBlow(bool blow) noexcept { bus_.io().spi().SetMicrophoneBlow(blow); }
     void PushMicrophoneSamples(const int16_t* samples, size_t count) { bus_.io().spi().PushMicrophoneSamples(samples, count); }
@@ -92,8 +96,14 @@ public:
     }
     // Writes the cartridge save file now if it changed (also done after writes settle).
     bool FlushSave(std::string& error);
+    bool FirmwareUnsaved() const noexcept; // DS settings changed since the last flush
     // Debug: layers engine 0 (A) or 1 (B) leaves out; see Engine2d::set_hidden_layers.
     void SetHiddenLayers(int engine, uint8_t mask) noexcept { bus_.engine(engine).set_hidden_layers(mask); }
+    // The next frames' pictures will not be shown: frame_pixels keeps the last one drawn. See Engine2d::set_unseen.
+    void SetUnseen(bool unseen) noexcept {
+        bus_.engine(0).set_unseen(unseen);
+        bus_.engine(1).set_unseen(unseen);
+    }
     std::optional<nds::NdsCartridgeHeaderInfo> nds_header() const noexcept { return nds_header_; }
     std::optional<gba::GbaCartridgeHeaderInfo> slot2_header() const noexcept { return slot2_header_; }
 
@@ -117,6 +127,8 @@ private:
     // Runs the CPU for `cycles` of its own clock unless it halts; IRQs are taken between instructions.
     template <int Index>
     bool RunCpu(arm::ArmCpu& cpu, uint32_t cycles, std::string& error);
+    bool BothCpusIdle() const noexcept; // halted, with nothing due that wakes them
+    uint32_t IdleSlice(uint32_t until_lcd_event) const noexcept;
     // Raises the LCD line-start and H-Blank events in (from, to] (frame-relative ARM7 cycles).
     void AdvanceLcd(uint32_t from, uint32_t to);
     bool ShouldRequestFirmwareSlot2Transition() const noexcept;

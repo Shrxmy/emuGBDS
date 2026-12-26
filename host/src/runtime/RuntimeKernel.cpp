@@ -33,6 +33,9 @@ bool RuntimeKernel::Boot(const BootConfig& config, std::string& error) {
             state_ = RuntimeState::Error;
             return false;
         }
+        // In DS mode the GBA core only ever runs the Slot-2 cartridge.
+        const bool own_rom = *resolved_mode == core::EmuMode::GBA && config.gba_rom_path.has_value();
+        inhouse_adapter->set_save_in_memory(own_rom ? config.save_in_memory : config.slot2_save_in_memory);
     } else if (config.gba_bios_path.has_value()) {
         error = "GBA BIOS path was provided but active GBA adapter does not support BIOS configuration";
         state_ = RuntimeState::Error;
@@ -291,7 +294,7 @@ bool RuntimeKernel::SwitchToGbaFromSlot2(std::string& error) {
         ds_core_->Shutdown(); // the console is a GBA now: free the DS side (its saves were written at the handoff)
     }
     std::cout << "[runtime] switched active core to GBA using Slot-2 ROM '"
-              << slot2_rom_path_->string() << "' at frame " << frame_index_ << ".\n";
+              << slot2_rom_path_->u8string() << "' at frame " << frame_index_ << ".\n";
     return true;
 }
 

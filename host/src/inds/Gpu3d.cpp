@@ -57,6 +57,8 @@ int32_t Vector10(uint32_t value) noexcept {
 void Gpu3d::Reset() {
     FinishRender();
     fifo_.clear();
+    busy_ = 0;
+    executing_ = 0u;
     packed_ = {};
     packed_count_ = 0u;
     packed_params_ = 0u;
@@ -87,6 +89,7 @@ void Gpu3d::Reset() {
     box_result_ = false;
     geometry_.clear();
     rendering_.clear();
+    frame_current_ = false;
     geometry_vertices_ = 0u;
     geometry_flags_ = rendering_flags_ = 0u;
     render_regs_.fill(0u);
@@ -110,10 +113,18 @@ uint32_t Gpu3d::ReadWord(uint32_t address) const noexcept {
         return 46u; // RDLINES_COUNT: the renderer is never behind
     }
     if (address == kGxStat) {
-        const uint32_t entries = static_cast<uint32_t>(std::min<size_t>(fifo_.size(), 256u));
-        return (box_result_ ? 1u << 1 : 0u) | ((position_sp_ & 31u) << 8u) | ((projection_sp_ & 1u) << 13u) |
+        const uint32_t entries = static_cast<uint32_t>(std::min(fifo_entries(), kFifoEntries));
+        const auto is_test = [](uint8_t command) { return command >= 0x70u && command <= 0x72u; };
+        const auto is_stack = [](uint8_t command) { return command == 0x11u || command == 0x12u; };
+        bool testing = busy_ > 0 && is_test(executing_);
+        bool stacking = busy_ > 0 && is_stack(executing_);
+        for (const FifoEntry& entry : fifo_) { // queued ones count, or a program would read an old result
+            testing = testing || is_test(entry.command);
+            stacking = stacking || is_stack(entry.command);
+        }
+        return (testing ? 1u : 0u) | (stacking ? 1u << 14 : 0u) | (box_result_ ? 1u << 1 : 0u) | ((position_sp_ & 31u) << 8u) | ((projection_sp_ & 1u) << 13u) |
             (stack_error_ ? 1u << 15 : 0u) | (entries << 16u) | (fifo_less_than_half() ? 1u << 25 : 0u) |
-            (fifo_empty() ? 1u << 26 : 0u) | ((swap_pending_ || !fifo_.empty()) ? 1u << 27 : 0u) | gxstat_control_;
+            (fifo_empty() ? 1u << 26 : 0u) | ((swap_pending_ || busy_ > 0 || !fifo_.empty()) ? 1u << 27 : 0u) | gxstat_control_;
     }
     if (address == 0x04000604u) { // RAM_COUNT
         return static_cast<uint32_t>(geometry_.size()) | (geometry_vertices_ << 16u);
@@ -195,24 +206,69 @@ void Gpu3d::WriteWord(uint32_t address, uint32_t value, uint32_t mask) noexcept 
 
 
 void Gpu3d::PushEntry(uint8_t command, uint32_t parameter) noexcept {
-    // shortcut: the FIFO never fills up (writes that would stall the CPU on hardware just queue).
     fifo_.push_back({command, parameter});
     ProcessFifo();
 }
 
 
+void Gpu3d::Advance(uint32_t cycles) noexcept {
+    busy_ -= static_cast<int32_t>(cycles);
+    ProcessFifo();
+}
+
+
+// GBATEK "Geometry Commands", in 33.51 MHz cycles.
+int32_t Gpu3d::CommandCycles(uint8_t command) const noexcept {
+    const int32_t both = matrix_mode_ == 2u ? 30 : 0; // position and vector matrices together
+    switch (command) {
+    case 0x11u: case 0x13u: return 17;
+    case 0x12u: case 0x14u: return 36;
+    case 0x15u: return 19;
+    case 0x16u: return 34;
+    case 0x17u: return 30;
+    case 0x18u: return 35 + both;
+    case 0x19u: return 31 + both;
+    case 0x1Au: return 28 + both;
+    case 0x1Bu: return 22;
+    case 0x1Cu: return 22 + both;
+    case 0x21u: { // 9 to 12, by enabled lights
+        int32_t lights = 0;
+        for (uint32_t light = 0u; light < 4u; ++light) {
+            lights += static_cast<int32_t>((active_attr_ >> light) & 1u);
+        }
+        return 9 + std::max(lights - 1, 0);
+    }
+    case 0x23u: case 0x71u: return 9;
+    case 0x24u: case 0x25u: case 0x26u: case 0x27u: case 0x28u: return 8;
+    case 0x30u: case 0x31u: return 4;
+    case 0x32u: return 6;
+    case 0x34u: return 32;
+    case 0x70u: return 103;
+    case 0x72u: return 5;
+    default: return 1; // SWAP_BUFFERS takes its 392 cycles after V-Blank starts
+    }
+}
+
+
 void Gpu3d::ProcessFifo() noexcept {
     std::array<uint32_t, 32> parameters{};
-    while (!swap_pending_ && !fifo_.empty()) {
+    while (busy_ <= 0) {
+        if (swap_pending_ || fifo_.empty()) {
+            busy_ = 0; // idle time cannot be saved up
+            return;
+        }
         const uint8_t command = fifo_.front().command;
         const uint32_t count = ParameterCount(command);
         if (fifo_.size() < std::max(count, 1u)) {
+            busy_ = 0;
             return; // parameters still to come
         }
         for (uint32_t i = 0u; i < std::max(count, 1u); ++i) {
             parameters[i] = fifo_.front().parameter;
             fifo_.pop_front();
         }
+        executing_ = command;
+        busy_ += CommandCycles(command);
         Execute(command, parameters.data());
     }
 }
@@ -223,12 +279,14 @@ void Gpu3d::StartVBlank() {
     if (swap_pending_) {
         // The list defined so far goes to the renderer with the flags of the previous swap.
         rendering_.swap(geometry_);
+        frame_current_ = false;
         geometry_.clear();
         geometry_vertices_ = 0u;
         rendering_flags_ = geometry_flags_;
         geometry_flags_ = swap_parameter_ & 3u;
         swap_pending_ = false;
-        ProcessFifo();
+        executing_ = 0x50u;
+        busy_ = 392;
     }
 }
 
@@ -745,6 +803,7 @@ void Gpu3d::BoxTest(const uint32_t* p) noexcept {
 
 void Gpu3d::SyncState(core::StateStream& s) {
     FinishRender(); // the picture is part of the state
+    frame_current_ = false;
     s.Tag("GX3D");
     s.Deque(fifo_);
     s.Value(packed_);
@@ -809,6 +868,12 @@ void Gpu3d::SyncState(core::StateStream& s) {
     s.Value(one_dot_depth_);
     s.Value(color_);
     s.Value(alpha_);
+    if (s.version() >= 7u) {
+        s.Value(busy_);
+        s.Value(executing_);
+    } else {
+        busy_ = 0;
+    }
 }
 
 } // namespace emugbds::inds

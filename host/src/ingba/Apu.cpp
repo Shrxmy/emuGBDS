@@ -337,7 +337,7 @@ void Apu::RunPsg(uint32_t cycles) {
 }
 
 
-void Apu::Advance(uint32_t cycles, uint16_t soundcnt_l, uint16_t soundcnt_h, uint16_t soundcnt_x) {
+void Apu::Advance(uint32_t cycles, uint16_t soundcnt_l, uint16_t soundcnt_h, uint16_t soundcnt_x, uint16_t soundbias) {
     sample_phase_ += cycles;
     psg_pending_ += cycles;
     while (sample_phase_ >= kCyclesPerSample) {
@@ -345,12 +345,12 @@ void Apu::Advance(uint32_t cycles, uint16_t soundcnt_l, uint16_t soundcnt_h, uin
         // The sample point was sample_phase_ cycles ago: catch the PSG up to it, then mix.
         RunPsg(psg_pending_ - sample_phase_);
         psg_pending_ = sample_phase_;
-        Mix(soundcnt_l, soundcnt_h, soundcnt_x);
+        Mix(soundcnt_l, soundcnt_h, soundcnt_x, soundbias);
     }
 }
 
 
-void Apu::Mix(uint16_t soundcnt_l, uint16_t soundcnt_h, uint16_t soundcnt_x) {
+void Apu::Mix(uint16_t soundcnt_l, uint16_t soundcnt_h, uint16_t soundcnt_x, uint16_t soundbias) {
     int32_t left = 0;
     int32_t right = 0;
     if ((soundcnt_x & 0x0080u) != 0u) {
@@ -394,9 +394,10 @@ void Apu::Mix(uint16_t soundcnt_l, uint16_t soundcnt_h, uint16_t soundcnt_x) {
     for (Channel& channel : channels_) {
         channel.accumulated = 0;
     }
-    // shortcut: assumes the default SOUNDBIAS of 0x200, so the 10-bit output clips at -0x200..0x1FF.
-    const auto to_pcm = [](int32_t level) {
-        return static_cast<int16_t>(std::clamp(level, -0x200, 0x1FF) * 64);
+    // The mixer adds SOUNDBIAS and clips to 10 bits, so the bias sets how far a wave can swing each way.
+    const int32_t bias = soundbias & 0x3FEu;
+    const auto to_pcm = [bias](int32_t level) {
+        return static_cast<int16_t>(std::min(std::clamp(level, -bias, 0x3FF - bias) * 64, 0x7FFF));
     };
     samples_.push_back(to_pcm(left));
     samples_.push_back(to_pcm(right));

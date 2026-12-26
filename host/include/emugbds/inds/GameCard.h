@@ -17,6 +17,7 @@
 // shortcut: no infrared link: IR receive never has a packet, IR transmit goes nowhere, and the
 // IR chip's memory and debug commands (03h-07h) return zeros.
 
+#include "emugbds/core/RomImage.h"
 #include "emugbds/inds/Backup.h"
 #include "emugbds/inds/Key1.h"
 
@@ -37,7 +38,7 @@ public:
     static constexpr uint32_t kTransferIrq = 1u << 19;
 
     // The cartridge ROM image (kept across Reset); empty = no card inserted.
-    void AttachRom(const std::vector<uint8_t>* rom) noexcept { rom_ = rom; }
+    void AttachRom(const core::RomImage* rom) noexcept { rom_ = rom; }
     // The ARM7 BIOS, whose KEY1 key table the card needs to understand encrypted commands.
     void AttachKeyTable(const std::vector<uint8_t>* bios7) noexcept { bios7_ = bios7; }
     // Direct boot: the card is left where the BIOS boot leaves it, in main data mode.
@@ -46,6 +47,7 @@ public:
     uint32_t ChipId() const noexcept;
     void Reset() noexcept;
     Backup& backup() noexcept { return backup_; }
+    const Backup& backup() const noexcept { return backup_; }
     // Loads the cartridge's save (see Backup::Load); call after AttachRom.
     bool LoadSave(const std::filesystem::path& path, std::string& error);
     // offset = address - 40001A0h for the 40001A0h-40001BBh register block.
@@ -87,7 +89,7 @@ private:
     std::array<uint32_t, 3> seeds_{}; // write-only KEY2 seed registers, kept for completeness
     uint32_t words_remaining_ = 0;
     bool transfer_irq_ = false;
-    const std::vector<uint8_t>* rom_ = nullptr;
+    const core::RomImage* rom_ = nullptr;
     Backup backup_{}; // kept across Reset
     uint32_t ir_position_ = 0; // bytes so far in this AUXSPI session (IR carts)
     uint8_t ir_command_ = 0;

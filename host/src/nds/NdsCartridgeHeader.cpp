@@ -44,13 +44,13 @@ bool InspectNdsCartridgeHeader(
     std::string& error) {
     std::ifstream input(rom_path, std::ios::binary);
     if (!input.is_open()) {
-        error = "Failed to open NDS ROM for header inspection: " + rom_path.string();
+        error = "Failed to open NDS ROM for header inspection: " + rom_path.u8string();
         return false;
     }
 
     std::array<uint8_t, kHeaderReadSize> header{};
     if (!input.read(reinterpret_cast<char*>(header.data()), static_cast<std::streamsize>(header.size()))) {
-        error = "NDS ROM is too small to contain a valid header: " + rom_path.string();
+        error = "NDS ROM is too small to contain a valid header: " + rom_path.u8string();
         return false;
     }
 
@@ -72,6 +72,8 @@ bool InspectNdsCartridgeHeader(
     info.arm7_entry_address = ReadLe32(&header[0x34]);
     info.arm7_ram_address = ReadLe32(&header[0x38]);
     info.arm7_size = ReadLe32(&header[0x3C]);
+
+    info.used_size = ReadLe32(&header[0x80]);
 
     info.has_dual_arm_payload =
         info.arm9_size > 0 && info.arm7_size > 0 &&

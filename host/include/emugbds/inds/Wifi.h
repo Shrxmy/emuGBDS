@@ -53,6 +53,7 @@ public:
             Sync();
         }
     }
+    uint32_t CyclesUntilSync() const noexcept { return kBatchCycles - pending_cycles_; }
     // True once each time (W_IF AND W_IE) turns non-zero (GBATEK: IF.Bit24 is edge-triggered).
     bool ConsumeIrq() noexcept {
         const bool raised = irq_raised_;

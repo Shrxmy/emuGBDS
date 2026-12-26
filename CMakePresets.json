@@ -23,7 +23,8 @@
       "configuration": "Release",
       "targets": [
         "emugbds",
-        "emugbds_tests"
+        "emugbds_tests",
+        "emugbds_ui_tests"
       ]
     }
   ]

@@ -1,0 +1,467 @@
+#include "AppWindow.h"
+
+#include <cmath>
+#include <cstring>
+#include <exception>
+#include <fstream>
+#include <thread>
+
+namespace emugbds::frontend {
+
+void App::OpenAudio() {
+    if (audio_device_ != 0 || audio_failed_) {
+        return;
+    }
+    // Audio is optional: without a device the loop falls back to the frame timer.
+    if (SDL_WasInit(SDL_INIT_AUDIO) != 0u || SDL_InitSubSystem(SDL_INIT_AUDIO) == 0) {
+        SDL_AudioSpec want{};
+        want.freq = kSampleRate;
+        want.format = AUDIO_S16SYS;
+        want.channels = 2;
+        want.samples = 512;
+        audio_device_ = SDL_OpenAudioDevice(nullptr, 0, &want, nullptr, 0); // SDL converts to the device format.
+    }
+    if (audio_device_ == 0) {
+        audio_failed_ = true;
+        std::cerr << "[audio] disabled: " << SDL_GetError() << "\n";
+        return;
+    }
+    audio_gain_ = 0.0f;
+    audio_fed_ = false;
+    SDL_PauseAudioDevice(audio_device_, 0);
+}
+
+
+void App::CloseAudio() {
+    if (audio_device_ != 0) {
+        SDL_CloseAudioDevice(audio_device_);
+        audio_device_ = 0;
+    }
+    audio_failed_ = false;
+}
+
+
+void App::RunEmulation(Clock::time_point frame_begin) {
+    session_->gba().SetHiddenLayers(hidden_layers_[0]);
+    session_->ds().SetHiddenLayers(0, hidden_layers_[1]);
+    session_->ds().SetHiddenLayers(1, hidden_layers_[2]);
+    SendInput();
+
+    const bool fast = !step_ && (FastForward());
+    if (!fast) {
+        TickOnce(!step_);
+        return;
+    }
+    if (audio_device_ != 0) {
+        SDL_ClearQueuedAudio(audio_device_); // sped-up sound is noise; drop it
+        audio_gain_ = 0.0f;
+        audio_fed_ = false;
+    }
+    const int speed = settings_.fast_forward_speed;
+    for (int i = 0; speed == 0 || i < speed; ++i) {
+        if (!TickOnce(false) || (speed == 0 && Clock::now() - frame_begin >= kFrameTarget)) {
+            break;
+        }
+    }
+}
+
+
+bool App::TickOnce(bool queue_audio) {
+    runtime::TickResult result{};
+    std::string error;
+    bool ticked = false;
+    try {
+        ticked = session_->kernel().Tick(result, error);
+    } catch (const std::exception& problem) { // out of memory, or a folder that went away
+        error = problem.what();
+    }
+    if (!ticked) {
+        paused_ = true;
+        ShowError("Emulation stopped: " + error);
+        return false;
+    }
+    if (result.status == runtime::TickStatus::Stopped) {
+        paused_ = true;
+        ShowStatus("The game stopped");
+        return false;
+    }
+    ++executed_frames_;
+    ++fps_frames_;
+    if (queue_audio && audio_device_ != 0) {
+        runtime::OutputBundle output{};
+        session_->kernel().PollOutputs(output);
+        if (output.audio.has_value()) {
+            QueueAudio(*output.audio);
+        }
+    }
+    return options_.frame_limit == 0u || executed_frames_ < options_.frame_limit;
+}
+
+
+void App::StretchAudio() {
+    // Less than 2% is jitter, or one late frame, which the queue is there for.
+    if (!Overloaded() || frame_ratio_ < 1.02 || audio_tail_.size() < 2u) {
+        return;
+    }
+    constexpr double kTarget = static_cast<double>(kAudioQueueTargetBytes) / (kSampleBytes * kSampleRate);
+    const double ratio = frame_ratio_ + std::clamp(kTarget - audio_level_, 0.0, 0.05); // and fill the queue up again
+    const size_t pairs = audio_tail_.size() / 2u;
+    const size_t longer = static_cast<size_t>(std::lround(static_cast<double>(pairs) * ratio));
+    std::vector<int16_t> out(longer * 2u);
+    for (size_t i = 0u; i < longer; ++i) {
+        // Between the neighbouring samples; the one before the first is the last one queued.
+        const double at = static_cast<double>((i + 1u) * pairs) / static_cast<double>(longer);
+        const size_t next = std::min(static_cast<size_t>(at), pairs - 1u);
+        const double part = at - static_cast<double>(next);
+        for (size_t side = 0u; side < 2u; ++side) {
+            const double before = next == 0u ? audio_last_[side] : audio_tail_[(next - 1u) * 2u + side];
+            const double after = audio_tail_[next * 2u + side];
+            out[i * 2u + side] = static_cast<int16_t>(std::lround(before + (after - before) * part));
+        }
+    }
+    audio_tail_.swap(out);
+    ++slowed_chunks_;
+}
+
+
+void App::QueueAudio(const runtime::AudioChunk& audio) {
+    const uint32_t queued = SDL_GetQueuedAudioSize(audio_device_);
+    if (queued > kAudioQueueTargetBytes * 4u) {
+        // Uncapped runs or a stalled device outpace playback; drop instead of lagging.
+        SDL_ClearQueuedAudio(audio_device_);
+        audio_gain_ = 0.0f;
+        audio_fed_ = false;
+    } else if (queued == 0u) {
+        underruns_ += audio_fed_ ? 1u : 0u;
+        audio_gain_ = 0.0f;
+        audio_fed_ = false;
+    }
+    if (!audio_fed_) {
+        const std::vector<uint8_t> silence(kAudioQueueTargetBytes, 0u); // the head start the queue should always have
+        SDL_QueueAudio(audio_device_, silence.data(), kAudioQueueTargetBytes);
+        audio_level_ = static_cast<double>(kAudioQueueTargetBytes) / (kSampleBytes * kSampleRate);
+        audio_fed_ = true;
+    }
+    // Muted output still queues (silent) samples: the queue's length keeps the frames in time with the sound.
+    const float gain = Muted() ? 0.0f : static_cast<float>(Volume()) / 100.0f;
+    const size_t pairs = audio.sample_count / 2u;
+    audio_tail_.assign(audio.samples, audio.samples + audio.sample_count);
+    if (gain != 1.0f || audio_gain_ != 1.0f) {
+        const float step = pairs != 0u ? (gain - audio_gain_) / static_cast<float>(pairs) : 0.0f; // no sudden jump, no click
+        for (size_t i = 0u; i < pairs * 2u; ++i) {
+            const float now = audio_gain_ + step * static_cast<float>(i / 2u + 1u);
+            audio_tail_[i] = static_cast<int16_t>(static_cast<float>(audio_tail_[i]) * now);
+        }
+    }
+    audio_gain_ = gain;
+    StretchAudio();
+    if (audio_tail_.size() >= 2u) {
+        audio_last_ = {audio_tail_[audio_tail_.size() - 2u], audio_tail_.back()};
+    }
+    frame_time_ = std::chrono::duration<double>(static_cast<double>(pairs) / kSampleRate);
+    SDL_QueueAudio(audio_device_, audio_tail_.data(), static_cast<uint32_t>(audio_tail_.size() * sizeof(int16_t)));
+}
+
+
+void App::FadeOutAudio() {
+    if (audio_device_ == 0 || !audio_fed_ || audio_tail_.empty()) {
+        return;
+    }
+    const size_t pairs = audio_tail_.size() / 2u;
+    std::vector<int16_t> fade(pairs * 2u);
+    for (size_t i = 0u; i < pairs; ++i) {
+        for (size_t side = 0u; side < 2u; ++side) {
+            const float gain = 1.0f - static_cast<float>(i + 1u) / static_cast<float>(pairs);
+            fade[i * 2u + side] = static_cast<int16_t>(static_cast<float>(audio_tail_[(pairs - 1u - i) * 2u + side]) * gain);
+        }
+    }
+    SDL_QueueAudio(audio_device_, fade.data(), static_cast<uint32_t>(fade.size() * sizeof(int16_t)));
+    audio_gain_ = 0.0f;
+    audio_fed_ = false;
+}
+
+
+bool App::UpdateTexture() {
+    if (!session_) {
+        return false;
+    }
+    runtime::OutputBundle output{};
+    session_->kernel().PollOutputs(output);
+    if (!output.video.has_value() || output.video->pixels == nullptr) {
+        return false;
+    }
+    const runtime::VideoFrame& frame = *output.video;
+    const size_t pixels = static_cast<size_t>(frame.width) * frame.height;
+    // Many games draw 30 pictures a second or fewer: the frames between show the same one again.
+    if (have_frame_ && picture_.size() == pixels && std::memcmp(picture_.data(), frame.pixels, pixels * sizeof(uint32_t)) == 0) {
+        return false;
+    }
+    picture_.assign(frame.pixels, frame.pixels + pixels);
+    glBindTexture(GL_TEXTURE_2D, texture_);
+    glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+    if (frame.width != texture_width_ || frame.height != texture_height_) {
+        texture_width_ = frame.width;
+        texture_height_ = frame.height;
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, static_cast<GLsizei>(texture_width_), static_cast<GLsizei>(texture_height_),
+            0, GL_RGBA, GL_UNSIGNED_BYTE, frame.pixels);
+        ResizeWindow();
+    } else {
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, static_cast<GLsizei>(texture_width_), static_cast<GLsizei>(texture_height_),
+            GL_RGBA, GL_UNSIGNED_BYTE, frame.pixels);
+    }
+    glBindTexture(GL_TEXTURE_2D, 0);
+    have_frame_ = true;
+    return true;
+}
+
+
+bool App::InterfaceChanged() {
+    const ImDrawData& data = *ImGui::GetDrawData();
+    interface_now_.clear();
+    const auto add = [this](const void* bytes, size_t size) {
+        const auto* first = static_cast<const unsigned char*>(bytes);
+        interface_now_.insert(interface_now_.end(), first, first + size);
+    };
+    add(&data.DisplaySize, sizeof(data.DisplaySize));
+    add(&data.FramebufferScale, sizeof(data.FramebufferScale));
+    for (const ImDrawList* list : data.CmdLists) {
+        for (const ImDrawCmd& command : list->CmdBuffer) {
+            add(&command.ClipRect, sizeof(command.ClipRect));
+            add(&command.TextureId, sizeof(command.TextureId));
+            add(&command.ElemCount, sizeof(command.ElemCount));
+        }
+        add(list->VtxBuffer.Data, static_cast<size_t>(list->VtxBuffer.size_in_bytes()));
+        add(list->IdxBuffer.Data, static_cast<size_t>(list->IdxBuffer.size_in_bytes()));
+    }
+    interface_.swap(interface_now_);
+    return interface_ != interface_now_;
+}
+
+
+void App::Render(bool new_picture) {
+    if (session_ && have_frame_) {
+        std::array<SDL_Rect, 2> src{};
+        std::array<SDL_Rect, 2> dst{};
+        const int count = Screens(src, dst);
+        ImGuiViewport* viewport = ImGui::GetMainViewport();
+        ImDrawList* draw_list = ImGui::GetBackgroundDrawList(viewport);
+        const ImTextureID tex_id = static_cast<ImTextureID>(static_cast<intptr_t>(texture_));
+        const float inv_w = 1.0f / static_cast<float>(texture_width_);
+        const float inv_h = 1.0f / static_cast<float>(texture_height_);
+        for (int i = 0; i < count; ++i) {
+            const SDL_Rect& s = src[static_cast<size_t>(i)];
+            const SDL_Rect& d = dst[static_cast<size_t>(i)];
+            const ImVec2 p_min(viewport->Pos.x + static_cast<float>(d.x),
+                               viewport->Pos.y + static_cast<float>(d.y));
+            const ImVec2 p_max(p_min.x + static_cast<float>(d.w),
+                               p_min.y + static_cast<float>(d.h));
+            const ImVec2 uv0(static_cast<float>(s.x) * inv_w,
+                             static_cast<float>(s.y) * inv_h);
+            const ImVec2 uv1(static_cast<float>(s.x + s.w) * inv_w,
+                             static_cast<float>(s.y + s.h) * inv_h);
+            draw_list->AddImage(tex_id, p_min, p_max, uv0, uv1);
+        }
+    }
+    ImGui::Render();
+    // Handing the same window to the graphics card again costs a weak PC a tenth of its time. Only then is it
+    // skipped: some drivers stall for a frame or two on the first picture after a pause, which a PC with time
+    // to spare would show as a stutter. Once a second it happens anyway, whatever we failed to think of. The
+    // windows outside this one and the slots' little pictures are not compared.
+    const Clock::time_point now = Clock::now();
+    if (!InterfaceChanged() && !new_picture && behind_ && !show_slots_ && now - presented_ < std::chrono::seconds(1) &&
+        ImGui::GetPlatformIO().Viewports.Size <= 1) {
+        return;
+    }
+    presented_ = now;
+    const ImGuiIO& io = ImGui::GetIO();
+    glViewport(0, 0, static_cast<GLsizei>(io.DisplaySize.x * io.DisplayFramebufferScale.x),
+        static_cast<GLsizei>(io.DisplaySize.y * io.DisplayFramebufferScale.y));
+    glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+
+    if (io.ConfigFlags & ImGuiConfigFlags_ViewportsEnable) {
+        SDL_Window* backup_current_window = SDL_GL_GetCurrentWindow();
+        SDL_GLContext backup_current_context = SDL_GL_GetCurrentContext();
+        ImGui::UpdatePlatformWindows();
+        ImGui::RenderPlatformWindowsDefault();
+        SDL_GL_MakeCurrent(backup_current_window, backup_current_context);
+    }
+
+    SDL_GL_SwapWindow(window_);
+}
+
+
+void App::UpdateFps() {
+    const auto now = Clock::now();
+    const double elapsed = std::chrono::duration<double>(now - fps_time_).count();
+    if (elapsed >= 1.0) {
+        fps_ = static_cast<double>(fps_frames_) / elapsed;
+        fps_frames_ = 0;
+        fps_time_ = now;
+        save_status_ = SaveStatus();
+    }
+}
+
+
+void App::Pace(Clock::time_point frame_begin, bool emulated, bool fast) {
+    if (options_.uncapped && emulated) {
+        return;
+    }
+    if (emulated && !fast) {
+        // The clock spaces the frames evenly; the sound card's own idea of a second differs a little, so
+        // the queue's length bends the spacing by up to half a percent to stay where it should be. (The
+        // device takes sound in gulps, hence the smoothing. Waiting for the gulps would make frames uneven.)
+        std::chrono::duration<double> length = frame_time_;
+        if (audio_device_ != 0 && audio_fed_) {
+            constexpr double kTarget = static_cast<double>(kAudioQueueTargetBytes) / (kSampleBytes * kSampleRate);
+            const double queued = static_cast<double>(SDL_GetQueuedAudioSize(audio_device_)) / (kSampleBytes * kSampleRate);
+            audio_level_ += (queued - audio_level_) * 0.05;
+            length *= 1.0 + std::clamp((audio_level_ - kTarget) * 0.2, -0.005, 0.005);
+        }
+        const Clock::time_point now = Clock::now();
+        behind_ = Overloaded() && now > next_frame_ + length;
+        next_frame_ += std::chrono::duration_cast<Clock::duration>(length);
+        if (next_frame_ < now - std::chrono::milliseconds(50) || next_frame_ > now + std::chrono::milliseconds(50)) {
+            next_frame_ = now; // just started, or fell behind: go on from here instead of rushing after it
+        }
+        std::this_thread::sleep_until(next_frame_);
+        return;
+    }
+    if (emulated && fast && settings_.fast_forward_speed == 0) {
+        return; // unlimited: the batch already filled the frame time
+    }
+    const auto elapsed = Clock::now() - frame_begin;
+    if (elapsed < kFrameTarget) {
+        std::this_thread::sleep_for(kFrameTarget - elapsed);
+    }
+}
+
+
+std::pair<int, int> App::ContentSize() const {
+    const int gap = ShowingDs() ? settings_.ds_gap : 0;
+    if (ShowingDs() && Layout() == DsLayout::Horizontal) {
+        return {2 * kDsWidth + gap, kDsScreenHeight};
+    }
+    return {static_cast<int>(texture_width_), static_cast<int>(texture_height_) + gap};
+}
+
+
+int App::Screens(std::array<SDL_Rect, 2>& src, std::array<SDL_Rect, 2>& dst) {
+    int width = 0;
+    int height = 0;
+    SDL_GetWindowSize(window_, &width, &height);
+    const int top = fullscreen_ ? 0 : menu_height_; // in fullscreen the menu opens over the picture
+    const int area_height = std::max(1, height - top - StatusBarHeight());
+    const bool ds = ShowingDs();
+    const bool side_by_side = ds && Layout() == DsLayout::Horizontal;
+    const auto [content_width, content_height] = ContentSize();
+    float scale = std::min(static_cast<float>(width) / static_cast<float>(content_width),
+        static_cast<float>(area_height) / static_cast<float>(content_height));
+    if (settings_.integer_scaling && scale >= 1.0f) {
+        scale = std::floor(scale);
+    }
+    const int shown_width = static_cast<int>(static_cast<float>(content_width) * scale);
+    const int shown_height = static_cast<int>(static_cast<float>(content_height) * scale);
+    const int x = (width - shown_width) / 2;
+    const int y = top + (area_height - shown_height) / 2;
+    if (!ds) {
+        src[0] = {0, 0, static_cast<int>(texture_width_), static_cast<int>(texture_height_)};
+        dst[0] = {x, y, shown_width, shown_height};
+        return 1;
+    }
+    const int screen_width = static_cast<int>(static_cast<float>(kDsWidth) * scale);
+    const int screen_height = static_cast<int>(static_cast<float>(kDsScreenHeight) * scale);
+    const size_t first = settings_.ds_swap ? 1u : 0u;
+    src[0] = {0, 0, kDsWidth, kDsScreenHeight};
+    src[1] = {0, kDsScreenHeight, kDsWidth, kDsScreenHeight};
+    dst[first] = {x, y, screen_width, screen_height};
+    dst[1u - first] = side_by_side ? SDL_Rect{x + shown_width - screen_width, y, screen_width, screen_height}
+                                   : SDL_Rect{x, y + shown_height - screen_height, screen_width, screen_height};
+    return 2;
+}
+
+
+void App::ResizeWindow() {
+    if (fullscreen_) {
+        resize_pending_ = true;
+        return;
+    }
+    // "3x" is as large on a 4K screen at 200% as on an old one, and still a whole multiple.
+    const int points = session_ ? Scale() : std::max(2, Scale()); // the start page needs some room
+    const int scale = std::max(1, static_cast<int>(std::round(static_cast<float>(points) * ui_scale_)));
+    const auto [width, height] = ContentSize();
+    SDL_SetWindowSize(window_, width * scale, height * scale + menu_height_ + StatusBarHeight());
+}
+
+
+void App::ToggleFullscreen() {
+    if (!fullscreen_) {
+        SDL_GetWindowPosition(window_, &windowed_.x, &windowed_.y);
+        resize_pending_ = false;
+    }
+    if (SDL_SetWindowFullscreen(window_, fullscreen_ ? 0u : SDL_WINDOW_FULLSCREEN_DESKTOP) != 0) {
+        ShowNotice(std::string("Could not change to or from fullscreen: ") + SDL_GetError());
+        return;
+    }
+    fullscreen_ = !fullscreen_;
+    if (!fullscreen_ && resize_pending_) {
+        ResizeWindow(); // otherwise SDL puts back the size the window had, also one made by hand
+    }
+}
+
+
+void App::SaveScreenshot() {
+    if (!session_ || !have_frame_) {
+        return;
+    }
+    runtime::OutputBundle output{};
+    session_->kernel().PollOutputs(output);
+    if (!output.video.has_value() || output.video->pixels == nullptr) {
+        return;
+    }
+    const runtime::VideoFrame& frame = *output.video;
+    const std::string stamp = LocalTime(static_cast<int64_t>(std::time(nullptr)), "%Y%m%d-%H%M%S");
+    const std::filesystem::path path = NewOutputFile("screenshots", GameName() + "-" + stamp, ".bmp");
+    SDL_Surface* source = SDL_CreateRGBSurfaceWithFormatFrom(const_cast<uint32_t*>(frame.pixels),
+        static_cast<int>(frame.width), static_cast<int>(frame.height), 32, static_cast<int>(frame.width * 4u),
+        SDL_PIXELFORMAT_ABGR8888);
+    SDL_Surface* rgb = source ? SDL_ConvertSurfaceFormat(source, SDL_PIXELFORMAT_RGB24, 0) : nullptr;
+    const bool saved = rgb && SDL_SaveBMP(rgb, path.u8string().c_str()) == 0;
+    SDL_FreeSurface(rgb);
+    SDL_FreeSurface(source);
+    if (saved) {
+        ShowStatus("Saved " + ShortPath(path));
+    } else {
+        ShowError(std::string("Screenshot failed: ") + SDL_GetError());
+    }
+}
+
+
+void App::DumpMemory(const MemoryRegion& region) {
+    if (!session_) {
+        return;
+    }
+    const bool gba = session_->kernel().active_mode() == core::EmuMode::GBA;
+    std::vector<char> bytes(region.size);
+    for (uint32_t i = 0; i < region.size; ++i) {
+        const uint32_t address = region.base + i;
+        bytes[i] = static_cast<char>(gba ? session_->gba().core().bus().Read8(address)
+                                         : session_->ds().core().memory().DebugRead8(region.arm9, address));
+    }
+    std::string name = Lower(region.name);
+    std::replace(name.begin(), name.end(), ' ', '-');
+    const std::filesystem::path path = OutputFile("dumps", GameName() + "-" + name + ".bin");
+    std::ofstream output(path, std::ios::binary | std::ios::trunc);
+    output.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+    output.flush();
+    if (output.fail()) {
+        ShowError("Could not write " + path.u8string());
+        return;
+    }
+    char base[16];
+    std::snprintf(base, sizeof(base), "%08X", region.base);
+    ShowStatus("Dumped " + std::string(region.name) + " (" + base + ") to " + ShortPath(path));
+}
+
+} // namespace emugbds::frontend

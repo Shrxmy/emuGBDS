@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.20)
 
 # The one place the version lives: shown by --version, the window title, and Help > About.
-project(emuGBDS VERSION 0.4.0 LANGUAGES C CXX)
+project(emuGBDS VERSION 0.5.0 LANGUAGES C CXX)
 
 # Link the C runtime statically so the released exe runs without the VC++ redistributable.
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
@@ -75,7 +75,9 @@ set(EMUGBDS_INHOUSE_GBA_SOURCES
 
 # Shared by both cores.
 set(EMUGBDS_CORE_COMMON_SOURCES
+    host/src/core/RomImage.cpp
     host/src/core/SaveFile.cpp
+    host/src/core/SaveVault.cpp
 )
 
 set(EMUGBDS_INHOUSE_DS_SOURCES
@@ -102,20 +104,35 @@ set(EMUGBDS_INHOUSE_DS_SOURCES
     host/src/inds/Timers.cpp
 )
 
+# The window (needs SDL2 and OpenGL).
+set(EMUGBDS_WINDOW_SOURCES
+    host/src/frontend/App.cpp
+    host/src/frontend/AppGameplay.cpp
+    host/src/frontend/AppInput.cpp
+    host/src/frontend/AppSaves.cpp
+    host/src/frontend/AppSession.cpp
+    host/src/frontend/AppSettings.cpp
+    host/src/frontend/AppStart.cpp
+    host/src/frontend/AppUi.cpp
+    host/src/frontend/AppVault.cpp
+    host/src/frontend/FileBrowser.cpp
+    host/src/frontend/Theme.cpp
+    host/src/frontend/WindowsShell.cpp
+)
+
 # The interactive app's settings file and session wrapper (no SDL needed).
 set(EMUGBDS_FRONTEND_SOURCES
+    host/src/frontend/LogFile.cpp
+    host/src/frontend/SaveSlots.cpp
     host/src/frontend/Session.cpp
     host/src/frontend/Settings.cpp
 )
 
-add_executable(emugbds
-    host/src/main.cpp
-    host/src/core/HostPerformance.cpp
-    ${EMUGBDS_FRONTEND_SOURCES}
-    host/src/core/ModeCoordinator.cpp
+# Everything below the window, compiled once for the app and both test programs.
+add_library(emugbds_core OBJECT
     host/src/runtime/RuntimeKernel.cpp
     host/src/boot/BootPolicy.cpp
-    host/src/scheduler/FrameScheduler.cpp
+    ${EMUGBDS_FRONTEND_SOURCES}
     ${EMUGBDS_ARM_CPU_SOURCES}
     ${EMUGBDS_INHOUSE_GBA_SOURCES}
     ${EMUGBDS_INHOUSE_DS_SOURCES}
@@ -125,8 +142,14 @@ add_executable(emugbds
     host/src/cores/InHouseDsCoreAdapter.cpp
     host/src/cores/InHouseGbaCoreAdapter.cpp
 )
+target_include_directories(emugbds_core PUBLIC host/include)
+if(WIN32)
+    target_compile_definitions(emugbds_core PUBLIC _CRT_SECURE_NO_WARNINGS)
+    target_link_libraries(emugbds_core PUBLIC ws2_32) # local wireless between windows
+endif()
 
-target_include_directories(emugbds PRIVATE host/include)
+add_executable(emugbds host/src/main.cpp host/src/core/HostPerformance.cpp)
+target_link_libraries(emugbds PRIVATE emugbds_core)
 target_compile_definitions(emugbds PRIVATE EMUGBDS_VERSION="${PROJECT_VERSION}")
 # Profile-guided optimization for release builds: tools/build-release.ps1 sets these.
 set(EMUGBDS_PGO "" CACHE STRING "gen = instrument, use = optimize with the profile, empty = off")
@@ -139,10 +162,6 @@ endif()
 if(WIN32)
     target_sources(emugbds PRIVATE host/src/app.rc) # application icon
 endif()
-if(WIN32)
-    target_link_libraries(emugbds PRIVATE ws2_32) # local wireless between windows
-endif()
-
 if(SDL2_FOUND)
     # Dear ImGui (vendored, MIT) draws the menus and panels inside the SDL window.
     set(EMUGBDS_IMGUI_DIR "${CMAKE_CURRENT_SOURCE_DIR}/host/third_party/imgui")
@@ -157,14 +176,11 @@ if(SDL2_FOUND)
     target_include_directories(emugbds_imgui PUBLIC "${EMUGBDS_IMGUI_DIR}" "${EMUGBDS_IMGUI_DIR}/backends")
     target_link_libraries(emugbds_imgui PUBLIC ${EMUGBDS_SDL2_TARGET})
 
-    target_sources(emugbds PRIVATE
-        host/src/frontend/App.cpp
-        host/src/frontend/FileBrowser.cpp
-    )
+    target_sources(emugbds PRIVATE ${EMUGBDS_WINDOW_SOURCES})
     target_compile_definitions(emugbds PRIVATE EMUGBDS_HAS_SDL2=1)
     target_link_libraries(emugbds PRIVATE emugbds_imgui ${EMUGBDS_SDL2_TARGET})
     if(WIN32)
-        target_link_libraries(emugbds PRIVATE opengl32)
+        target_link_libraries(emugbds PRIVATE dwmapi opengl32 ole32 shell32)
     endif()
     if(WIN32 AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/sdl/SDL2.dll")
         add_custom_command(TARGET emugbds POST_BUILD
@@ -176,38 +192,81 @@ else()
     target_compile_definitions(emugbds PRIVATE EMUGBDS_HAS_SDL2=0)
 endif()
 
-if(WIN32)
-    target_compile_definitions(emugbds PRIVATE _CRT_SECURE_NO_WARNINGS)
-endif()
-
 if(BUILD_TESTING)
+    # One suite per subsystem; tests/TestMain.cpp names them. They run side by side with ctest -j.
     add_executable(emugbds_tests
         tests/TestMain.cpp
-        host/src/frontend/Settings.cpp
-        host/src/runtime/RuntimeKernel.cpp
-        host/src/cores/InHouseDsCoreAdapter.cpp
-        host/src/cores/InHouseGbaCoreAdapter.cpp
-        ${EMUGBDS_ARM_CPU_SOURCES}
-        ${EMUGBDS_INHOUSE_GBA_SOURCES}
-        ${EMUGBDS_INHOUSE_DS_SOURCES}
-        ${EMUGBDS_CORE_COMMON_SOURCES}
-        host/src/gba/GbaCartridgeHeader.cpp
-        host/src/nds/NdsCartridgeHeader.cpp
+        tests/ArmTests.cpp
+        tests/DsDevicesTests.cpp
+        tests/DsTests.cpp
+        tests/DsVideoTests.cpp
+        tests/FrontendTests.cpp
+        tests/GbaCpuTests.cpp
+        tests/GbaTests.cpp
+        tests/GbaVideoTests.cpp
+        tests/RuntimeTests.cpp
     )
-    target_include_directories(emugbds_tests PRIVATE host/include)
-    target_compile_definitions(emugbds_tests PRIVATE EMUGBDS_HAS_SDL2=0)
-    if(WIN32)
-        target_link_libraries(emugbds_tests PRIVATE ws2_32)
-    endif()
-    if(WIN32)
-        target_compile_definitions(emugbds_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
-    endif()
+    target_link_libraries(emugbds_tests PRIVATE emugbds_core)
+    foreach(suite arm gba-cpu gba gba-video ds ds-video ds-devices runtime frontend)
+        add_test(NAME unit_${suite} COMMAND emugbds_tests ${suite})
+    endforeach()
 
-    add_test(NAME core_unit_tests COMMAND emugbds_tests)
+    if(SDL2_FOUND)
+        # Clicks through the real App in a hidden window. ImGui is compiled again with its test hooks,
+        # which report where each labelled widget is.
+        add_executable(emugbds_ui_tests
+            tests/UiTest.cpp
+            ${EMUGBDS_WINDOW_SOURCES}
+            ${EMUGBDS_IMGUI_DIR}/imgui.cpp
+            ${EMUGBDS_IMGUI_DIR}/imgui_draw.cpp
+            ${EMUGBDS_IMGUI_DIR}/imgui_tables.cpp
+            ${EMUGBDS_IMGUI_DIR}/imgui_widgets.cpp
+            ${EMUGBDS_IMGUI_DIR}/backends/imgui_impl_sdl2.cpp
+            ${EMUGBDS_IMGUI_DIR}/backends/imgui_impl_opengl3.cpp
+        )
+        target_include_directories(emugbds_ui_tests PRIVATE host/src/frontend
+            "${EMUGBDS_IMGUI_DIR}" "${EMUGBDS_IMGUI_DIR}/backends")
+        target_compile_definitions(emugbds_ui_tests PRIVATE IMGUI_ENABLE_TEST_ENGINE EMUGBDS_UI_TESTS
+            EMUGBDS_VERSION="${PROJECT_VERSION}")
+        target_link_libraries(emugbds_ui_tests PRIVATE emugbds_core ${EMUGBDS_SDL2_TARGET})
+        if(WIN32)
+            target_sources(emugbds_ui_tests PRIVATE host/src/app.rc) # the start page shows the icon
+            target_link_libraries(emugbds_ui_tests PRIVATE dwmapi opengl32 ole32 shell32)
+        endif()
+        if(WIN32 AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/sdl/SDL2.dll")
+            add_custom_command(TARGET emugbds_ui_tests POST_BUILD
+                COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                    "${CMAKE_CURRENT_SOURCE_DIR}/sdl/SDL2.dll"
+                    "$<TARGET_FILE_DIR:emugbds_ui_tests>/SDL2.dll")
+        endif()
+    endif()
 
     set(EMUGBDS_TEST_FIXTURE_DIR "${CMAKE_CURRENT_BINARY_DIR}/test-fixtures")
     add_test(NAME cli_fixture_setup COMMAND emugbds_tests --emit-fixtures "${EMUGBDS_TEST_FIXTURE_DIR}")
     set_tests_properties(cli_fixture_setup PROPERTIES FIXTURES_SETUP EMUGBDS_CLI_FIXTURES)
+
+    if(SDL2_FOUND)
+        add_test(NAME ui_workflows COMMAND emugbds_ui_tests "${EMUGBDS_TEST_FIXTURE_DIR}")
+        set_tests_properties(ui_workflows PROPERTIES
+            FIXTURES_REQUIRED EMUGBDS_CLI_FIXTURES
+            SKIP_RETURN_CODE 77) # no OpenGL 3 on this machine
+    endif()
+
+    # Minutes to an hour, on real windows: not for every ctest run. With this on, `ctest -L long` runs only them.
+    option(EMUGBDS_LONG_TESTS "Also add the endurance tests" OFF)
+    if(EMUGBDS_LONG_TESTS AND WIN32 AND SDL2_FOUND)
+        add_test(NAME long_switching COMMAND emugbds_ui_tests --switch 1000
+            "${EMUGBDS_TEST_FIXTURE_DIR}/ui.gba" "${EMUGBDS_TEST_FIXTURE_DIR}/ui.nds")
+        set_tests_properties(long_switching PROPERTIES
+            FIXTURES_REQUIRED EMUGBDS_CLI_FIXTURES
+            SKIP_RETURN_CODE 77 TIMEOUT 1800 LABELS long)
+        find_package(Python3 COMPONENTS Interpreter)
+        if(Python3_FOUND)
+            add_test(NAME long_endurance COMMAND Python3::Interpreter
+                "${CMAKE_CURRENT_SOURCE_DIR}/tools/endurance-test.py" --exe $<TARGET_FILE:emugbds> --minutes 45)
+            set_tests_properties(long_endurance PROPERTIES TIMEOUT 3600 LABELS long RUN_SERIAL ON)
+        endif()
+    endif()
 
     add_test(NAME cli_version COMMAND emugbds --version)
     set_tests_properties(cli_version PROPERTIES PASS_REGULAR_EXPRESSION "^emuGBDS ${PROJECT_VERSION}")

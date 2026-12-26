@@ -1,0 +1,1198 @@
+#include "TestSupport.h"
+
+namespace emugbds::tests {
+namespace {
+
+void TestIndsEmptyCardSlot(TestContext& t) {
+    emugbds::inds::MemoryBus bus;
+    auto& arm7 = bus.arm7();
+    auto& arm9 = bus.arm9();
+    arm9.Write16(0x04000204u, 0x0800u);          // EXMEMCNT: NDS slot to the ARM7
+    arm7.Write16(0x040001A0u, 0xC000u);          // AUXSPICNT: slot enable, transfer IRQ
+    arm7.Write32(0x04000210u, 1u << 19);         // IE: card transfer complete
+    arm7.Write32(0x040001A8u, 0x00000090u);      // Command 90h: chip ID
+    arm7.Write32(0x040001A4u, 0xA7000000u);      // Start, release reset, 4-byte block
+    t.Expect((arm7.Read32(0x040001A4u) & 0x80800000u) == 0x80800000u, "card transfer is busy with data ready");
+    t.Expect(arm7.Read32(0x04100010u) == 0xFFFFFFFFu, "an empty NDS slot reads all ones");
+    t.Expect((arm7.Read32(0x040001A4u) & 0x80800000u) == 0u, "the transfer ends after its last word");
+    t.Expect((arm7.Read32(0x04000214u) & (1u << 19)) != 0u, "transfer completion raises the card IRQ on the slot owner");
+    t.Expect((arm9.Read32(0x04000214u) & (1u << 19)) == 0u, "the other CPU gets no card IRQ");
+    t.Expect(arm9.Read32(0x040001A4u) == 0u, "the CPU without slot rights reads card registers as zero");
+    arm9.Write32(0x040001A4u, 0x87000000u);
+    t.Expect((arm7.Read32(0x040001A4u) & 0x80000000u) == 0u, "the CPU without slot rights cannot start a transfer");
+    arm7.Write32(0x040001A4u, 0x80000000u);      // Reset bit 29 cannot be cleared; zero-length block
+    t.Expect((arm7.Read32(0x040001A4u) & 0xA0800000u) == 0x20000000u, "a zero-length transfer completes at once; RESB sticks");
+}
+
+void TestIndsSpiDevices(TestContext& t) {
+    const auto dir = MakeTempRoot() / "inds-spi";
+    std::filesystem::create_directories(dir);
+    const auto firmware = dir / "firmware.bin";
+    std::vector<uint8_t> image(0x40000u, 0u);
+    image[0x20u] = 0xA1u;
+    image[0x21u] = 0xB2u;
+    WriteFile(firmware, image);
+
+    emugbds::inds::MemoryBus bus;
+    std::string error;
+    t.Expect(bus.LoadFirmware(firmware, error), "SPI firmware image loads");
+    auto& arm7 = bus.arm7();
+    auto exchange = [&](uint16_t spicnt, uint8_t out) {
+        arm7.Write16(0x040001C0u, spicnt);
+        arm7.Write16(0x040001C2u, out);
+        return static_cast<uint8_t>(arm7.Read16(0x040001C2u));
+    };
+    constexpr uint16_t kFlashHold = 0x8000u | 0x0100u | 0x0800u; // enable, firmware, hold
+    constexpr uint16_t kFlashLast = 0x8000u | 0x0100u;
+    exchange(kFlashHold, 0x03u); // READ
+    exchange(kFlashHold, 0x00u);
+    exchange(kFlashHold, 0x00u);
+    exchange(kFlashHold, 0x20u);
+    t.Expect(exchange(kFlashHold, 0u) == 0xA1u && exchange(kFlashLast, 0u) == 0xB2u, "SPI flash READ streams the firmware image");
+    exchange(kFlashHold, 0x9Fu); // RDID
+    t.Expect(exchange(kFlashHold, 0u) == 0x20u && exchange(kFlashHold, 0u) == 0x40u && exchange(kFlashLast, 0u) == 0x12u,
+        "SPI flash reports a 256 KiB ST M45PE20-style ID");
+    exchange(kFlashLast, 0x06u); // WREN
+    exchange(kFlashHold, 0x05u); // RDSR
+    t.Expect(exchange(kFlashLast, 0u) == 0x02u, "SPI flash status shows write enable");
+    exchange(kFlashHold, 0x0Au); // PW at 000100h
+    exchange(kFlashHold, 0x00u);
+    exchange(kFlashHold, 0x01u);
+    exchange(kFlashHold, 0x00u);
+    exchange(kFlashLast, 0x5Au);
+    t.Expect(bus.firmware_image()[0x100u] == 0x5Au, "SPI flash page write updates the in-memory image");
+    t.Expect(bus.io().firmware_revision() == 1u && bus.firmware_save_path() == dir / "firmware.sav",
+        "a firmware write is counted for saving to <firmware>.sav");
+    // A saved image (settings changed in the firmware menu) is preferred over the dump.
+    std::vector<uint8_t> saved = image;
+    saved[0x100u] = 0x77u;
+    WriteFile(dir / "firmware.sav", saved);
+    emugbds::inds::MemoryBus reloaded;
+    t.Expect(reloaded.LoadFirmware(firmware, error) && reloaded.firmware_image()[0x100u] == 0x77u,
+        "the firmware settings save loads instead of the dump");
+    WriteFile(dir / "firmware.sav", std::vector<uint8_t>(0x100u, 0u));
+    emugbds::inds::MemoryBus mismatch;
+    error.clear();
+    t.Expect(!mismatch.LoadFirmware(firmware, error) && !error.empty(), "a firmware save of the wrong size is refused");
+    std::filesystem::remove(dir / "firmware.sav");
+    exchange(kFlashHold, 0x05u);
+    t.Expect(exchange(kFlashLast, 0u) == 0x00u, "a completed page write clears write enable");
+    exchange(kFlashHold, 0x03u); // READ left held, then the device switches
+    exchange(0x8000u | 0x0800u, 0x80u); // power management, hold: must start a new command
+    t.Expect(exchange(0x8000u, 0u) == 0x0Du, "switching SPI device ends the held flash command");
+
+    constexpr uint16_t kPowerHold = 0x8000u | 0x0800u; // enable, power management, hold
+    constexpr uint16_t kPowerLast = 0x8000u;
+    exchange(kPowerHold, 0x00u); // write register 0
+    exchange(kPowerLast, 0x05u);
+    exchange(kPowerHold, 0x80u); // read register 0
+    t.Expect(exchange(kPowerLast, 0u) == 0x05u, "SPI power management registers read back");
+
+    arm7.Write32(0x04000210u, 1u << 23);
+    exchange(0x8000u | 0x4000u | 0x0200u, 0x90u); // touchscreen, IRQ enabled
+    t.Expect((arm7.Read32(0x04000214u) & (1u << 23)) != 0u, "an SPI transfer with IRQ enabled raises IF bit 23");
+
+    arm7.Write16(0x04000504u, 0x0200u);
+    t.Expect(arm7.Read16(0x04000504u) == 0x0200u, "SOUNDBIAS keeps the value the BIOS ramps");
+}
+
+// Card commands as the CPU issues them: 8 command bytes at 40001A8h, then a 4-byte or 200h block.
+void TestIndsCartridgeReads(TestContext& t) {
+    const auto dir = MakeTempRoot() / "inds-cart";
+    std::filesystem::create_directories(dir);
+    std::vector<uint8_t> image(0x20000u, 0u);
+    for (size_t i = 0u; i < image.size(); ++i) {
+        image[i] = static_cast<uint8_t>(i ^ (i >> 8u));
+    }
+    WriteFile(dir / "cart.nds", image);
+    emugbds::inds::MemoryBus bus;
+    std::string error;
+    t.Expect(bus.LoadNdsRom(dir / "cart.nds", error), "cartridge image loads");
+    auto& arm9 = bus.arm9();
+    arm9.Write16(0x040001A0u, 0x8000u); // slot enabled, ROM mode
+    bus.io().card().EnterMainDataMode(); // as after the BIOS card boot (or direct boot)
+    auto command = [&](uint32_t low, uint32_t high, uint32_t block) {
+        arm9.Write32(0x040001A8u, low);
+        arm9.Write32(0x040001ACu, high);
+        arm9.Write32(0x040001A4u, 0xA0000000u | (block << 24u));
+    };
+    command(0x000000B8u, 0u, 7u); // B8h: chip ID
+    t.Expect(arm9.Read32(0x04100010u) == 0x000000C2u, "chip ID: Macronix, 1 MiB for a 128 KiB image");
+    command(0x1F0000B7u, 0xF0u, 7u); // B7h 00001FF0h: inside the redirect range
+    const uint32_t redirected = arm9.Read32(0x04100010u);
+    t.Expect(redirected == (image[0x81F0u] | (image[0x81F1u] << 8u) | (image[0x81F2u] << 16u) | (image[0x81F3u] << 24u)),
+        "B7h below 8000h reads 8000h + (addr & 1FFh)");
+    command(0x0F0100B7u, 0xFCu, 1u); // B7h 00010FFCh, 200h bytes: wraps inside the 4 KiB block
+    const uint32_t first = arm9.Read32(0x04100010u);
+    const uint32_t wrapped = arm9.Read32(0x04100010u);
+    t.Expect(first == (image[0x10FFCu] | (image[0x10FFDu] << 8u) | (image[0x10FFEu] << 16u) | (image[0x10FFFu] << 24u)) &&
+            wrapped == (image[0x10000u] | (image[0x10001u] << 8u) | (image[0x10002u] << 16u) | (image[0x10003u] << 24u)),
+        "a B7h stream wraps to the start of its 4 KiB block");
+    for (uint32_t i = 2u; i < 0x80u; ++i) {
+        arm9.Read32(0x04100010u); // finish the block so the next command can start
+    }
+    command(0x000002B7u, 0x00u, 7u); // B7h 02000000h: past the image, mirrors to 0 -> 8000h
+    t.Expect(arm9.Read32(0x04100010u) == (image[0x8000u] | (image[0x8001u] << 8u) | (image[0x8002u] << 16u) | (image[0x8003u] << 24u)),
+        "addresses past the ROM mirror (then redirect)");
+}
+
+// The card's KEY1 stage, driven the way the BIOS does it (GBATEK "DS Cartridge Protocol"), with a
+// made-up key table in place of the ARM7 BIOS one.
+void TestIndsCardKey1Boot(TestContext& t) {
+    using emugbds::inds::GameCard;
+    using emugbds::inds::Key1;
+    std::vector<uint8_t> bios7(0x4000u);
+    uint32_t seed = 12345u;
+    for (uint8_t& byte : bios7) {
+        seed = seed * 1103515245u + 12345u;
+        byte = static_cast<uint8_t>(seed >> 16u);
+    }
+    std::vector<uint8_t> rom(0x10000u);
+    for (size_t i = 0u; i < rom.size(); ++i) {
+        rom[i] = static_cast<uint8_t>(i * 7u + (i >> 9u));
+    }
+    std::memcpy(&rom[0x0Cu], "TEST", 4u);
+    const uint8_t checked_id[8] = {0xFFu, 0xDEu, 0xFFu, 0xE7u, 0xFFu, 0xDEu, 0xFFu, 0xE7u};
+    std::memcpy(&rom[0x4000u], checked_id, 8u); // a decrypted dump, ID already checked
+    const uint32_t gamecode = rom[0x0Cu] | (rom[0x0Du] << 8u) | (rom[0x0Eu] << 16u) | (static_cast<uint32_t>(rom[0x0Fu]) << 24u);
+
+    const emugbds::core::RomImage image(rom);
+    GameCard card;
+    card.AttachRom(&image);
+    card.AttachKeyTable(&bios7);
+    card.Reset();
+    card.WriteWord(0x00u, 0x8000u, 0xFFFFu); // slot enabled, ROM mode
+    const auto send = [&](uint64_t command, uint32_t block) {
+        uint32_t words[2] = {}; // register byte 0 is the command's most significant byte
+        for (uint32_t i = 0u; i < 8u; ++i) {
+            words[i / 4u] |= static_cast<uint32_t>((command >> ((7u - i) * 8u)) & 0xFFu) << ((i % 4u) * 8u);
+        }
+        card.WriteWord(0x08u, words[0], 0xFFFFFFFFu);
+        card.WriteWord(0x0Cu, words[1], 0xFFFFFFFFu);
+        card.WriteWord(0x04u, 0xA0000000u | (block << 24u), 0xFFFFFFFFu);
+    };
+    Key1 commands{};
+    Key1 level3{};
+    t.Expect(commands.Init(bios7, gamecode, 2, 8u) && level3.Init(bios7, gamecode, 3, 8u), "KEY1 initialises from the key table");
+    const auto encrypted = [&](uint64_t plain) {
+        uint32_t lo = static_cast<uint32_t>(plain);
+        uint32_t hi = static_cast<uint32_t>(plain >> 32u);
+        commands.Encrypt(lo, hi);
+        return (static_cast<uint64_t>(hi) << 32u) | lo;
+    };
+
+    send(0x9000000000000000ull, 7u);
+    const uint32_t chip_id = card.ReadData();
+    send(0x3C00000000000000ull, 0u); // activate KEY1
+    send(encrypted(0x1000012345600001ull), 7u);
+    t.Expect(card.ReadData() == chip_id, "the KEY1 chip ID command returns the chip ID");
+
+    std::vector<uint8_t> block(0x1000u);
+    send(encrypted(0x2000412345600002ull), 4u); // secure area block 4 (4000h), 1000h bytes
+    for (uint32_t i = 0u; i < 0x1000u; i += 4u) {
+        const uint32_t word = card.ReadData();
+        std::memcpy(&block[i], &word, 4u);
+    }
+    // The BIOS's decryption: level 2 on the first 8 bytes, then level 3 over the first 2 KiB.
+    for (uint32_t offset = 0u; offset < 0x800u; offset += 8u) {
+        uint32_t words[2] = {};
+        std::memcpy(words, &block[offset], 8u);
+        if (offset == 0u) {
+            commands.Decrypt(words[0], words[1]);
+        }
+        level3.Decrypt(words[0], words[1]);
+        std::memcpy(&block[offset], words, 8u);
+    }
+    t.Expect(std::memcmp(block.data(), "encryObj", 8u) == 0, "the secure area decrypts to the encryObj ID");
+    t.Expect(std::equal(block.begin() + 8, block.end(), rom.begin() + 0x4008),
+        "the rest of the secure area decrypts to the ROM's bytes");
+
+    send(encrypted(0xA000012345600003ull), 0u); // enter main data mode
+    send(0xB700008000000000ull, 7u);          // B7h 00008000h
+    t.Expect(card.ReadData() == (rom[0x8000u] | (rom[0x8001u] << 8u) | (rom[0x8002u] << 16u) | (static_cast<uint32_t>(rom[0x8003u]) << 24u)),
+        "main data mode reads the ROM");
+}
+
+void TestIndsBackupMemory(TestContext& t) {
+    const auto dir = MakeTempRoot() / "inds-backup";
+    std::filesystem::create_directories(dir);
+    const auto save = dir / "game.sav";
+    std::filesystem::remove(save);
+    emugbds::inds::Backup backup;
+    std::string error;
+    t.Expect(backup.Load(save, error), "a missing save starts a blank chip");
+    auto session = [&](std::initializer_list<uint8_t> bytes, size_t read_count = 0u) {
+        std::vector<uint8_t> in;
+        for (uint8_t byte : bytes) {
+            backup.Transfer(byte);
+        }
+        for (size_t i = 0u; i < read_count; ++i) {
+            in.push_back(backup.Transfer(0u));
+        }
+        backup.Deselect();
+        return in;
+    };
+    t.Expect(session({0x05u}, 1u)[0] == 0x00u, "status of a blank chip: ready");
+    t.Expect(session({0x03u, 0x12u, 0x34u}, 2u) == std::vector<uint8_t>{0xFFu, 0xFFu}, "a blank chip reads FFh");
+    session({0x06u});
+    t.Expect((session({0x05u}, 1u)[0] & 0x02u) != 0u, "WREN sets the write-enable latch");
+    // 64K EEPROM page write: command, 2 address bytes, 128 data bytes.
+    backup.Transfer(0x02u);
+    backup.Transfer(0x01u);
+    backup.Transfer(0x00u);
+    for (uint32_t i = 0u; i < 128u; ++i) {
+        backup.Transfer(static_cast<uint8_t>(i));
+    }
+    backup.Deselect();
+    t.Expect(backup.address_bytes() == 2u, "a 2-byte address and a 128-byte page mean a 64K EEPROM");
+    t.Expect(session({0x03u, 0x01u, 0x05u}, 2u) == std::vector<uint8_t>{0x05u, 0x06u}, "EEPROM reads back what was written");
+    t.Expect((session({0x05u}, 1u)[0] & 0x02u) == 0u, "a finished write clears the write-enable latch");
+    session({0x02u, 0x01u, 0x05u, 0xAAu}); // no WREN: ignored
+    t.Expect(session({0x03u, 0x01u, 0x05u}, 1u)[0] == 0x05u, "writes without WREN are ignored");
+    session({0x06u});
+    session({0x02u, 0x01u, 0x7Fu, 0xA1u, 0xA2u}); // crosses the 128-byte page end at 017Fh
+    t.Expect(session({0x03u, 0x01u, 0x7Fu}, 1u)[0] == 0xA1u && session({0x03u, 0x01u, 0x00u}, 1u)[0] == 0xA2u,
+        "page writes wrap within the page");
+    t.Expect(backup.Flush(error) && std::filesystem::file_size(save) == 0x10000u, "the save file is written at 64K");
+
+    emugbds::inds::Backup reloaded;
+    t.Expect(reloaded.Load(save, error) && reloaded.address_bytes() == 2u, "the save file size selects the chip type");
+    reloaded.Transfer(0x03u);
+    reloaded.Transfer(0x01u);
+    reloaded.Transfer(0x7Fu);
+    t.Expect(reloaded.Transfer(0u) == 0xA1u, "a reloaded save keeps its contents");
+    reloaded.Deselect();
+    t.Expect(backup.Load(save, error), "reopen the DS game");
+    session({0x06u});
+    session({0x02u, 0x01u, 0x7Fu, 0x44u});
+    t.Expect(backup.Flush(error) && !backup.file().archive_failed(), "DS writes keep the old save");
+    t.Expect(backup.Load(dir / "game.sav.vault" / "previous-1.sav", error) &&
+        session({0x03u, 0x01u, 0x7Fu}, 1u)[0] == 0xA1u, "the archived DS save can be read back");
+
+    emugbds::inds::Backup flash;
+    t.Expect(flash.Load(dir / "flash.sav", error), "blank FLASH chip");
+    flash.Transfer(0xDBu); // page erase is FLASH-only
+    flash.Transfer(0u);
+    flash.Transfer(0u);
+    flash.Transfer(0u);
+    flash.Deselect();
+    t.Expect(flash.address_bytes() == 3u, "FLASH-only commands select 3-byte FLASH");
+    flash.Transfer(0x9Fu);
+    t.Expect(flash.Transfer(0u) == 0x20u, "FLASH answers a JEDEC ID");
+    flash.Deselect();
+}
+
+void TestIndsCardInfrared(TestContext& t) {
+    // Pokemon HG/SS and B/W carts put an infrared chip in front of the save chip (game code
+    // "Ixxx"): the first byte of each AUXSPI session is an IR command, and 00h forwards the rest.
+    const auto dir = MakeTempRoot() / "inds-infrared";
+    std::filesystem::create_directories(dir);
+    std::filesystem::remove(dir / "ir.sav");
+    std::vector<uint8_t> rom(0x1000u);
+    std::memcpy(&rom[0x0Cu], "IRBO", 4u);
+    const emugbds::core::RomImage image(rom);
+    emugbds::inds::GameCard card;
+    card.AttachRom(&image);
+    std::string error;
+    t.Expect(card.LoadSave(dir / "ir.sav", error), "an IR cart starts without a save file");
+    // One chip-select session: hold stays set until the last byte.
+    const auto session = [&](std::initializer_list<uint8_t> bytes) {
+        std::vector<uint8_t> in;
+        size_t left = bytes.size();
+        for (uint8_t byte : bytes) {
+            const uint32_t control = --left == 0u ? 0xA000u : 0xA040u; // slot enabled, SPI mode, hold
+            card.WriteWord(0x00u, control | (static_cast<uint32_t>(byte) << 16u), 0x00FFFFFFu);
+            in.push_back(static_cast<uint8_t>(card.ReadWord(0x00u) >> 16u));
+        }
+        return in;
+    };
+    t.Expect(session({0x08u, 0x00u})[1] == 0xAAu, "IR command 08h returns the chip version");
+    t.Expect(session({0x01u, 0x00u})[1] == 0x00u, "IR receive reports no packet");
+    const std::vector<uint8_t> id = session({0x00u, 0x9Fu, 0x00u, 0x00u, 0x00u});
+    t.Expect(id[2] == 0x20u && id[3] == 0x40u && id[4] == 0x13u, "00h forwards to a 512K FLASH chip");
+    session({0x00u, 0x06u});
+    session({0x00u, 0x02u, 0x07u, 0x00u, 0x10u, 0x5Au});
+    t.Expect(session({0x00u, 0x03u, 0x07u, 0x00u, 0x10u, 0x00u})[5] == 0x5Au, "savedata written through the prefix reads back");
+    t.Expect(card.backup().Flush(error) && std::filesystem::file_size(dir / "ir.sav") == 0x80000u, "the save file is 512K");
+
+    emugbds::inds::GameCard existing;
+    existing.AttachRom(&image);
+    std::ofstream(dir / "small.sav", std::ios::binary) << std::string(0x40000u, 'Z');
+    t.Expect(existing.LoadSave(dir / "small.sav", error) && existing.backup().data().size() == 0x40000u,
+        "an existing IR save keeps its size");
+
+    std::memcpy(&rom[0x0Cu], "TEST", 4u); // an ordinary cart: no prefix
+    const emugbds::core::RomImage ordinary(rom);
+    card.AttachRom(&ordinary);
+    session({0x06u});
+    t.Expect((session({0x05u, 0x00u})[1] & 0x02u) != 0u, "ordinary carts talk to the save chip directly");
+}
+
+void TestIndsSound(TestContext& t) {
+    emugbds::inds::MemoryBus bus;
+    auto& arm7 = bus.arm7();
+    auto& sound = bus.io().sound();
+    constexpr uint32_t kChannelCnt = 0x04000400u;
+    constexpr uint32_t kPcm8 = 0u << 29;
+    constexpr uint32_t kPcm16 = 1u << 29;
+    constexpr uint32_t kAdpcm = 2u << 29;
+    constexpr uint32_t kPsg = 3u << 29;
+    constexpr uint32_t kLoop = 1u << 27;
+    constexpr uint32_t kOneShot = 2u << 27;
+    constexpr uint32_t kStart = 1u << 31;
+    constexpr uint32_t kFullVolume = 0x7Fu;
+    constexpr uint32_t kPanRight = 0x7Fu << 16;
+    constexpr uint32_t kOutputCycles = 1023u; // one 32768 Hz output sample is ~1022.75 ARM7 cycles
+    // Left outputs over `count` output samples, with runs of equal values merged.
+    const auto run = [&](uint32_t count, bool right = false) {
+        sound.ClearSamples();
+        sound.Advance(count * kOutputCycles);
+        std::vector<int16_t> changes;
+        for (size_t i = right ? 1u : 0u; i < sound.samples().size(); i += 2u) {
+            if (changes.empty() || changes.back() != sound.samples()[i]) {
+                changes.push_back(sound.samples()[i]);
+            }
+        }
+        return changes;
+    };
+    const auto channel = [&](uint32_t index, uint32_t source, uint16_t timer, uint16_t loop, uint32_t length, uint32_t control) {
+        const uint32_t base = kChannelCnt + index * 0x10u;
+        arm7.Write32(base + 4u, source);
+        arm7.Write32(base + 8u, timer | (static_cast<uint32_t>(loop) << 16u));
+        arm7.Write32(base + 0xCu, length);
+        arm7.Write32(base, control);
+    };
+    const auto busy = [&](uint32_t index) { return (arm7.Read32(kChannelCnt + index * 0x10u) & kStart) != 0u; };
+
+    arm7.Write16(0x04000500u, 0x807Fu); // SOUNDCNT: enabled, master volume 127
+    arm7.Write16(0x04000504u, 0x200u);  // SOUNDBIAS midpoint
+    t.Expect(arm7.Read16(0x04000500u) == 0x807Fu && arm7.Read16(0x04000504u) == 0x200u, "SOUNDCNT and SOUNDBIAS read back");
+
+    // PCM16 0x4000 at full volume, panned left: GBATEK's bit widths give DAC level 0x300, i.e. 0x4000 out.
+    for (uint32_t i = 0u; i < 8u; ++i) {
+        arm7.Write16(0x02000000u + i * 2u, 0x4000u);
+    }
+    const uint16_t slow = static_cast<uint16_t>(0x10000u - 2048u); // 4096 ARM7 cycles per channel sample
+    channel(0u, 0x02000000u, slow, 0u, 4u, kStart | kOneShot | kPcm16 | kFullVolume);
+    t.Expect(arm7.Read32(kChannelCnt + 4u) == 0u, "SOUNDxSAD is write-only");
+    t.Expect(busy(0u), "a started channel is busy");
+    std::vector<int16_t> left = run(60u);
+    t.Expect(left.size() == 3u && left[0] == 0 && left[1] == 0x4000 && left[2] == 0,
+        "a one-shot PCM16 sound starts after its delay, plays its samples, then goes silent");
+    t.Expect(!busy(0u), "a one-shot sound clears busy at its end");
+    channel(0u, 0x02000000u, slow, 0u, 4u, kStart | kOneShot | kPcm16 | kFullVolume | kPanRight);
+    t.Expect(run(60u, true) == std::vector<int16_t>({0, 0x4000, 0}) && run(1u) == std::vector<int16_t>({0}),
+        "panning fully right moves the sound to the right speaker");
+
+    // PCM8 loop: a byte NN plays as NN00h, and a looping sound stays busy.
+    for (uint32_t i = 0u; i < 16u; ++i) {
+        arm7.Write8(0x02000100u + i, 0x40u);
+    }
+    channel(1u, 0x02000100u, slow, 1u, 3u, kStart | kLoop | kPcm8 | kFullVolume);
+    left = run(120u);
+    t.Expect(left.size() == 2u && left[1] == 0x4000 && busy(1u), "a looping PCM8 sound keeps playing");
+    arm7.Write32(kChannelCnt + 0x10u, kLoop | kPcm8 | kFullVolume); // clear start: stop
+    t.Expect(!busy(1u) && run(4u) == std::vector<int16_t>({0}), "clearing the start bit stops a channel");
+
+    // IMA-ADPCM: header PCM 4000h at index 88, then nibbles 0 and 8 (step 7FFFh, then 7462h).
+    // 4000h + 7FFFh/8 = 4FFFh (DAC 0x200+319), then - 7462h/8 = 4173h (DAC 0x200+261).
+    arm7.Write32(0x02000200u, 0x00584000u);
+    arm7.Write32(0x02000204u, 0x00000080u);
+    for (uint32_t i = 2u; i < 4u; ++i) {
+        arm7.Write32(0x02000200u + i * 4u, 0u);
+    }
+    channel(2u, 0x02000200u, slow, 0u, 4u, kStart | kOneShot | kAdpcm | kFullVolume);
+    left = run(80u);
+    t.Expect(left.size() >= 3u && left[0] == 0 && left[1] == 319 * 64 && left[2] == 261 * 64,
+        "ADPCM decodes with GBATEK's step table and index steps");
+    arm7.Write32(kChannelCnt + 0x20u, 0u);
+
+    // PSG 50% duty on channel 8: starts LOW, four LOW then four HIGH steps.
+    channel(8u, 0u, slow, 0u, 0u, kStart | kPsg | (3u << 24) | kFullVolume);
+    left = run(80u);
+    t.Expect(left.size() >= 4u && left[0] == 0 && left[1] == -32768 && left[2] == 32704 && left[3] == -32768,
+        "a PSG square wave alternates LOW and HIGH");
+    arm7.Write32(kChannelCnt + 0x80u, 0u);
+    channel(3u, 0u, slow, 0u, 0u, kStart | kPsg | kFullVolume);
+    t.Expect(run(20u) == std::vector<int16_t>({0}), "channels 0-7 have no PSG");
+    arm7.Write32(kChannelCnt + 0x30u, 0u);
+    channel(14u, 0u, slow, 0u, 0u, kStart | kPsg | kFullVolume);
+    left = run(20u);
+    t.Expect(left.size() >= 2u && left[1] == -32768, "noise starts from X=7FFFh, whose first output is LOW");
+    arm7.Write32(kChannelCnt + 0xE0u, 0u);
+
+    // Capture 0 records the left mixer as PCM16, at channel 1's timer rate.
+    channel(0u, 0x02000000u, slow, 1u, 3u, kStart | kLoop | kPcm16 | kFullVolume);
+    arm7.Write32(0x04000418u, slow);         // SOUND1TMR doubles as the capture 0 timer
+    arm7.Write32(0x04000510u, 0x02001000u);  // SNDCAP0DAD
+    arm7.Write32(0x04000514u, 4u);           // SNDCAP0LEN: 4 words
+    arm7.Write8(0x04000508u, 0x80u);         // start, left mixer, loop, PCM16
+    t.Expect(arm7.Read32(0x04000514u) == 0u && arm7.Read32(0x04000510u) == 0x02001000u,
+        "SNDCAPxDAD reads back, SNDCAPxLEN is write-only");
+    run(120u);
+    bool captured = false;
+    for (uint32_t i = 0u; i < 8u; ++i) {
+        captured = captured || arm7.Read16(0x02001000u + i * 2u) == 0x4000u;
+    }
+    t.Expect(captured && (arm7.Read8(0x04000508u) & 0x80u) != 0u, "capture writes the mixer output to memory and keeps looping");
+    arm7.Write8(0x04000508u, 0x84u);         // restart as one-shot
+    arm7.Write8(0x04000508u, 0x00u);
+    arm7.Write8(0x04000508u, 0x84u);
+    run(120u);
+    t.Expect((arm7.Read8(0x04000508u) & 0x80u) == 0u, "a one-shot capture clears busy when its buffer is full");
+
+    // Capture samples its source when its timer fires, not at the last output sample: a 512-cycle
+    // capture of channel 0 (64-cycle period, so its 3-sample start delay ends at cycle 192) records
+    // 4000h before the first output mix at cycle ~1023.
+    arm7.Write8(0x04000508u, 0x00u);
+    arm7.Write32(kChannelCnt, 0u);           // channel 0 silent for the last output mix before the capture
+    sound.ClearSamples();
+    sound.Advance(0x1000u);                  // line up just after an output sample
+    for (uint32_t i = 0u; i < 4u; ++i) {
+        arm7.Write32(0x02001000u + i * 4u, 0xFFFFFFFFu);
+    }
+    channel(0u, 0x02000000u, static_cast<uint16_t>(0x10000u - 32u), 1u, 3u, kStart | kLoop | kPcm16 | kFullVolume);
+    arm7.Write32(0x04000418u, 0x10000u - 256u); // capture 0 period: 512 cycles
+    arm7.Write8(0x04000508u, 0x82u);         // start, source channel 0, loop, PCM16
+    sound.ClearSamples();
+    sound.Advance(600u);
+    (void)arm7.Read8(0x04000508u);           // a sound register access brings the unit up to date
+    t.Expect(sound.samples().size() <= 2u && arm7.Read16(0x02001000u) == 0x4000u,
+        "capture records its source at the capture event, before any output mix");
+    arm7.Write8(0x04000508u, 0x00u);
+
+    // Channel addition and the two capture bugs (GBATEK "Capture Bugs", "Channel Addition"): constant
+    // PCM16 levels on channels 0 and 1, capture 0 reading channel 0.
+    const auto levels = [&](uint16_t a, uint16_t b, uint8_t capture_control) {
+        arm7.Write8(0x04000508u, 0u);
+        arm7.Write32(kChannelCnt, 0u);
+        arm7.Write32(kChannelCnt + 0x10u, 0u);
+        for (uint32_t i = 0u; i < 8u; ++i) {
+            arm7.Write16(0x02000300u + i * 2u, a);
+            arm7.Write16(0x02000400u + i * 2u, b);
+            arm7.Write16(0x02001000u + i * 2u, 0x5555u);
+        }
+        const uint16_t quick = static_cast<uint16_t>(0x10000u - 256u);
+        channel(1u, 0x02000400u, quick, 1u, 3u, kStart | kLoop | kPcm16 | kFullVolume);
+        channel(0u, 0x02000300u, quick, 1u, 3u, kStart | kLoop | kPcm16 | kFullVolume);
+        arm7.Write8(0x04000508u, capture_control);
+        const std::vector<int16_t> out = run(40u);
+        return std::make_pair(out.back(), static_cast<uint16_t>(arm7.Read16(0x02001004u)));
+    };
+    const auto apart = levels(0x1000u, 0x0800u, 0x82u);
+    t.Expect(apart.second == 0x1000u, "without addition, capture reads channel 0 alone");
+    const auto added = levels(0x1000u, 0x0800u, 0x83u);
+    t.Expect(added.second == 0x1800u && added.first == apart.first && apart.first == 0x1800,
+        "with addition, capture reads the sum, which leaves channel 0's pan the same mix");
+    t.Expect(levels(0xF000u, 0xF000u, 0x82u).second == 0x8000u, "both channels negative captures -8000h");
+    t.Expect(levels(0xF000u, 0x1000u, 0x82u).second == 0xF000u, "one negative channel captures as it is");
+    t.Expect(levels(0x7000u, 0x7000u, 0x83u).second == 0xE000u, "an added capture wraps instead of clipping");
+    arm7.Write16(0x04000500u, 0x907Fu); // channel 1 not to the mixer
+    const auto unmixed = levels(0x1000u, 0x0800u, 0x83u);
+    t.Expect(unmixed.first == 0x1000 && unmixed.second == 0x1800u,
+        "\"channel 1 not to mixer\" removes it from the speakers' sum but not from the captured one");
+    arm7.Write16(0x04000500u, 0x807Fu);
+    levels(0x1000u, 0x0800u, 0x83u);
+    arm7.Write32(kChannelCnt, 0u);
+    t.Expect(run(10u).back() == 0, "an added channel 1 is silent while channel 0 is off");
+    arm7.Write8(0x04000508u, 0x00u);
+    t.Expect(run(10u).back() == 0x0800, "channel 1 plays by itself again when the capture stops");
+    arm7.Write32(kChannelCnt + 0x10u, 0u);
+
+    arm7.Write16(0x04000500u, 0x007Fu); // master enable off
+    t.Expect(run(10u) == std::vector<int16_t>({0}), "SOUNDCNT master enable off silences the output");
+}
+
+void TestIndsSlot2Cartridge(TestContext& t) {
+    const auto dir = MakeTempRoot() / "inds-slot2";
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir);
+    std::vector<uint8_t> rom = BuildSyntheticGbaRom();
+    std::memcpy(rom.data() + 0x400u, "SRAM_V113", 9u);
+    WriteFile(dir / "slot2.gba", rom);
+    std::string error;
+    {
+        emugbds::inds::MemoryBus bus;
+        auto& arm9 = bus.arm9();
+        auto& arm7 = bus.arm7();
+        t.Expect(arm9.Read8(0x0A000000u) == 0xFFu, "an empty GBA slot's SRAM region reads FFh");
+        t.Expect(bus.LoadSlot2Rom(dir / "slot2.gba", error), "a Slot-2 cartridge loads");
+        t.Expect(arm9.Read8(0x08000000u) == rom[0] && arm7.Read8(0x08000000u) == 0u,
+            "the ARM9 owns the GBA slot by default; the ARM7 reads 00h");
+        arm9.Write8(0x0A000010u, 0x42u);
+        t.Expect(arm9.Read8(0x0A010010u) == 0x42u && arm9.Read16(0x0A000010u) == 0x4242u,
+            "Slot-2 SRAM repeats every 64 KiB and fills both bytes of a halfword read");
+        arm9.Write16(0x04000204u, 0x0080u); // EXMEMCNT: the GBA slot goes to the ARM7
+        t.Expect(arm7.Read8(0x08000000u) == rom[0] && arm7.Read8(0x0A000010u) == 0x42u && arm9.Read8(0x0A000010u) == 0u,
+            "EXMEMCNT bit 7 hands the GBA slot to the ARM7");
+        t.Expect(bus.slot2_backup().file().dirty() && bus.slot2_backup().Flush(error) &&
+            std::filesystem::file_size(dir / "slot2.sav") == 0x8000u, "the cartridge's SRAM saves to <gba rom>.sav");
+    }
+    emugbds::inds::MemoryBus bus;
+    t.Expect(bus.LoadSlot2Rom(dir / "slot2.gba", error) && bus.arm9().Read8(0x0A000010u) == 0x42u,
+        "the GBA save file loads with the Slot-2 cartridge");
+}
+
+void TestIndsGeometryAndWifiStubs(TestContext& t) {
+    emugbds::inds::MemoryBus bus;
+    auto& arm9 = bus.arm9();
+    auto& arm7 = bus.arm7();
+    t.Expect((arm9.Read32(0x04000600u) & 0x0E000000u) == 0x06000000u, "GXSTAT: FIFO empty, engine idle");
+    arm9.Write32(0x04000600u, 2u << 30); // FIFO IRQ when empty
+    t.Expect((arm9.Read32(0x04000214u) & (1u << 21)) != 0u, "the geometry FIFO IRQ follows its (always true) condition");
+    arm9.Write32(0x04000214u, 1u << 21);
+    t.Expect((arm9.Read32(0x04000214u) & (1u << 21)) != 0u, "acknowledging a level IRQ while its condition holds has no effect");
+
+    t.Expect(arm7.Read16(0x04808000u) == 0x1440u, "W_ID reads the DS wifi chip ID");
+    arm7.Write16(0x04808158u, 0x6000u); // BB read register 0
+    t.Expect(arm7.Read16(0x0480815Cu) == 0x6Du && arm7.Read16(0x0480815Eu) == 0u, "baseband chip ID, never busy");
+    arm7.Write16(0x0480815Au, 0x42u);
+    arm7.Write16(0x04808158u, 0x5013u); // BB write register 13h
+    arm7.Write16(0x04808158u, 0x6013u);
+    t.Expect(arm7.Read16(0x0480815Cu) == 0x42u, "baseband registers read back");
+    arm7.Write16(0x04804010u, 0xBEEFu);
+    arm7.Write8(0x04804010u, 0x11u);
+    t.Expect(arm7.Read16(0x0480C010u) == 0xBEEFu, "wifi RAM mirrors at 480C000h and ignores STRB");
+}
+
+void TestIndsMathUnit(TestContext& t) {
+    emugbds::inds::MemoryBus bus;
+    auto& arm9 = bus.arm9();
+    auto result64 = [&](uint32_t address) {
+        return static_cast<uint64_t>(arm9.Read32(address)) | (static_cast<uint64_t>(arm9.Read32(address + 4u)) << 32u);
+    };
+    arm9.Write16(0x04000280u, 0u); // 32/32
+    arm9.Write32(0x04000290u, 7u);
+    arm9.Write32(0x04000298u, static_cast<uint32_t>(-2));
+    t.Expect(result64(0x040002A0u) == static_cast<uint64_t>(-3) && result64(0x040002A8u) == 1u,
+        "32-bit signed divide sign-extends quotient and remainder");
+    arm9.Write32(0x04000290u, 5u);
+    arm9.Write32(0x04000298u, 0u);
+    t.Expect((arm9.Read16(0x04000280u) & 0x4000u) != 0u, "divide by zero sets DIVCNT bit 14");
+    t.Expect(result64(0x040002A0u) == 0x00000000FFFFFFFFull && result64(0x040002A8u) == 5u,
+        "32-bit divide by zero gives -1 with the upper half inverted and REMAIN=NUMER");
+    arm9.Write16(0x04000280u, 2u); // 64/64
+    arm9.Write32(0x04000290u, 0u);
+    arm9.Write32(0x04000294u, 0x10u); // 10_0000_0000h
+    arm9.Write32(0x04000298u, 0x100u);
+    arm9.Write32(0x0400029Cu, 0u);
+    t.Expect(result64(0x040002A0u) == 0x0000000010000000ull && (arm9.Read16(0x04000280u) & 0x4000u) == 0u,
+        "64-bit divide uses both halves and clears the DIV0 flag");
+    arm9.Write16(0x040002B0u, 1u); // 64-bit sqrt
+    arm9.Write32(0x040002B8u, 0u);
+    arm9.Write32(0x040002BCu, 0x100u); // 2^40
+    t.Expect(arm9.Read32(0x040002B4u) == (1u << 20), "64-bit square root");
+    arm9.Write16(0x040002B0u, 0u); // 32-bit mode ignores the upper word
+    arm9.Write32(0x040002B8u, 99u);
+    t.Expect(arm9.Read32(0x040002B4u) == 9u, "32-bit square root rounds down and ignores the upper word");
+}
+
+void TestIndsRtc(TestContext& t) {
+    emugbds::inds::MemoryBus bus;
+    auto& arm7 = bus.arm7();
+    constexpr uint16_t kClockSelectOut = 0x0060u; // SCK and CS driven by the CPU
+    auto write_lines = [&](uint16_t lines) { arm7.Write16(0x04000138u, lines); };
+    auto send_byte = [&](uint8_t byte) {
+        for (int bit = 0; bit < 8; ++bit) {
+            const uint16_t data = static_cast<uint16_t>((byte >> bit) & 1u);
+            write_lines(static_cast<uint16_t>(kClockSelectOut | 0x10u | 0x4u | data));       // SCK low
+            write_lines(static_cast<uint16_t>(kClockSelectOut | 0x10u | 0x4u | 0x2u | data)); // SCK high
+        }
+    };
+    auto receive_byte = [&]() {
+        uint8_t byte = 0u;
+        for (int bit = 0; bit < 8; ++bit) {
+            write_lines(kClockSelectOut | 0x4u);
+            write_lines(kClockSelectOut | 0x4u | 0x2u);
+            byte = static_cast<uint8_t>(byte | ((arm7.Read16(0x04000138u) & 1u) << bit));
+        }
+        return byte;
+    };
+    auto begin = [&](uint8_t command) {
+        write_lines(kClockSelectOut | 0x10u | 0x2u); // CS low, SCK high
+        write_lines(kClockSelectOut | 0x10u | 0x6u); // CS high
+        send_byte(command);
+    };
+    auto end = [&]() { write_lines(kClockSelectOut | 0x10u | 0x2u); };
+
+    begin(0x86u); // read status 1 (LSB-first command)
+    t.Expect(receive_byte() == 0x02u, "RTC status 1 reads 24-hour mode with no power-off flag");
+    end();
+    begin(0x76u); // write free register
+    send_byte(0x5Au);
+    end();
+    begin(0xF6u);
+    t.Expect(receive_byte() == 0x5Au, "RTC free register reads back what was written");
+    end();
+    begin(0x6Fu); // MSB-first form of F6h
+    t.Expect(receive_byte() == 0x5Au, "RTC accepts MSB-first commands");
+    end();
+    begin(0xA6u); // read date and time
+    const uint8_t year = receive_byte();
+    const uint8_t month = receive_byte();
+    const uint8_t day = receive_byte();
+    end();
+    auto valid_bcd = [](uint8_t value, uint8_t low, uint8_t high) {
+        return (value & 0x0Fu) <= 9u && value >= low && value <= high;
+    };
+    t.Expect(valid_bcd(year, 0x00u, 0x99u) && valid_bcd(month, 0x01u, 0x12u) && valid_bcd(day, 0x01u, 0x31u),
+        "RTC date reads as valid BCD");
+}
+
+// Two consoles on one in-process link: frames reach the other, directed frames get their ACK.
+void TestIndsWifiLink(TestContext& t) {
+    using emugbds::inds::MacAddress;
+    using emugbds::inds::Wifi;
+    using emugbds::inds::WifiPacket;
+    struct Hub {
+        std::array<std::vector<WifiPacket>, 2> inbox{};
+        std::array<MacAddress, 2> macs{};
+        std::array<bool, 2> present{};
+    } hub;
+    struct Endpoint final : emugbds::inds::WifiLink {
+        Hub* hub = nullptr;
+        size_t self = 0;
+        void Exchange(const MacAddress& mac, std::vector<WifiPacket>& sent, std::vector<WifiPacket>& received,
+                      std::vector<MacAddress>& peers) override {
+            hub->macs[self] = mac;
+            hub->present[self] = true;
+            const size_t other = 1u - self;
+            hub->inbox[other].insert(hub->inbox[other].end(), sent.begin(), sent.end());
+            received = std::move(hub->inbox[self]);
+            hub->inbox[self].clear();
+            peers.clear();
+            if (hub->present[other]) {
+                peers.push_back(hub->macs[other]);
+            }
+        }
+        void Leave() override { hub->present[self] = false; }
+    };
+    std::array<Wifi, 2> consoles;
+    std::array<Endpoint, 2> links;
+    for (size_t i = 0u; i < 2u; ++i) {
+        links[i].hub = &hub;
+        links[i].self = i;
+        consoles[i].Reset();
+        consoles[i].set_link(&links[i]);
+    }
+    const auto w16 = [&](Wifi& wifi, uint32_t offset, uint16_t value) {
+        const bool high = (offset & 2u) != 0u;
+        wifi.WriteWord(offset & ~3u, static_cast<uint32_t>(value) << (high ? 16u : 0u), high ? 0xFFFF0000u : 0x0000FFFFu);
+    };
+    const auto r16 = [&](Wifi& wifi, uint32_t offset) {
+        return static_cast<uint16_t>(wifi.ReadWord(offset & ~3u) >> ((offset & 2u) != 0u ? 16u : 0u));
+    };
+    const auto run = [&](uint32_t us) { // both consoles side by side, in small steps
+        for (uint32_t done = 0u; done < us; done += 32u) {
+            consoles[0].Advance(32u * 34u);
+            consoles[1].Advance(32u * 34u);
+        }
+    };
+    for (size_t i = 0u; i < 2u; ++i) {
+        Wifi& wifi = consoles[i];
+        w16(wifi, 0x8018u, 0x0900u);                         // MAC 00:09:BF:00:00:0n
+        w16(wifi, 0x801Au, 0x00BFu);
+        w16(wifi, 0x801Cu, static_cast<uint16_t>((i + 1u) << 8u));
+        w16(wifi, 0x8036u, 0u);
+        w16(wifi, 0x8040u, 0x8000u);                         // powered at once
+        w16(wifi, 0x8004u, 1u);
+        w16(wifi, 0x8050u, 0x4C00u);
+        w16(wifi, 0x8052u, 0x5F60u);
+        w16(wifi, 0x8056u, 0x0600u);
+        w16(wifi, 0x805Au, 0x0600u);
+        w16(wifi, 0x80D0u, 0x0401u);
+        w16(wifi, 0x8030u, 0x8001u);
+    }
+    run(600u); // both join the air
+    const auto send = [&](const std::array<uint8_t, 6>& to) {
+        Wifi& wifi = consoles[0];
+        const uint16_t header[6] = {0u, 0u, 0u, 0u, 0x0014u, 32u};
+        for (uint32_t i = 0u; i < 6u; ++i) {
+            w16(wifi, 0x4000u + i * 2u, header[i]);
+        }
+        std::array<uint8_t, 28> ieee{0x08, 0x00, 0, 0};
+        std::copy(to.begin(), to.end(), ieee.begin() + 4);
+        for (uint32_t i = 0u; i < 28u; i += 2u) {
+            w16(wifi, 0x400Cu + i, static_cast<uint16_t>(ieee[i] | (ieee[i + 1u] << 8u)));
+        }
+        w16(wifi, 0x802Cu, 0x0701u);
+        w16(wifi, 0x80A0u, 0x8000u);
+        w16(wifi, 0x80AEu, 0x0001u);
+        run(1500u);
+    };
+    send({0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF});
+    t.Expect(r16(consoles[1], 0x8054u) != 0x0600u, "a broadcast reaches the other console");
+    const uint16_t after_broadcast = r16(consoles[1], 0x8054u);
+    send({0x00, 0x09, 0xBF, 0x00, 0x00, 0x02});
+    t.Expect(r16(consoles[0], 0x4000u) == 0x0001u && r16(consoles[0], 0x81C0u) == 0u,
+        "a frame to the other console is ACKed");
+    t.Expect(r16(consoles[1], 0x8054u) != after_broadcast, "and arrives there");
+    send({0x00, 0x09, 0xBF, 0x00, 0x00, 0x07});
+    t.Expect(r16(consoles[0], 0x4000u) == 0x0003u, "a frame to a console that is not there fails");
+
+    // Multiplay: console 0 sends a CMD naming slave 1; console 1 (W_AID_LOW = 1) answers from REPLY1.
+    const auto put = [&](Wifi& wifi, uint32_t at, std::initializer_list<uint16_t> halves) {
+        for (const uint16_t half : halves) {
+            w16(wifi, at, half);
+            at += 2u;
+        }
+    };
+    put(consoles[0], 0x4200u, {0u, 0u, 0u, 0u, 0x0014u, 34u,                 // TX header: 2 Mbit/s, 30 bytes + FCS
+                               0x0228u, 0u, 0x0903u, 0x00BFu, 0x0000u,       // CMD to 03:09:BF:00:00:00
+                               0u, 0u, 0u, 0u, 0u, 0u, 0u, 0x03E6u, 0x0002u, 0x1100u});
+    put(consoles[1], 0x4400u, {0u, 0u, 0u, 0u, 0x0014u, 32u,                 // the reply, to the host's MAC
+                               0x0118u, 0u, 0x0900u, 0x00BFu, 0x0100u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0x0000u, 0x0000u});
+    w16(consoles[1], 0x8028u, 1u);
+    w16(consoles[1], 0x8094u, 0x8200u);
+    const uint16_t slave_rx = r16(consoles[1], 0x8054u);
+    w16(consoles[0], 0x8010u, 0xFFFFu);
+    w16(consoles[0], 0x8118u, 1000u);                    // W_CMD_COUNT running
+    w16(consoles[0], 0x80EEu, 1u);
+    w16(consoles[0], 0x8090u, 0x8100u);
+    w16(consoles[0], 0x80AEu, 0x0002u);
+    run(3000u);
+    t.Expect(r16(consoles[0], 0x4200u) == 0x0001u && (r16(consoles[0], 0x8010u) & 0x1000u) != 0u,
+        "the host's CMD ends with every slave replied, and IRQ12");
+    t.Expect((r16(consoles[1], 0x4404u) & 0xFFu) == 1u && r16(consoles[1], 0x8098u) == 0x8200u,
+        "the slave sent REPLY1 (moved to REPLY2, TXHDR[4] counted)");
+    t.Expect(((r16(consoles[1], 0x8054u) - slave_rx) & 0x0FFFu) == 42u,
+        "the slave heard the CMD once, then the CMD ACK");
+    // W_CMD_COUNT running out at any moment (also while the CMD ACK is on the air) ends the CMD once.
+    bool single_ack = true;
+    for (uint16_t count = 30u; count <= 120u; ++count) {
+        w16(consoles[0], 0x4000u, 0xABCDu); // nothing writes here
+        w16(consoles[1], 0x8094u, 0x8200u);
+        w16(consoles[0], 0x8118u, count);
+        w16(consoles[0], 0x8090u, 0x8100u);
+        w16(consoles[0], 0x80AEu, 0x0002u);
+        run(2500u);
+        single_ack = single_ack && r16(consoles[0], 0x4000u) == 0xABCDu && (r16(consoles[0], 0x8090u) & 0x8000u) == 0u;
+    }
+    t.Expect(single_ack, "a CMD gets one CMD ACK, however its time runs out");
+
+    // Sequence numbers (GBATEK "DS Wifi Multiplay Master/Slave"): the CMD and its ACK use one each,
+    // and a reply from REPLY2 carries W_TX_SEQNO.
+    const uint16_t host_sequence = r16(consoles[0], 0x8210u);
+    w16(consoles[1], 0x8094u, 0x8200u);
+    w16(consoles[0], 0x8118u, 1000u);
+    w16(consoles[0], 0x8090u, 0x8100u);
+    w16(consoles[0], 0x80AEu, 0x0002u);
+    run(3000u);
+    t.Expect(r16(consoles[0], 0x8210u) == ((host_sequence + 2u) & 0x0FFFu), "the CMD and its ACK advance W_TX_SEQNO by two");
+    t.Expect(r16(consoles[1], 0x4400u + 12u + 22u) == static_cast<uint16_t>(r16(consoles[1], 0x8210u) << 4u),
+        "a reply carries W_TX_SEQNO");
+
+    // Channels: with the firmware's table, a frame only reaches a console tuned to the same channel.
+    std::vector<uint8_t> firmware(0x200u, 0u);
+    firmware[0x40u] = 2u;
+    const auto table_entry = [&](uint32_t at, uint32_t value) {
+        firmware[at] = static_cast<uint8_t>(value);
+        firmware[at + 1u] = static_cast<uint8_t>(value >> 8u);
+        firmware[at + 2u] = static_cast<uint8_t>(value >> 16u);
+    };
+    for (uint32_t ch = 0u; ch < 14u; ++ch) {
+        table_entry(0xF2u + ch * 6u, (5u << 18u) | (0x1000u + ch));
+        table_entry(0xF5u + ch * 6u, (6u << 18u) | (0x2000u + ch));
+    }
+    const auto tune = [&](Wifi& wifi, uint32_t channel) {
+        for (const uint32_t index : {5u, 6u}) {
+            w16(wifi, 0x817Eu, static_cast<uint16_t>((index == 5u ? 0x1000u : 0x2000u) + channel - 1u));
+            w16(wifi, 0x817Cu, static_cast<uint16_t>(index << 2u));
+        }
+    };
+    for (Wifi& wifi : consoles) {
+        t.Expect(wifi.Channel() == 0u, "no table: the channel is unknown");
+        wifi.LoadChannelTable(firmware);
+    }
+    tune(consoles[0], 1u);
+    tune(consoles[1], 7u);
+    t.Expect(consoles[0].Channel() == 1u && consoles[1].Channel() == 7u, "the channel reads back from RF[5] and RF[6]");
+    uint16_t heard = r16(consoles[1], 0x8054u);
+    w16(consoles[1], 0x805Au, heard); // the RX buffer read to the end: room for what follows
+    send({0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF});
+    t.Expect(r16(consoles[1], 0x8054u) == heard, "a frame on another channel is not heard");
+    tune(consoles[1], 1u);
+    send({0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF});
+    t.Expect(r16(consoles[1], 0x8054u) != heard, "a frame on the same channel is");
+    consoles[0].LoadChannelTable(std::vector<uint8_t>(0x200u, 0u));
+    t.Expect(consoles[0].Channel() == 0u, "a blank table leaves the channel unknown");
+}
+
+// Wifi hardware (GBATEK "DS Wifi"): IRQs, transmits, the RX buffer, timers, power.
+void TestIndsWifi(TestContext& t) {
+    emugbds::inds::Wifi wifi;
+    wifi.Reset();
+    constexpr uint32_t kRegs = 0x8000u; // 4808000h
+    const auto w16 = [&](uint32_t offset, uint16_t value) {
+        const bool high = (offset & 2u) != 0u;
+        wifi.WriteWord(offset & ~3u, static_cast<uint32_t>(value) << (high ? 16u : 0u), high ? 0xFFFF0000u : 0x0000FFFFu);
+    };
+    const auto r16 = [&](uint32_t offset) {
+        return static_cast<uint16_t>(wifi.ReadWord(offset & ~3u) >> ((offset & 2u) != 0u ? 16u : 0u));
+    };
+    const auto reg = [&](uint32_t r) { return kRegs + r; };
+    const auto microseconds = [&](uint32_t us) { wifi.Advance(us * 34u); };
+    t.Expect(r16(reg(0x000u)) == 0x1440u && r16(reg(0x03Cu)) == 0x0200u && r16(reg(0x052u)) == 0x4800u,
+        "wifi registers start at their power-on values");
+    const uint16_t random1 = r16(reg(0x044u));
+    microseconds(10u);
+    const uint16_t random2 = r16(reg(0x044u));
+    t.Expect(random2 <= 0x7FFu && random1 != r16(reg(0x044u)), "W_RANDOM is an 11-bit value that keeps changing");
+
+    // IRQs reach IF.Bit24 only when (W_IF AND W_IE) turns non-zero.
+    w16(reg(0x012u), 0x4000u);
+    w16(reg(0x21Cu), 0x4000u);
+    t.Expect(wifi.ConsumeIrq() && !wifi.ConsumeIrq(), "a wifi IRQ is raised once");
+    w16(reg(0x21Cu), 0x4000u);
+    t.Expect(!wifi.ConsumeIrq(), "no new IRQ while (W_IF AND W_IE) stays non-zero");
+    w16(reg(0x010u), 0x4000u);
+    w16(reg(0x21Cu), 0x4000u);
+    t.Expect(wifi.ConsumeIrq(), "after acknowledging, the next one is raised again");
+    w16(reg(0x010u), 0xFFFFu);
+    w16(reg(0x012u), 0u);
+
+    // Power up: a queued enable completes with IRQ11.
+    w16(reg(0x036u), 0u);
+    w16(reg(0x004u), 1u);
+    w16(reg(0x03Cu), 2u);
+    microseconds(1100u);
+    t.Expect((r16(reg(0x03Cu)) & 0x0200u) == 0u && (r16(reg(0x010u)) & 0x0800u) != 0u, "power-up ends with the wakeup IRQ");
+    w16(reg(0x010u), 0xFFFFu);
+
+    // A broadcast from LOC1: 2 Mbit/s, 24-byte IEEE header + 4-byte body + FCS = 32 bytes.
+    const auto frame_at = [&](uint32_t address, uint8_t first_address_byte) {
+        const uint16_t header[6] = {0u, 0u, 0u, 0u, 0x0014u, 32u};
+        for (uint32_t i = 0u; i < 6u; ++i) {
+            w16(0x4000u + address + i * 2u, header[i]);
+        }
+        const uint8_t ieee[28] = {0x08, 0x00, 0, 0, first_address_byte, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+                                  0x00, 0x09, 0xBF, 1, 2, 3, 0x00, 0x09, 0xBF, 1, 2, 3, 0, 0, 0xDE, 0xAD, 0xBE, 0xEF};
+        for (uint32_t i = 0u; i < 28u; i += 2u) {
+            w16(0x4000u + address + 12u + i, static_cast<uint16_t>(ieee[i] | (ieee[i + 1u] << 8u)));
+        }
+    };
+    frame_at(0x000u, 0xFFu);
+    w16(reg(0x02Cu), 0x0707u);
+    w16(reg(0x0A0u), 0x8000u);       // LOC1 = halfword 0, requested
+    w16(reg(0x0AEu), 0x0001u);       // W_TXREQ_SET LOC1
+    t.Expect((r16(reg(0x0B6u)) & 1u) != 0u, "W_TXBUSY shows LOC1 while it is sent");
+    microseconds(400u);               // 192 us preamble + 128 us data
+    t.Expect((r16(reg(0x010u)) & 0x0082u) == 0x0082u, "a transmit raises TX start and TX done");
+    t.Expect(r16(0x4000u) == 0x0001u && (r16(reg(0x0A0u)) & 0x8000u) == 0u && r16(reg(0x0B8u)) == 0x0001u,
+        "a broadcast passes: TXHDR status okay, LOC1 released, W_TXSTAT done");
+    t.Expect(r16(0x4000u + 12u + 22u) == 0x0000u && r16(reg(0x210u)) == 1u, "the sequence number goes in and advances");
+    const auto sent = wifi.TakeTransmitted();
+    t.Expect(sent.size() == 1u && sent[0].size() == 28u && sent[0][24] == 0xDEu, "the frame leaves without its FCS");
+    w16(reg(0x010u), 0xFFFFu);
+
+    // A frame to one console: no ACK, so the initial try plus two retries fail.
+    frame_at(0x100u, 0x00u);
+    w16(reg(0x02Cu), 0x0702u);
+    w16(reg(0x0A4u), 0x8080u);       // LOC2 = halfword 80h
+    w16(reg(0x0AEu), 0x0004u);
+    microseconds(1200u);
+    t.Expect(r16(0x4100u) == 0x0003u && (r16(reg(0x0B8u)) & 0x3003u) == 0x1003u, "a directed frame fails without its ACK");
+    t.Expect(r16(reg(0x1C0u)) == 3u && r16(reg(0x1C0u)) == 0u, "each try counts a transmit error (read to clear)");
+    t.Expect(wifi.TakeTransmitted().size() == 3u, "the retries go out too");
+    w16(reg(0x010u), 0xFFFFu);
+    // Cancelling a failing frame's request mid-air: no retry, and the slot is released.
+    w16(reg(0x02Cu), 0x0707u);
+    w16(reg(0x0A4u), 0x8080u);
+    w16(reg(0x0AEu), 0x0004u);
+    microseconds(250u);              // on the air
+    w16(reg(0x0ACu), 0x0004u);       // W_TXREQ_RESET LOC2
+    microseconds(400u);
+    t.Expect((r16(reg(0x0B6u)) & 0x0004u) == 0u && r16(0x4100u) == 0x0003u && wifi.TakeTransmitted().size() == 1u,
+        "a cancelled retry releases its slot as failed");
+    r16(reg(0x1C0u));
+    w16(reg(0x010u), 0xFFFFu);
+
+    // Receive into the circular buffer at 4C00h-5F60h, then read it back through W_RXBUF_RD_DATA.
+    w16(reg(0x050u), 0x4C00u);
+    w16(reg(0x052u), 0x5F60u);
+    w16(reg(0x056u), 0x0600u);
+    w16(reg(0x05Au), 0x0600u);
+    w16(reg(0x0D0u), 0x0401u);       // accept broadcasts from any BSS
+    w16(reg(0x030u), 0x8001u);       // enable, latch the write cursor
+    std::vector<uint8_t> frame(30u);
+    frame[0] = 0x80u;                 // beacon
+    for (uint32_t i = 4u; i < 10u; ++i) {
+        frame[i] = 0xFFu;
+    }
+    frame[29] = 0x77u;
+    t.Expect(wifi.Receive(frame, 20u), "a broadcast frame is received");
+    t.Expect(r16(reg(0x054u)) == 0x0600u + (12u + 32u) / 2u, "W_RXBUF_WRCSR moves past the 4-byte-aligned frame");
+    t.Expect((r16(reg(0x010u)) & 0x0041u) == 0x0041u, "receiving raises RX start and RX done");
+    w16(reg(0x058u), 0x0C00u);
+    const uint16_t flags = r16(reg(0x060u));
+    r16(reg(0x060u));
+    r16(reg(0x060u));
+    const uint16_t rate = r16(reg(0x060u));
+    const uint16_t length = r16(reg(0x060u));
+    t.Expect((flags & 0x000Fu) == 1u && rate == 20u && length == 30u, "the RX header describes the beacon");
+    w16(reg(0x058u), 0x0C00u + 12u + 28u);
+    t.Expect(r16(reg(0x060u)) == 0x7700u, "the frame body follows the RX header");
+    // A gap displacement far past the end still wraps into the ring.
+    w16(reg(0x062u), 0x0C02u);
+    w16(reg(0x064u), 0x0FFFu);
+    w16(reg(0x058u), 0x0C00u);
+    r16(reg(0x060u));
+    const uint16_t cursor = r16(reg(0x058u));
+    t.Expect(cursor >= 0x0C00u && cursor < 0x1F60u, "the read cursor stays inside the RX ring");
+    w16(reg(0x062u), 0u);
+    w16(reg(0x064u), 0u);
+
+    // Timers: with a 2 ms beacon interval and 200h us pre-beacon, IRQ15 comes before IRQ14.
+    w16(reg(0x010u), 0xFFFFu);
+    w16(reg(0x08Cu), 2u);            // W_BEACONINT
+    w16(reg(0x11Cu), 2u);            // W_BEACON_COUNT
+    w16(reg(0x110u), 0x0200u);       // W_PRE_BEACON
+    w16(reg(0x0EAu), 1u);            // compare (IRQ14/15) on
+    w16(reg(0x0E8u), 1u);            // microsecond counter on
+    microseconds(1600u);
+    t.Expect((r16(reg(0x010u)) & 0xC000u) == 0x8000u, "the pre-beacon IRQ comes first");
+    microseconds(600u);
+    t.Expect((r16(reg(0x010u)) & 0x4000u) != 0u && r16(reg(0x11Cu)) == 2u, "then the beacon IRQ, reloading W_BEACON_COUNT");
+    t.Expect(r16(reg(0x0F8u)) != 0u, "W_US_COUNT runs");
+}
+
+// Microphone: the touchscreen controller's AUX input (channel 6), GBATEK "DS Touch Screen Controller".
+void TestIndsMicrophone(TestContext& t) {
+    emugbds::inds::MemoryBus bus;
+    auto& arm7 = bus.arm7();
+    const auto exchange = [&](uint16_t spicnt, uint8_t out) {
+        arm7.Write16(0x040001C0u, spicnt);
+        arm7.Write16(0x040001C2u, out);
+        return static_cast<uint8_t>(arm7.Read16(0x040001C2u));
+    };
+    constexpr uint16_t kTouchHold = 0x8000u | 0x0200u | 0x0800u;
+    const auto convert = [&](uint8_t control, bool eight_bit) {
+        exchange(kTouchHold, control);
+        const uint8_t high = exchange(kTouchHold, 0u);
+        const uint8_t low = exchange(0x8000u | 0x0200u, 0u);
+        return eight_bit ? static_cast<uint16_t>((high << 1u) | (low >> 7u)) : static_cast<uint16_t>((high << 5u) | (low >> 3u));
+    };
+    constexpr uint8_t kAux12 = 0xE4u; // start, channel 6, 12-bit, single-ended
+    constexpr uint8_t kAux8 = 0xECu;  // the same in 8-bit mode
+    t.Expect(convert(kAux12, false) == 0x800u && convert(kAux8, true) == 0x80u, "a silent microphone reads mid-scale");
+    const int16_t loud[2] = {16000, -16000};
+    bus.io().spi().PushMicrophoneSamples(loud, 2u);
+    t.Expect(convert(kAux12, false) == 0xBE8u, "a microphone sample reads as an offset from mid-scale");
+    t.Expect(convert(kAux8, true) == 0x41u, "8-bit conversions take the top 8 bits");
+    t.Expect(convert(kAux12, false) == 0x800u, "after the samples run out the microphone is silent");
+    bus.io().spi().SetMicrophoneBlow(true);
+    int loud_reads = 0;
+    for (int i = 0; i < 16; ++i) {
+        const int value = convert(kAux12, false);
+        loud_reads += (value < 0x400 || value > 0xC00) ? 1 : 0;
+    }
+    t.Expect(loud_reads == 16, "blowing gives loud readings");
+}
+
+void TestIndsDefaultFirmware(TestContext& t) {
+    const auto dir = MakeTempRoot() / "inds-default-firmware";
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir);
+
+    const auto read16 = [](const std::vector<uint8_t>& buf, size_t at) -> uint16_t {
+        return static_cast<uint16_t>(buf[at] | (buf[at + 1u] << 8u));
+    };
+    const auto crc16 = [](uint16_t init, const uint8_t* data, size_t len) -> uint16_t {
+        uint32_t crc = init;
+        for (size_t i = 0u; i < len; ++i) {
+            crc ^= data[i];
+            for (int bit = 0; bit < 8; ++bit) {
+                crc = (crc >> 1u) ^ ((crc & 1u) != 0u ? 0xA001u : 0u);
+            }
+        }
+        return static_cast<uint16_t>(crc);
+    };
+
+    const auto nds = dir / "boot.nds";
+    const uint32_t spin = EncodeBranchRelativeWords(-2);
+    WriteFile(nds, BuildDualCpuNdsRom({spin}, {spin}));
+
+    emugbds::inds::Core core;
+    std::string error;
+    t.Expect(core.Configure(std::nullopt, std::nullopt, std::nullopt, emugbds::core::DsBootMode::Direct, false, error) &&
+             core.Initialize(error) && core.LoadPrimaryRom(nds, error),
+        "inds core direct-boots with no BIOS or firmware file");
+
+    const auto& bus = core.memory();
+    const auto& fw = bus.firmware_image();
+    t.Expect(!bus.HasFirmware(), "built-in firmware does not masquerade as a real firmware dump");
+    t.Expect(bus.firmware_save_path().empty(), "built-in firmware has no on-disk save path");
+    t.Expect(fw.size() == emugbds::inds::kDefaultFirmwareSize, "built-in firmware is 256 KiB");
+    t.Expect(static_cast<uint32_t>(read16(fw, 0x20u)) * 8u == 0x3FE00u, "header [020h]*8 points to user settings at 3FE00h");
+
+    // Wifi calibration CRC16 (init 0000h over [02Ch..02Ch+config_length)).
+    const uint16_t cfg_len = read16(fw, 0x2Cu);
+    t.Expect(cfg_len == 0x0138u, "wifi config length is 0138h");
+    t.Expect(read16(fw, 0x2Au) == crc16(0x0000u, &fw[0x2Cu], cfg_len),
+        "wifi calibration CRC16 matches GBATEK (initial 0)");
+    t.Expect(fw[0x40u] == 2u && fw[0x41u] == 0x18u && fw[0x42u] == 0x0Cu,
+        "wifi calibration uses Type2 RF9008 configuration");
+    t.Expect((fw[0x36u] & 1u) == 0u && (fw[0x36u] | fw[0x37u] | fw[0x38u] | fw[0x39u] | fw[0x3Au] | fw[0x3Bu]) != 0u,
+        "wifi calibration has a valid unicast MAC address");
+
+    // Three Wifi AP slots: not configured (E7h=FFh, EFh=00h) with valid CRC16 (init 0000h over 00h..FDh).
+    for (size_t base : {size_t{0x3FA00u}, size_t{0x3FB00u}, size_t{0x3FC00u}}) {
+        t.Expect(fw[base + 0xE7u] == 0xFFu && fw[base + 0xEFu] == 0x00u,
+            "wifi AP slot is marked not configured per GBATEK");
+        t.Expect(read16(fw, base + 0xFEu) == crc16(0x0000u, &fw[base], 0xFEu),
+            "wifi AP slot CRC16 matches GBATEK (initial 0)");
+    }
+
+    // Two User Settings copies: valid CRC16 (init FFFFh over 00h..6Fh), counters 0 and 1,
+    // nickname "emuGBDS", English, valid colour and birthday.
+    for (size_t base : {size_t{0x3FE00u}, size_t{0x3FF00u}}) {
+        t.Expect(read16(fw, base + 0x00u) == 5u, "user settings version is 5");
+        t.Expect(fw[base + 0x02u] <= 15u, "user settings favorite colour is in 0..15");
+        t.Expect(fw[base + 0x03u] >= 1u && fw[base + 0x03u] <= 12u && fw[base + 0x04u] >= 1u && fw[base + 0x04u] <= 31u,
+            "user settings birthday is valid");
+        t.Expect(read16(fw, base + 0x1Au) == 7u, "user settings nickname length is 7");
+        std::string nick;
+        for (size_t i = 0u; i < 7u; ++i) {
+            nick.push_back(static_cast<char>(read16(fw, base + 0x06u + i * 2u)));
+        }
+        t.Expect(nick == "emuGBDS", "user settings nickname is emuGBDS");
+        t.Expect((read16(fw, base + 0x64u) & 7u) == 1u, "user settings language is English");
+        t.Expect(read16(fw, base + 0x72u) == crc16(0xFFFFu, &fw[base], 0x70u),
+            "user settings CRC16 matches GBATEK (initial FFFFh)");
+    }
+    const uint16_t count0 = read16(fw, 0x3FE70u);
+    const uint16_t count1 = read16(fw, 0x3FF70u);
+    t.Expect(((count1 - count0) & 0x7Fu) == 1u, "user settings copy 1 has update counter count0 + 1");
+
+    // Direct boot copies current user settings to 027FFC80h and records flash address at 027FF868h.
+    bool ram_matches = true;
+    for (uint32_t i = 0u; i < 0x70u; ++i) {
+        if (bus.DebugRead8(false, 0x027FFC80u + i) != fw[0x3FF00u + i]) {
+            ram_matches = false;
+            break;
+        }
+    }
+    t.Expect(ram_matches, "direct boot copies built-in user settings to 027FFC80h");
+    const uint32_t ram_user_addr =
+        static_cast<uint32_t>(bus.DebugRead8(true, 0x027FF868u)) |
+        (static_cast<uint32_t>(bus.DebugRead8(true, 0x027FF869u)) << 8u) |
+        (static_cast<uint32_t>(bus.DebugRead8(true, 0x027FF86Au)) << 16u) |
+        (static_cast<uint32_t>(bus.DebugRead8(true, 0x027FF86Bu)) << 24u);
+    t.Expect(ram_user_addr == 0x3FE00u, "direct boot writes user settings flash offset to 027FF868h");
+
+    // Touch calibration maps every pixel 1:1 through SetTouch and stays in valid 12-bit ADC range.
+    auto& arm7 = const_cast<emugbds::inds::MemoryBus&>(bus).arm7();
+    auto read_touch_adc = [&](uint8_t control) -> uint16_t {
+        auto exchange = [&](uint16_t spicnt, uint8_t out) {
+            arm7.Write16(0x040001C0u, spicnt);
+            arm7.Write16(0x040001C2u, out);
+            return static_cast<uint8_t>(arm7.Read16(0x040001C2u));
+        };
+        constexpr uint16_t kTouchHold = 0x8000u | 0x0200u | 0x0800u;
+        exchange(kTouchHold, control);
+        const uint8_t high = exchange(kTouchHold, 0u);
+        const uint8_t low = exchange(0x8000u | 0x0200u, 0u);
+        return static_cast<uint16_t>((high << 5u) | (low >> 3u));
+    };
+    const int32_t adc1_x = read16(fw, 0x3FF58u);
+    const int32_t adc1_y = read16(fw, 0x3FF5Au);
+    const int32_t scr1_x = fw[0x3FF5Cu];
+    const int32_t scr1_y = fw[0x3FF5Du];
+    const int32_t adc2_x = read16(fw, 0x3FF5Eu);
+    const int32_t adc2_y = read16(fw, 0x3FF60u);
+    const int32_t scr2_x = fw[0x3FF62u];
+    const int32_t scr2_y = fw[0x3FF63u];
+    bool touch_ok = true;
+    for (const auto& [px, py] : std::array<std::pair<uint32_t, uint32_t>, 5>{{{0u, 0u}, {32u, 24u}, {128u, 96u}, {224u, 168u}, {255u, 191u}}}) {
+        core.SetTouch(true, px, py);
+        const int32_t ax = read_touch_adc(0xD1u);
+        const int32_t ay = read_touch_adc(0x91u);
+        const int32_t rx = (ax - adc1_x) * (scr2_x - scr1_x) / (adc2_x - adc1_x) + scr1_x;
+        const int32_t ry = (ay - adc1_y) * (scr2_y - scr1_y) / (adc2_y - adc1_y) + scr1_y;
+        if (ax <= 0 || ax >= 4095 || ay <= 0 || ay >= 4095 || rx != static_cast<int32_t>(px) || ry != static_cast<int32_t>(py)) {
+            touch_ok = false;
+        }
+    }
+    t.Expect(touch_ok, "built-in touch calibration maps pixels 1:1 across the screen");
+
+    // Wifi channel table loaded from built-in firmware: tuning RF[5]/RF[6] selects channels 1..14.
+    auto& mutable_bus = const_cast<emugbds::inds::MemoryBus&>(bus);
+    auto& wifi = mutable_bus.io().wifi();
+    wifi.WriteWord(0x04808184u, fw[0x41u] & 0x3Fu, 0xFFFFu); // W_RF_CNT: Type2 24-bit
+    bool channels_ok = true;
+    for (uint32_t ch = 1u; ch <= 14u; ++ch) {
+        const size_t at = 0xF2u + (ch - 1u) * 6u;
+        for (size_t k = 0u; k < 2u; ++k) {
+            const uint32_t v = fw[at + k * 3u] | (fw[at + k * 3u + 1u] << 8u) | (fw[at + k * 3u + 2u] << 16u);
+            wifi.WriteWord(0x0480817Eu, v & 0xFFFFu, 0xFFFFu);
+            wifi.WriteWord(0x0480817Cu, (v >> 16u) & 0xFFu, 0xFFFFu);
+        }
+        if (wifi.Channel() != ch) {
+            channels_ok = false;
+        }
+    }
+    t.Expect(channels_ok, "wifi channel table from built-in firmware tunes all 14 channels");
+
+    // SPI MAC delta patching still recomputes a valid wifi config CRC on the built-in image.
+    mutable_bus.io().spi().set_mac_delta(3u);
+    auto spi_read = [&](uint32_t addr, size_t count) {
+        auto exchange = [&](uint16_t spicnt, uint8_t out) {
+            arm7.Write16(0x040001C0u, spicnt);
+            arm7.Write16(0x040001C2u, out);
+            return static_cast<uint8_t>(arm7.Read16(0x040001C2u));
+        };
+        constexpr uint16_t kHold = 0x8000u | 0x0100u | 0x0800u;
+        constexpr uint16_t kLast = 0x8000u | 0x0100u;
+        exchange(kHold, 0x03u);
+        exchange(kHold, static_cast<uint8_t>(addr >> 16u));
+        exchange(kHold, static_cast<uint8_t>(addr >> 8u));
+        exchange(kHold, static_cast<uint8_t>(addr));
+        std::vector<uint8_t> out(count);
+        for (size_t i = 0u; i < count; ++i) {
+            out[i] = exchange(i + 1u == count ? kLast : kHold, 0u);
+        }
+        return out;
+    };
+    const std::vector<uint8_t> patched = spi_read(0x2Au, 2u + cfg_len);
+    const uint16_t patched_crc = static_cast<uint16_t>(patched[0] | (patched[1] << 8u));
+    t.Expect(patched[2u + (0x3Bu - 0x2Cu)] == static_cast<uint8_t>(fw[0x3Bu] + 3u),
+        "SPI MAC delta offsets the built-in MAC address");
+    t.Expect(patched_crc == crc16(0x0000u, &patched[2], cfg_len),
+        "SPI MAC delta recomputes the built-in wifi config CRC16");
+
+    // Writes to the built-in firmware stay in memory; FlushSave creates no firmware .sav on disk.
+    t.Expect(core.FlushSave(error), "FlushSave succeeds with built-in firmware");
+    bool any_fw_sav = false;
+    for (const auto& entry : std::filesystem::directory_iterator(dir)) {
+        if (entry.path().filename().string().find("firmware") != std::string::npos) {
+            any_fw_sav = true;
+        }
+    }
+    t.Expect(!any_fw_sav, "built-in firmware never writes a firmware .sav to disk");
+
+    std::filesystem::remove_all(dir);
+}
+
+} // namespace
+
+std::vector<NamedTest> DsDevicesTests() {
+    return {
+        {"inds_default_firmware", &TestIndsDefaultFirmware},
+        {"inds_empty_card_slot", &TestIndsEmptyCardSlot},
+        {"inds_spi_devices", &TestIndsSpiDevices},
+        {"inds_cartridge_reads", &TestIndsCartridgeReads},
+        {"inds_card_key1_boot", &TestIndsCardKey1Boot},
+        {"inds_microphone", &TestIndsMicrophone},
+        {"inds_wifi", &TestIndsWifi},
+        {"inds_wifi_link", &TestIndsWifiLink},
+        {"inds_backup_memory", &TestIndsBackupMemory},
+        {"inds_card_infrared", &TestIndsCardInfrared},
+        {"inds_geometry_and_wifi_stubs", &TestIndsGeometryAndWifiStubs},
+        {"inds_sound", &TestIndsSound},
+        {"inds_slot2_cartridge", &TestIndsSlot2Cartridge},
+        {"inds_math_unit", &TestIndsMathUnit},
+        {"inds_rtc", &TestIndsRtc},
+    };
+}
+
+} // namespace emugbds::tests

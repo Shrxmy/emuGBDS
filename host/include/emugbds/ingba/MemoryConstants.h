@@ -32,13 +32,13 @@ inline constexpr size_t kIwramSize = 0x00008000u;
 inline constexpr size_t kIoSize = 0x00000400u;
 
 inline constexpr uint32_t kKeyInputAddress = 0x04000130u;
+inline constexpr uint32_t kKeyCntAddress = 0x04000132u;
 inline constexpr uint32_t kInterruptEnableAddress = 0x04000200u;
 inline constexpr uint32_t kInterruptFlagAddress = 0x04000202u;
 inline constexpr uint32_t kWaitCntAddress = 0x04000204u;
 inline constexpr uint32_t kInterruptMasterEnableAddress = 0x04000208u;
 inline constexpr uint32_t kIrqCallbackAddress = 0x03007FFCu;
-inline constexpr uint32_t kBiosIrqFlagsMirrorAddress = 0x03FFFFF8u;
-inline constexpr uint32_t kBiosIrqFlagsMirrorIwramAddress = 0x03007FF8u;
+inline constexpr uint32_t kBiosIrqFlagsAddress = 0x03007FF8u; // set by the game's handler, awaited by IntrWait
 inline constexpr uint32_t kPostFlgAddress = 0x04000300u;
 
 inline constexpr std::array<uint32_t, 4u> kDmaBaseAddresses = {
@@ -67,13 +67,6 @@ inline constexpr uint32_t NormalizeVramOffset(uint32_t address) noexcept {
         offset -= 0x00008000u;
     }
     return offset;
-}
-
-inline bool LoadWholeFile(
-    const std::filesystem::path& path,
-    std::vector<uint8_t>& out_bytes,
-    std::string& error) {
-    return core::ReadWholeFile(path, out_bytes, error);
 }
 
 inline uint8_t ReadFromSpan(

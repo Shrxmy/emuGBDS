@@ -5,7 +5,7 @@
 // clocked by a 512 Hz frame sequencer, plus Direct Sound FIFOs A/B, mixed to
 // 32768 Hz stereo. PSG channel levels are averaged over each output sample.
 // shortcut: wave RAM is modelled as two plain banks, not the hardware's shift
-// register, and SOUNDBIAS is assumed to be the default 200h.
+// register, and output is always 32768 Hz (SOUNDBIAS's resolution bits do nothing).
 
 #include <array>
 #include <cstdint>
@@ -22,6 +22,7 @@ inline constexpr uint32_t kPsgLastAddress = 0x04000081u;  // SOUNDCNT_L high byt
 inline constexpr uint32_t kSoundCntLAddress = 0x04000080u;
 inline constexpr uint32_t kSoundCntHAddress = 0x04000082u;
 inline constexpr uint32_t kSoundCntXAddress = 0x04000084u;
+inline constexpr uint32_t kSoundBiasAddress = 0x04000088u;
 inline constexpr uint32_t kWaveRamAddress = 0x04000090u;
 inline constexpr uint32_t kFifoAAddress = 0x040000A0u;
 inline constexpr uint32_t kFifoBAddress = 0x040000A4u;
@@ -40,7 +41,7 @@ public:
     // mask (bit 0 = A, bit 1 = B) of FIFOs that need a DMA refill.
     uint32_t OnTimerOverflow(uint32_t timer, uint16_t soundcnt_h) noexcept;
     // Emits one stereo sample per kCyclesPerSample elapsed cycles.
-    void Advance(uint32_t cycles, uint16_t soundcnt_l, uint16_t soundcnt_h, uint16_t soundcnt_x);
+    void Advance(uint32_t cycles, uint16_t soundcnt_l, uint16_t soundcnt_h, uint16_t soundcnt_x, uint16_t soundbias = 0x0200u);
 
     // A byte written to 4000060h-4000081h (the bus keeps the register copy that reads return).
     void WritePsg(uint32_t address, uint8_t value);
@@ -83,7 +84,7 @@ private:
     void ClockSequencer();
     void SyncPsg();
     void RunPsg(uint32_t cycles);
-    void Mix(uint16_t soundcnt_l, uint16_t soundcnt_h, uint16_t soundcnt_x);
+    void Mix(uint16_t soundcnt_l, uint16_t soundcnt_h, uint16_t soundcnt_x, uint16_t soundbias);
 
     std::array<Fifo, 2u> fifos_{};
     std::array<uint8_t, 0x22u> psg_{}; // 4000060h-4000081h as written

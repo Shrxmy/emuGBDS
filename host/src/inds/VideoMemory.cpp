@@ -190,18 +190,21 @@ uint8_t VideoMemory::Read8(Area area, uint32_t offset) const noexcept {
 }
 
 
-void VideoMemory::CopyArea(Area area, std::vector<uint8_t>& out) const {
+bool VideoMemory::CopyArea(Area area, std::vector<uint8_t>& out) const {
+    static constexpr std::array<uint8_t, kPageSize> kNothing{};
     const uint32_t pages = kAreaPages[static_cast<size_t>(area)];
+    bool changed = false;
     out.resize(static_cast<size_t>(pages) * kPageSize);
     for (uint32_t page = 0u; page < pages; ++page) {
         const uint8_t* base = pages_[static_cast<size_t>(area)][page];
         uint8_t* target = out.data() + static_cast<size_t>(page) * kPageSize;
-        if (base != nullptr) {
-            std::memcpy(target, base, kPageSize);
-        } else {
-            std::memset(target, 0, kPageSize);
+        const uint8_t* source = base != nullptr ? base : kNothing.data();
+        if (std::memcmp(target, source, kPageSize) != 0) {
+            std::memcpy(target, source, kPageSize);
+            changed = true;
         }
     }
+    return changed;
 }
 
 

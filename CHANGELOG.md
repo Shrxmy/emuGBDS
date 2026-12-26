@@ -1,5 +1,98 @@
 # Changelog
 
+## 0.5.0
+
+App
+- Save Vault keeps the previous in-game saves next to each GBA or DS save (five; 1 to 20 in Settings >
+  Saves). The first write per session backs up the previous file. Game > Save backups shows them with
+  date and size, exports them, and restores one after asking. The current save is kept first, damaged
+  backups are refused, and so is a game that is open in another window.
+- GBA games opened in two windows no longer overwrite each other's save, as DS games already did.
+- A save that cannot be written stops the game from closing and is put in `rescued-saves`.
+- Archives, cut-short ROMs and wrong BIOS files are recognized and named, and a game that cannot start
+  leaves the running one alone. A damaged settings file is set aside instead of silently replaced.
+- What went wrong is also written to `emugbds.log`, on this PC only.
+- Frames follow the clock instead of the sound queue alone, so they come more evenly, and a game at
+  normal speed goes before other busy programs. Sound fades at
+  pause and volume changes, and moves on when a device is unplugged.
+- New look: neutral dark and light themes with violet accents, or the one Windows uses, and the Windows
+  interface font. Text and bars follow the screen's scaling (125%, 150%, ...).
+  Four short menus (File, Game, View, Tools), and one Settings window (`Ctrl+,`) in place of the
+  separate dialogs.
+- The start page pairs the crystal logo with pixel cartridges, a rotating greeting,
+  drag-and-drop hints and recent games, which can be pinned or removed and show the time played.
+  Missing files are marked. Idle and paused windows wait for input.
+- DS screens can be swapped (`F8`) and kept apart as by the real hinge, scaling can keep to whole
+  numbers, `F3` shows the speed over the picture, fast-forward can be switched instead of held, and
+  the window opens where it was closed.
+- Shortcuts can be changed in Settings > Controls. `Esc` asks before leaving a running game.
+- On supported internal Windows SSDs, the app maps large ROMs read-only, so only
+  the pages in use need to stay in memory. Other drives retain the buffered loader.
+- A status bar with the system, speed, frame rate and what happened to the battery save. It can be
+  turned off in the View menu.
+- Fullscreen shows only the game. The menu appears when the mouse is at the top edge, and the
+  pointer hides when it is still.
+- 12 save-state slots per game (`F6`, or Game > All save states) with a picture, the time and a
+  name you can give. `F5` and `F7` still use the first slot. Replacing or deleting a state asks
+  first, and loading one still never touches the game's own save file.
+- Settings per game: window size, DS screen layout, sound and controls can each be the game's own
+  or follow the settings for all games (Settings > This game).
+- Game > Close the DS lid.
+- Settings from 0.4.0 carry over, and save states from 0.4.0 load. 0.4.0 cannot load states made
+  by this version.
+
+GBA accuracy
+- The picture is drawn line by line with the registers, palette, VRAM and OBJs as they are at that
+  line, so effects that change windows, the display mode, colours or OBJs mid-screen now show.
+  Also the affine reference points, mosaic, OBJ window and semi-transparent OBJs.
+- Unused memory and write-only registers read back what is left on the bus.
+- Without a BIOS file: interrupts run through a small built-in BIOS, so protected BIOS reads give
+  the right value (jsmolka's BIOS test 003), and CpuFastSet copied eight times too much. Pokemon
+  Emerald and Fire Emblem stayed black without a BIOS file before; both now run.
+- DMA takes bus time, with its real address limits and video capture mode; H-Blank and V-Blank
+  flags change at the right cycle; SOUNDBIAS sets the output level and resolution.
+- Keypad interrupts, which did not exist before.
+
+DS accuracy
+- The ARM9's instruction and data caches are timed: what is already cached is fast, and the rest
+  pays for main memory.
+- The 3D command FIFO has its real size and speed. A full FIFO stops the ARM9 until there is room.
+- Timer reads are exact inside a CPU time slice, and DMA takes time from its CPU.
+- Closing the lid raises its interrupt, and sleep mode really stops the machine until the lid (or
+  another enabled interrupt) wakes it.
+- Sound: channel addition, the two hardware capture bugs, and the hold flag.
+- The keypad interrupt fires when its button combination is completed, not on every key change.
+
+Speed
+- The slowest game in the all-core benchmark exceeded 300 fps on the test PC.
+  See `docs/PERFORMANCE.md` for the measurements and hardware details.
+- When the PC cannot keep up, every other picture at most is left out while the game and its sound go
+  on, and sound slows down with the game (its pitch drops a little) instead of stopping in between.
+  A PC that keeps up shows every picture and plays the sound untouched, as before.
+- A 3D picture whose polygons, textures and settings did not change is not drawn again, and both DS CPUs
+  waiting at once costs less.
+
+Development
+- `emugbds_ui_tests` clicks through the real app in a hidden window: start page, save states, save
+  backups, broken files, shortcuts, screen scaling, per-game settings, themes, migration from 0.4.0.
+- The unit tests are split by subsystem and run side by side (`ctest -j`).
+- `tools/bench.py --max-loss` fails when a build got slower, and `--json` writes a report.
+  `tools/endurance-test.py` and `-DEMUGBDS_LONG_TESTS=ON` watch memory over an hour.
+- `tools/compare-frames.py` compares every game's frames between two builds;
+  `tools/accuracy-test.py --no-bios` runs the test ROMs without a BIOS.
+
+Known issues
+- On battery, Windows Power saver can cause stutter and audio gaps. The final build
+  has been tested on AC and under simulated CPU load. A battery retest is pending.
+- GBA: the picture is drawn a line at a time, so changes in the middle of a line show from the next
+  one. Without a BIOS file, BIOS functions for less common data formats (Huffman, bit unpacking,
+  difference filters) and maths (ArcTan, ObjAffineSet) are missing, so some games need your BIOS.
+- DS: the caches only affect timing. A program that forgets to flush a line still sees fresh data,
+  and cache lockdown and a full write buffer cost nothing.
+- DS: waking from sleep starts at the top of the picture, and the lid opens and closes only from the menu.
+- Dialogs show Latin, Greek and Cyrillic letters; other scripts in file names appear as `?`.
+- DS wireless: DS Download Play and Nintendo Wi-Fi Connection are not supported.
+
 ## 0.4.0
 
 DS wireless

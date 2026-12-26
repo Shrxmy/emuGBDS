@@ -1,0 +1,475 @@
+#include "AppWindow.h"
+
+namespace emugbds::frontend {
+namespace {
+
+constexpr std::array<const char*, 4> kPathLabels = {"GBA BIOS", "DS ARM7 BIOS", "DS ARM9 BIOS", "DS firmware"};
+constexpr std::array<int, 5> kFastForwardSpeeds = {2, 3, 4, 8, 0};
+
+} // namespace
+
+void App::OpenSettings(Page page) {
+    settings_page_ = page;
+    show_settings_ = true;
+    for (int i = 0; i < 4; ++i) {
+        CopyToBuffer(*PathSetting(i), path_edit_[static_cast<size_t>(i)].data(), path_edit_[0].size());
+    }
+}
+
+
+void App::DrawSettingsWindow() {
+    if (!show_settings_) {
+        StopCapturing(); // nothing left on screen asks for a key
+        return;
+    }
+    if (BeginDialog("Settings", &show_settings_, ImVec2(680.0f, 500.0f))) {
+        static constexpr std::array<std::pair<Page, const char*>, 8> kPages = {{
+            {Page::General, "General"}, {Page::Video, "Video"}, {Page::Sound, "Sound"}, {Page::Controls, "Controls"},
+            {Page::Saves, "Saves"}, {Page::Ds, "Nintendo DS"}, {Page::Bios, "BIOS files"}, {Page::Game, "This game"}}};
+        if (game_key_.empty() && settings_page_ == Page::Game) {
+            settings_page_ = Page::General;
+        }
+        ImGui::BeginChild("##pages", ImVec2(Px(130.0f), 0.0f));
+        for (const auto& [page, name] : kPages) {
+            if (page == Page::Game) {
+                ImGui::Separator();
+                ImGui::BeginDisabled(game_key_.empty());
+            }
+            if (ImGui::Selectable(name, settings_page_ == page)) {
+                settings_page_ = page;
+                StopCapturing();
+            }
+            if (page == Page::Game) {
+                ImGui::EndDisabled();
+            }
+        }
+        ImGui::EndChild();
+        ImGui::SameLine();
+        ImGui::BeginChild("##page", ImVec2(0.0f, 0.0f), ImGuiChildFlags_Borders);
+        switch (settings_page_) {
+        case Page::General: DrawGeneralPage(); break;
+        case Page::Video: DrawVideoPage(); break;
+        case Page::Sound: DrawSoundPage(); break;
+        case Page::Controls: DrawControlsPage(); break;
+        case Page::Saves: DrawSavesPage(); break;
+        case Page::Ds: DrawDsPage(); break;
+        case Page::Bios: DrawBiosPage(); break;
+        case Page::Game: DrawGamePage(); break;
+        }
+        ImGui::EndChild();
+    }
+    ImGui::End();
+}
+
+
+void App::NoteOverride(bool own) {
+    if (own) {
+        ImGui::TextDisabled("The running game has its own setting here (see This game).");
+    }
+}
+
+
+void App::DrawGeneralPage() {
+    ImGui::SeparatorText("Appearance");
+    for (const auto& [theme, name] : {std::make_pair(Theme::System, "As in Windows"), std::make_pair(Theme::Dark, "Dark"), std::make_pair(Theme::Light, "Light")}) {
+        if (ImGui::RadioButton(name, settings_.theme == theme)) {
+            settings_.theme = theme;
+            ApplyLook();
+            SaveSettings();
+        }
+        if (theme != Theme::Light) {
+            ImGui::SameLine();
+        }
+    }
+    if (ImGui::Checkbox("Show the status bar", &settings_.show_status_bar)) {
+        ResizeWindow();
+        SaveSettings();
+    }
+    ImGui::SeparatorText("Running");
+    if (ImGui::Checkbox("Pause when the window loses focus", &settings_.pause_on_focus_loss)) {
+        SaveSettings();
+    }
+    const auto speed_label = [](int speed) { return speed == 0 ? std::string("Unlimited") : std::to_string(speed) + "x"; };
+    ImGui::SetNextItemWidth(Px(140.0f));
+    if (ImGui::BeginCombo("Fast-forward speed", speed_label(settings_.fast_forward_speed).c_str())) {
+        for (const int speed : kFastForwardSpeeds) {
+            if (ImGui::Selectable(speed_label(speed).c_str(), settings_.fast_forward_speed == speed)) {
+                settings_.fast_forward_speed = speed;
+                SaveSettings();
+            }
+        }
+        ImGui::EndCombo();
+    }
+    if (ImGui::Checkbox("The fast-forward key switches it on and off", &settings_.fast_forward_toggles)) {
+        fast_forward_hold_ = false;
+        fast_forward_toggle_ = false;
+        SaveSettings();
+    }
+    ImGui::TextDisabled("Otherwise it runs fast while the key is held. The right trigger is always held.");
+}
+
+
+void App::DrawSavesPage() {
+    ImGui::SeparatorText("The game's own save");
+    ImGui::TextWrapped("What you save inside the game goes to a .sav file next to the ROM. The first time a game saves after it "
+                       "starts, the file as it was is put aside as a backup.");
+    ImGui::SetNextItemWidth(Px(220.0f));
+    ImGui::SliderInt("Backups to keep per game", &settings_.vault_size, core::kMinVaultSize, core::kMaxVaultSize, "%d", ImGuiSliderFlags_AlwaysClamp);
+    if (ImGui::IsItemDeactivatedAfterEdit()) {
+        core::SetVaultSize(settings_.vault_size);
+        SaveSettings();
+    }
+    ImGui::TextDisabled("With fewer, the oldest ones go the next time that game saves.");
+    const std::optional<std::filesystem::path> rom = GameRom();
+    ImGui::BeginDisabled(!rom.has_value());
+    if (ImGui::Button("Backups of this game...")) {
+        OpenVault(*rom);
+    }
+    ImGui::EndDisabled();
+    if (!rom.has_value()) {
+        ImGui::TextDisabled("For a game that is not running, right-click it on the start page.");
+    }
+    ImGui::SeparatorText("Save states");
+    ImGui::TextWrapped("A state is a snapshot of the whole console, kept in the states folder next to emuGBDS. It only loads with the same "
+                       "ROM, and a later version of emuGBDS may refuse it, so save inside the game as well.");
+}
+
+
+bool App::ScaleCombo(const char* label, int& scale) {
+    bool changed = false;
+    ImGui::SetNextItemWidth(Px(140.0f));
+    if (ImGui::BeginCombo(label, (std::to_string(scale) + "x").c_str())) {
+        for (int s = 1; s <= Settings::kMaxScale; ++s) {
+            if (ImGui::Selectable((std::to_string(s) + "x").c_str(), scale == s)) {
+                scale = s;
+                changed = true;
+            }
+        }
+        ImGui::EndCombo();
+    }
+    return changed;
+}
+
+
+bool App::LayoutCombo(const char* label, DsLayout& current) {
+    bool changed = false;
+    ImGui::SetNextItemWidth(Px(180.0f));
+    if (ImGui::BeginCombo(label, LayoutLabel(current))) {
+        for (const DsLayout layout : {DsLayout::Vertical, DsLayout::Horizontal}) {
+            if (ImGui::Selectable(LayoutLabel(layout), current == layout)) {
+                current = layout;
+                changed = true;
+            }
+        }
+        ImGui::EndCombo();
+    }
+    return changed;
+}
+
+
+void App::DrawVideoPage() {
+    bool changed = ScaleCombo("GBA window size", settings_.gba_scale);
+    changed |= ScaleCombo("DS window size", settings_.ds_scale);
+    changed |= LayoutCombo("DS screens", settings_.ds_layout);
+    if (changed) {
+        ResizeWindow();
+        SaveSettings();
+    }
+    const GameOverrides game = Overrides();
+    NoteOverride(game.scale || game.ds_layout);
+    if (ImGui::Checkbox("Swap the DS screens", &settings_.ds_swap)) {
+        SaveSettings();
+    }
+    ImGui::SetNextItemWidth(Px(220.0f));
+    ImGui::SliderInt("Gap between the DS screens", &settings_.ds_gap, 0, Settings::kMaxDsGap, "%d pixels", ImGuiSliderFlags_AlwaysClamp);
+    if (ImGui::IsItemDeactivatedAfterEdit()) {
+        ResizeWindow();
+        SaveSettings();
+    }
+    ImGui::TextDisabled("Some games draw across the hinge; about 90 pixels lines them up.");
+    if (ImGui::Checkbox("Whole-number scaling", &settings_.integer_scaling)) {
+        SaveSettings();
+    }
+    ImGui::TextDisabled("Every pixel the same size, with a border where the window does not fit.");
+    ImGui::Separator();
+    if (ImGui::Checkbox("Show the speed over the picture", &settings_.show_fps)) {
+        SaveSettings();
+    }
+    ImGui::TextDisabled("In fullscreen, or without the status bar.");
+    bool fullscreen = fullscreen_;
+    if (ImGui::Checkbox("Fullscreen", &fullscreen)) {
+        ToggleFullscreen();
+    }
+    ImGui::TextDisabled("In fullscreen the menu appears at the top edge.");
+}
+
+
+void App::DrawSoundPage() {
+    ImGui::SetNextItemWidth(Px(220.0f));
+    ImGui::SliderInt("Volume", &settings_.volume, 0, 100, "%d%%", ImGuiSliderFlags_AlwaysClamp);
+    bool changed = ImGui::IsItemDeactivatedAfterEdit();
+    changed |= ImGui::Checkbox("Mute", &settings_.muted);
+    if (changed) {
+        SaveSettings();
+    }
+    const GameOverrides game = Overrides();
+    NoteOverride(game.volume || game.muted);
+}
+
+
+void App::DrawControlsPage() {
+    ImGui::TextWrapped("Click a key or gamepad button, then press the new one (Esc cancels).");
+    ImGui::TextDisabled("%s", pad_ ? SDL_GameControllerName(pad_) : "No gamepad connected");
+    const GameOverrides game = Overrides();
+    NoteOverride(game.keys || game.pad);
+    DrawBindings(settings_.keys, settings_.pad, false);
+    if (ImGui::Button("Restore defaults")) {
+        settings_.keys = Settings{}.keys;
+        settings_.pad = Settings{}.pad;
+        RebuildBindings();
+        SaveSettings();
+    }
+    DrawHotkeys();
+}
+
+
+void App::DrawHotkeys() {
+    ImGui::SeparatorText("Shortcuts");
+    ImGui::TextWrapped("Click one, then press the new key, with Ctrl, Alt or Shift if you like. Esc cancels, Delete leaves it without a key.");
+    if (ImGui::BeginTable("hotkeys", 2, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV)) {
+        for (size_t i = 0; i < kHotkeyCount; ++i) {
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextUnformatted(kHotkeys[i].label);
+            ImGui::TableNextColumn();
+            const bool capturing = capture_hotkey_ == static_cast<int>(i);
+            const std::string name = capturing ? "Press a key..." : settings_.hotkeys[i].empty() ? "None" : settings_.hotkeys[i];
+            if (ImGui::Button((name + "###hotkey" + kHotkeys[i].key).c_str(), ImVec2(-1.0f, 0.0f))) {
+                StopCapturing();
+                capture_hotkey_ = static_cast<int>(i);
+            }
+        }
+        ImGui::EndTable();
+    }
+    if (ImGui::Button("Restore default shortcuts")) {
+        settings_.hotkeys = DefaultHotkeys();
+        RebuildBindings();
+        SaveSettings();
+    }
+    ImGui::TextDisabled("Esc closes what is open, then leaves fullscreen, then the program.\nLeft stick = D-pad   Right trigger = fast-forward   Mouse = DS touch screen");
+}
+
+
+void App::DrawBindings(Bindings& keys, Bindings& pad, bool for_game) {
+    if (!ImGui::BeginTable("keys", 3, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV)) {
+        return;
+    }
+    ImGui::TableSetupColumn("Button");
+    ImGui::TableSetupColumn("Keyboard");
+    ImGui::TableSetupColumn("Gamepad");
+    ImGui::TableHeadersRow();
+    for (size_t i = 0; i < Settings::kButtonCount; ++i) {
+        const auto cell = [&](const char* id, const std::string& name, const char* prompt, int& capture) {
+            ImGui::TableNextColumn();
+            const bool capturing = capture == static_cast<int>(i);
+            const std::string label = (capturing ? std::string(prompt) : name) + "###" + id + Settings::kButtonNames[i];
+            if (ImGui::Button(label.c_str(), ImVec2(-1.0f, 0.0f))) {
+                StopCapturing();
+                capture = static_cast<int>(i);
+                capture_for_game_ = for_game;
+            }
+        };
+        ImGui::TableNextRow();
+        ImGui::TableNextColumn();
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted(i == 12u ? "Mic (blow)" : Settings::kButtonNames[i]);
+        cell("key", keys[i], "Press a key...", capture_button_);
+        cell("pad", pad[i], "Press a button...", capture_pad_button_);
+    }
+    ImGui::EndTable();
+}
+
+
+void App::DrawDsPage() {
+    if (ImGui::Checkbox("Local wireless between windows on this PC", &settings_.local_wireless)) {
+        SaveSettings();
+        ShowStatus("Takes effect when the game is restarted");
+    }
+    if (ImGui::Checkbox("Use the PC microphone", &settings_.use_microphone)) {
+        mic_failed_ = false; // try again
+        SaveSettings();
+    }
+    if (ImGui::Checkbox("Start .gba files from the DS menu (Slot-2)", &settings_.gba_via_ds_firmware)) {
+        SaveSettings();
+    }
+    ImGui::TextDisabled("Needs the DS BIOS and firmware; pick \"Start GBA game\" there.");
+    ImGui::SeparatorText("Save chip");
+    const std::optional<std::filesystem::path> save = DsSavePath();
+    if (!save.has_value()) {
+        ImGui::TextDisabled("Start a DS game to see or replace its save chip.");
+        return;
+    }
+    ImGui::TextWrapped("Save file: %s", save->u8string().c_str());
+    std::error_code error;
+    const bool exists = std::filesystem::exists(*save, error);
+    if (exists) {
+        const uintmax_t size = std::filesystem::file_size(*save, error);
+        const char* name = "unknown size";
+        for (const SaveChip& chip : kSaveChips) {
+            if (chip.size == size) {
+                name = chip.name;
+            }
+        }
+        ImGui::Text("Chip: %s (%llu bytes)", name, static_cast<unsigned long long>(size));
+    } else {
+        ImGui::TextWrapped("Chip: not known yet. It is detected from the game's first save, "
+                           "which can guess wrong; picking it here avoids that.");
+    }
+    ImGui::SetNextItemWidth(Px(160.0f));
+    if (ImGui::BeginCombo("##chip", kSaveChips[static_cast<size_t>(save_chip_choice_)].name)) {
+        for (int i = 0; i < static_cast<int>(kSaveChips.size()); ++i) {
+            if (ImGui::Selectable(kSaveChips[static_cast<size_t>(i)].name, save_chip_choice_ == i)) {
+                save_chip_choice_ = i;
+            }
+        }
+        ImGui::EndCombo();
+    }
+    ImGui::SameLine();
+    if (ImGui::Button(exists ? "Replace with a blank chip..." : "Create blank save...")) {
+        confirm_save_chip_ = true;
+        confirm_save_path_ = *save;
+    }
+}
+
+
+void App::DrawBiosPage() {
+    ImGui::TextWrapped("Leave a path empty to use the file under bios/ in the working folder or next to the app. "
+                       "Changes apply the next time a game starts.");
+    for (int i = 0; i < 4; ++i) {
+        ImGui::PushID(i);
+        ImGui::TextUnformatted(kPathLabels[static_cast<size_t>(i)]);
+        ImGui::SetNextItemWidth(-Px(90.0f));
+        auto& buffer = path_edit_[static_cast<size_t>(i)];
+        ImGui::InputText("##path", buffer.data(), buffer.size());
+        if (ImGui::IsItemDeactivatedAfterEdit()) {
+            *PathSetting(i) = buffer.data();
+            SaveSettings();
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Browse...")) {
+            browse_ = static_cast<Browse>(static_cast<int>(Browse::GbaBios) + i);
+            const std::filesystem::path current = std::filesystem::u8path(*PathSetting(i));
+            browser_.Open(kPathLabels[static_cast<size_t>(i)],
+                current.empty() ? std::filesystem::path("bios") : current.parent_path(), {});
+        }
+        ImGui::PopID();
+    }
+}
+
+
+// Each group is either the game's own (ticked) or follows the settings for all games.
+void App::DrawGamePage() {
+    const GameOverrides before = Overrides();
+    GameOverrides game = before;
+    const bool ds = ShowingDs();
+    bool changed = false;
+    ImGui::TextWrapped("%s", GameName().c_str());
+    ImGui::TextDisabled("Tick what this game should do differently.");
+    ImGui::Spacing();
+
+    const auto own = [&](const char* label, bool on) {
+        const bool clicked = ImGui::Checkbox(label, &on);
+        changed |= clicked;
+        return clicked;
+    };
+    if (own("Window size", game.scale.has_value())) {
+        game.scale = game.scale ? std::nullopt : std::optional<int>(ds ? settings_.ds_scale : settings_.gba_scale);
+    }
+    ImGui::Indent();
+    if (game.scale) {
+        changed |= ScaleCombo("##own_scale", *game.scale);
+    } else {
+        ImGui::TextDisabled("%dx, as for all games", ds ? settings_.ds_scale : settings_.gba_scale);
+    }
+    ImGui::Unindent();
+    if (ds) {
+        if (own("DS screens", game.ds_layout.has_value())) {
+            game.ds_layout = game.ds_layout ? std::nullopt : std::optional<DsLayout>(settings_.ds_layout);
+        }
+        ImGui::Indent();
+        if (game.ds_layout) {
+            changed |= LayoutCombo("##own_layout", *game.ds_layout);
+        } else {
+            ImGui::TextDisabled("%s, as for all games", LayoutLabel(settings_.ds_layout));
+        }
+        ImGui::Unindent();
+    }
+    if (own("Sound", game.volume || game.muted)) {
+        const bool on = !(game.volume || game.muted);
+        game.volume = on ? std::optional<int>(settings_.volume) : std::nullopt;
+        game.muted = on ? std::optional<bool>(settings_.muted) : std::nullopt;
+    }
+    bool dragging = false;
+    ImGui::Indent();
+    if (game.volume || game.muted) {
+        int volume = game.volume.value_or(settings_.volume);
+        bool muted = game.muted.value_or(settings_.muted);
+        ImGui::SetNextItemWidth(Px(220.0f));
+        if (ImGui::SliderInt("Volume", &volume, 0, 100, "%d%%", ImGuiSliderFlags_AlwaysClamp)) {
+            game.volume = volume;
+            dragging = true; // heard at once, written when the slider is let go
+        }
+        changed |= ImGui::IsItemDeactivatedAfterEdit();
+        ImGui::SameLine();
+        if (ImGui::Checkbox("Mute", &muted)) {
+            game.muted = muted;
+            changed = true;
+        }
+    } else {
+        ImGui::TextDisabled("%d%%%s, as for all games", settings_.volume, settings_.muted ? " (muted)" : "");
+    }
+    ImGui::Unindent();
+    if (own("Controls", game.keys || game.pad)) {
+        const bool on = !(game.keys || game.pad);
+        game.keys = on ? std::optional<Bindings>(settings_.keys) : std::nullopt;
+        game.pad = on ? std::optional<Bindings>(settings_.pad) : std::nullopt;
+        StopCapturing();
+    }
+    if (game.keys || game.pad) {
+        Bindings keys = game.keys.value_or(settings_.keys); // the capture writes to the settings, not here
+        Bindings pad = game.pad.value_or(settings_.pad);
+        DrawBindings(keys, pad, true);
+    } else {
+        ImGui::Indent();
+        ImGui::TextDisabled("As for all games");
+        ImGui::Unindent();
+    }
+    ImGui::Spacing();
+    ImGui::BeginDisabled(before.empty());
+    if (ImGui::Button("Use the settings for all games")) {
+        game = {};
+        changed = true;
+    }
+    ImGui::EndDisabled();
+
+    if (!changed && !dragging) {
+        return;
+    }
+    if (game.empty()) {
+        settings_.games.erase(game_key_);
+    } else {
+        settings_.games[game_key_] = game;
+    }
+    if (changed) {
+        if (game.keys != before.keys || game.pad != before.pad) {
+            RebuildBindings();
+        }
+        if (game.scale != before.scale || game.ds_layout != before.ds_layout) {
+            ResizeWindow();
+        }
+        SaveSettings();
+    }
+}
+
+} // namespace emugbds::frontend

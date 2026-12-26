@@ -288,11 +288,16 @@ inline bool FindSpanEndpoints(const ScreenVertexT* screen, uint32_t count, doubl
 
 void Gpu3d::RenderFrame(uint16_t disp3dcnt) {
     FinishRender();
+    bool same = frame_current_ && frame_regs_ == render_regs_ && frame_flags_ == rendering_flags_ && frame_disp3dcnt_ == disp3dcnt;
+    frame_current_ = true;
     frame_regs_ = render_regs_;
     frame_flags_ = rendering_flags_;
+    frame_disp3dcnt_ = disp3dcnt;
     const bool clear_bitmap = (disp3dcnt & (1u << 14)) != 0u;
     if (rendering_.empty() && !clear_bitmap) {
-        RenderEmpty(disp3dcnt);
+        if (!same) {
+            RenderEmpty(disp3dcnt);
+        }
         return;
     }
     bool need_tex = clear_bitmap;
@@ -310,15 +315,20 @@ void Gpu3d::RenderFrame(uint16_t disp3dcnt) {
         }
     }
     if (need_tex) {
-        video_.CopyArea(Area::Texture, texture_copy_);
+        same = !video_.CopyArea(Area::Texture, texture_copy_) && same;
     }
     if (need_pal) {
-        video_.CopyArea(Area::TexturePalette, palette_copy_);
+        same = !video_.CopyArea(Area::TexturePalette, palette_copy_) && same;
         const size_t base_size = palette_copy_.size();
         palette_copy_.resize(base_size + 512u);
         std::memcpy(palette_copy_.data() + base_size, palette_copy_.data(), 512u);
     }
-    if (!threaded_) {
+    if (same) {
+        return;
+    }
+    // On one logical CPU the worker can only take time away from the emulated CPUs.
+    static const bool can_overlap = AvailableCpuCount() > 1u;
+    if (!threaded_ || !can_overlap) {
         Render(disp3dcnt);
         return;
     }

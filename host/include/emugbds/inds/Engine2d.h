@@ -41,6 +41,9 @@ public:
     void RenderLine(uint32_t y, bool enabled, uint32_t* out) noexcept;
     // Debug: layers to leave out (bits 0-3 BG0-BG3, bit 4 OBJ); kept across Reset.
     void set_hidden_layers(uint8_t mask) noexcept { hidden_layers_ = mask; }
+    // Nobody will look at the picture: do only what the console itself can notice (display capture, the
+    // display FIFO, the affine counters) and leave `out` alone. Change it between frames.
+    void set_unseen(bool unseen) noexcept { unseen_ = unseen; }
 
 private:
     struct ObjPixel {
@@ -88,6 +91,7 @@ private:
     int engine_;
     const Gpu3d* gpu3d_;
     uint8_t hidden_layers_ = 0;
+    bool unseen_ = false;
     std::array<uint8_t, kRegisterBytes> regs_{};
     std::array<int32_t, 2> ref_x_{}; // BG2/BG3 internal affine reference points
     std::array<int32_t, 2> ref_y_{};

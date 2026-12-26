@@ -1,5 +1,7 @@
 #include "emugbds/inds/Timers.h"
 
+#include <algorithm>
+
 namespace emugbds::inds {
 namespace {
 
@@ -58,6 +60,20 @@ uint32_t Timers::Tick(uint32_t index, uint32_t ticks) noexcept {
         }
     }
     return irq;
+}
+
+
+uint32_t Timers::CyclesUntilOverflow() const noexcept {
+    uint32_t cycles = 1u << 26; // the slowest timer takes this long
+    for (uint32_t index = 0u; index < timers_.size(); ++index) {
+        const Timer& timer = timers_[index];
+        if ((timer.control & kEnable) != 0u && (index == 0u || (timer.control & kCountUp) == 0u)) {
+            // A switch to a faster prescaler can leave more phase than one new tick needs.
+            const uint32_t span = (0x10000u - timer.counter) << kPrescalerShifts[timer.control & 3u];
+            cycles = std::min(cycles, span > timer.phase ? span - timer.phase : 0u);
+        }
+    }
+    return cycles;
 }
 
 

@@ -26,7 +26,7 @@ public:
     bool LoadState(const std::vector<uint8_t>& data, std::string& error);
     using UnsupportedArmStats = arm::ArmCpu::UnsupportedArmStats;
 
-    Core() = default;
+    Core() { bus_.SetOpenBusCpu(&cpu_); }
     // cpu_ is bound to this object's bus_ and host; a copy or move would stay bound to the source.
     Core(const Core&) = delete;
     Core& operator=(const Core&) = delete;
@@ -41,6 +41,7 @@ public:
     void ApplyInputMasks(uint32_t press_mask, uint32_t release_mask) noexcept;
     // Writes the cartridge save file now if it changed (also done after writes settle).
     bool FlushSave(std::string& error);
+    void DetachSave() noexcept { bus_.backup().DetachFile(); } // from now on the save stays in memory
     uint16_t keyinput_state() const noexcept { return bus_.keyinput_state(); }
     const uint32_t* video_pixels() const noexcept { return video_buffer_.data(); }
     uint32_t video_width() const noexcept { return kVideoWidth; }
@@ -72,38 +73,54 @@ public:
 private:
     bool HandleSoftwareInterrupt(uint8_t swi_imm, std::string& error);
     bool ExecuteCpuSet(bool fast);
-    bool ExecuteIntrWait(bool force_vblank, std::string& error);
+    void ExecuteIntrWait(bool force_vblank);
     bool ExecuteBgAffineSet();
     bool ExecuteLz77UnComp(bool vram_mode, std::string& error);
     bool ExecuteRlUnComp(bool vram_mode, std::string& error);
+    uint32_t StepCpu(bool has_bios);
     void ServicePendingInterrupts() noexcept;
+    void UpgradeVersion6State() noexcept;
     void AdvanceLcdTiming(uint32_t elapsed_cycles) noexcept;
-    void CaptureVideoScanlineState(uint16_t scanline) noexcept;
-    void UpdateVideoFrame();
+    // Draws one line from the registers, palette, OAM and VRAM as they are now.
+    void RenderScanline(uint32_t y);
+    // Bits 0-3 of `written`: reload BG2X, BG2Y, BG3X, BG3Y into the internal reference points.
+    void ReloadAffineReferences(uint8_t written) noexcept;
+    void RefreshVideoCaches() noexcept;
+    void DumpVideoFrame() const;
+    bool IntrWaitFinished() noexcept;
     void FlushSaveWhenIdle();
 
     static constexpr uint32_t kVideoWidth = 240u;
     static constexpr uint32_t kVideoHeight = 160u;
     static constexpr size_t kVideoPixelCount = static_cast<size_t>(kVideoWidth) * static_cast<size_t>(kVideoHeight);
 
-    struct VideoScanlineState {
-        uint16_t dispcnt = 0;
-        std::array<uint16_t, 4u> bgcnt{};
-        std::array<uint16_t, 4u> hofs{};
-        std::array<uint16_t, 4u> vofs{};
-        std::array<int16_t, 4u> affine_pa{};
-        std::array<int16_t, 4u> affine_pb{};
-        std::array<int16_t, 4u> affine_pc{};
-        std::array<int16_t, 4u> affine_pd{};
-        std::array<int32_t, 4u> reference_x{};
-        std::array<int32_t, 4u> reference_y{};
-        uint16_t blend_control = 0;
-        uint16_t blend_alpha = 0;
-        uint16_t blend_y = 0;
+    struct VideoObject {
+        int16_t x = 0;
+        uint16_t tile = 0;
+        uint8_t y = 0;
+        uint8_t width = 0;
+        uint8_t height = 0;
+        uint8_t draw_width = 0; // twice the size in double-size affine mode
+        uint8_t draw_height = 0;
+        uint8_t priority = 0;
+        uint8_t palette = 0; // first colour
+        uint8_t mode = 0;    // 0 normal, 1 semi-transparent, 2 window
+        bool color_256 = false;
+        bool mosaic = false;
+        bool affine = false;
+        bool hflip = false;
+        bool vflip = false;
+        std::array<int16_t, 4u> matrix{}; // PA-PD
     };
 
     std::array<uint32_t, kVideoPixelCount> video_buffer_{};
-    std::array<VideoScanlineState, kVideoHeight> video_scanline_states_{};
+    // Internal BG2/BG3 reference points; they move after every line.
+    std::array<int32_t, 2u> affine_x_{};
+    std::array<int32_t, 2u> affine_y_{};
+    // Decoded palette and OAM, refreshed when the bus reports writes.
+    std::array<uint32_t, 512u> palette_rgb_{}; // 00BBGGRRh
+    std::array<VideoObject, 128u> objects_{};  // the ones on screen horizontally, in OAM order
+    uint32_t object_count_ = 0u;
     MemoryBus bus_{};
     arm::ArmCpu cpu_{bus_, *this, arm::ArmArchitecture::V4T, true}; // Declared after bus_, which it references.
     bool initialized_ = false;
@@ -115,6 +132,9 @@ private:
     uint32_t lcd_cycle_in_frame_ = 0;
     uint32_t cycle_carry_ = 0; // cycles the previous frame's last instruction ran past its end
     uint64_t frame_counter_ = 0;
+    // IntrWait without a BIOS: the interrupts it waits for (0 = not waiting) and where it returns to.
+    uint16_t intr_wait_mask_ = 0u;
+    uint32_t intr_wait_pc_ = 0u;
     uint8_t last_unsupported_swi_ = 0;
     uint8_t hidden_layers_ = 0;
     uint64_t save_revision_ = 0;

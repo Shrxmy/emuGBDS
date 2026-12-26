@@ -90,7 +90,7 @@ bool Core::CpuHost::OnCoprocessorWrite(uint32_t coprocessor, uint32_t opcode1, u
         return false;
     }
     core_.arm9_.set_load_interworking(core_.bus_.cp15().load_interworking());
-    if (crn == 1u || crn == 9u) { // control (caches, TCM enables) or TCM regions
+    if (crn == 1u || crn == 2u || crn == 6u || crn == 9u) { // control, cacheable regions, or TCM regions
         core_.bus_.RefreshCpuMaps();
     }
     return true;
@@ -219,6 +219,15 @@ bool Core::RunFrame(std::string& error) {
     }
 
     bus_.io().sound().ClearSamples();
+    if (cpus_active_ && bus_.io().sleeping()) {
+        if (!bus_.io().WakeRequested(1)) {
+            std::fill(frame_.begin(), frame_.end(), 0xFF000000u); // everything is off, the screens included
+            ++frame_counter_;
+            FlushSaveWhenIdle();
+            return true;
+        }
+        bus_.io().WakeUp();
+    }
     if (cpus_active_) {
         arm9_.set_trace_frame(frame_counter_);
         arm7_.set_trace_frame(frame_counter_);
@@ -226,8 +235,9 @@ bool Core::RunFrame(std::string& error) {
         io.StartLine(0u);
         uint32_t next_lcd_event = kHBlankStartCycle;
         // Both CPUs at the fixed 2:1 clock ratio, interleaved in short slices of ARM7 cycles.
-        for (uint32_t done = 0u; done < kArm7CyclesPerFrame; done += kSliceCycles) {
-            const uint32_t slice = std::min(kSliceCycles, kArm7CyclesPerFrame - done);
+        uint32_t slice = 0u;
+        for (uint32_t done = 0u; done < kArm7CyclesPerFrame; done += slice) {
+            slice = std::min(BothCpusIdle() ? IdleSlice(next_lcd_event - done) : kSliceCycles, kArm7CyclesPerFrame - done);
             if (!RunCpu<0>(arm9_, slice * 2u, error) ||
                 (!io.gba_mode_requested() && !RunCpu<1>(arm7_, slice, error))) {
                 return false;
@@ -243,9 +253,9 @@ bool Core::RunFrame(std::string& error) {
                 cpus_active_ = false;
                 // The GBA core reads the Slot-2 save from disk next: write ours first, then let go of
                 // it, so the DS side never flushes a stale copy over what the GBA game saves later.
-                std::string save_error;
-                if (!FlushSave(save_error)) {
-                    std::cerr << "[inds] " << save_error << "\n";
+                // Stopping here when that fails keeps the only copy of it alive.
+                if (!FlushSave(error)) {
+                    return false;
                 }
                 bus_.slot2_backup() = ingba::Backup{};
                 if (trace_transition_) {
@@ -253,8 +263,13 @@ bool Core::RunFrame(std::string& error) {
                 }
                 break;
             }
-            // shortcut: timers advance once per slice with their end-of-slice settings, so starting or
-            // stopping one mid-slice is off by up to kSliceCycles; sync on timer access if a game needs it.
+            if (io.sleeping()) {
+                break; // shortcut: the rest of this frame is skipped, so waking starts at line 0
+            }
+            if (bus_.gpu3d().working()) {
+                io.AdvanceGeometry(slice);
+            }
+            // Timer registers are exact within a slice (Io::SyncTimers); an overflow's IRQ waits for its end.
             io.AdvanceTimers(slice);
             io.sound().Advance(slice);
             const uint32_t next_done = done + slice;
@@ -290,13 +305,33 @@ bool Core::RunFrame(std::string& error) {
     return true;
 }
 
+bool Core::BothCpusIdle() const noexcept {
+    const Io& io = bus_.io();
+    return arm9_halted_ && arm7_halted_ && cycle_balance_[0] == 0 && cycle_balance_[1] == 0 && !io.dma_cycles_pending() &&
+        !io.WakeRequested(0) && !io.WakeRequested(1) && !bus_.gpu3d().working();
+}
+
+
+// Halted CPUs have nothing to interleave, so one slice reaches the next thing that can wake them.
+// It still ends on the short slices' grid: every event happens on the same cycle either way.
+uint32_t Core::IdleSlice(uint32_t until_lcd_event) const noexcept {
+    const uint32_t cycles = std::min(until_lcd_event, bus_.io().CyclesUntilEvent());
+    return std::max((cycles + kSliceCycles - 1u) / kSliceCycles, 1u) * kSliceCycles;
+}
+
+
 template <int Index>
 bool Core::RunCpu(arm::ArmCpu& cpu, uint32_t cycles, std::string& error) {
     Io& io = bus_.io();
     bool& halted = Index == 0 ? arm9_halted_ : arm7_halted_;
-    int64_t balance = cycle_balance_[static_cast<size_t>(Index)] + static_cast<int64_t>(cycles);
+    int64_t balance = cycle_balance_[static_cast<size_t>(Index)] + static_cast<int64_t>(cycles) - io.TakeDmaCycles(Index);
     if (balance <= 0) {
         cycle_balance_[static_cast<size_t>(Index)] = balance;
+        return true;
+    }
+    Gpu3d& gpu3d = bus_.gpu3d();
+    if (Index == 0 && gpu3d.fifo_overfull()) {
+        cycle_balance_[0] = 0; // frozen in the write that found the geometry FIFO full
         return true;
     }
     if (halted) {
@@ -309,16 +344,22 @@ bool Core::RunCpu(arm::ArmCpu& cpu, uint32_t cycles, std::string& error) {
 
     arm::CpuState& state = cpu.state();
     Cp15& cp15 = bus_.cp15();
+    io.BeginSlice(Index, balance, cycles);
     const bool ok = cpu.RunNoPrefetch<Index == 0>(
         balance,
         [&]() {
-            if ((state.cpsr & arm::kCpsrIrqDisableBit) == 0u && io.IrqAsserted(Index)) {
+            if (io.IrqAsserted(Index) && (state.cpsr & arm::kCpsrIrqDisableBit) == 0u) {
                 const uint32_t vector_base = Index == 0 ? cp15.exception_base() : 0u;
                 cpu.EnterException(arm::kCpuModeIrq, vector_base + kIrqVectorOffset, false, state.r[15] + 4u, true);
             }
         },
         [&](int64_t& cur_balance) -> bool {
             if constexpr (Index == 0) {
+                if (gpu3d.fifo_overfull()) {
+                    // shortcut: only the ARM9 waits; on hardware the locked bus can hold the ARM7 too.
+                    cur_balance = 0;
+                    return true;
+                }
                 if (cp15.ConsumeHaltRequest()) {
                     if (cur_balance <= 0) {
                         halted = true;
@@ -349,6 +390,7 @@ bool Core::RunCpu(arm::ArmCpu& cpu, uint32_t cycles, std::string& error) {
             }
             return false;
         });
+    io.EndSlice(Index);
     cycle_balance_[static_cast<size_t>(Index)] = balance;
     if (!ok) {
         error = cpu.last_error();
@@ -406,12 +448,11 @@ void Core::FlushSaveWhenIdle() {
     const Backup& backup = bus_.io().card().backup();
     const ingba::Backup& slot2 = bus_.slot2_backup();
     const uint64_t firmware = bus_.io().firmware_revision();
-    const uint64_t revision = backup.revision() + slot2.revision() + firmware; // all only ever grow
+    const uint64_t revision = backup.file().revision() + slot2.file().revision() + firmware; // all only ever grow
     if (revision != save_revision_) {
         save_revision_ = revision;
         save_idle_frames_ = 0u;
-    } else if ((backup.dirty() || (!slot2_save_in_memory_ && slot2.dirty()) ||
-                (!firmware_save_in_memory_ && !bus_.firmware_save_path().empty() && firmware != firmware_flushed_revision_)) &&
+    } else if ((backup.file().dirty() || (!slot2_save_in_memory_ && slot2.file().dirty()) || FirmwareUnsaved()) &&
                ++save_idle_frames_ >= kIdleFrames) {
         std::string error;
         if (!FlushSave(error)) {
@@ -419,6 +460,12 @@ void Core::FlushSaveWhenIdle() {
             save_idle_frames_ = 0u; // retry after another quiet second
         }
     }
+}
+
+
+bool Core::FirmwareUnsaved() const noexcept {
+    return !firmware_save_in_memory_ && !bus_.firmware_save_path().empty() &&
+        bus_.io().firmware_revision() != firmware_flushed_revision_;
 }
 
 
@@ -430,7 +477,7 @@ bool Core::FlushSave(std::string& error) {
     const bool slot2 = slot2_save_in_memory_ || bus_.slot2_backup().Flush(slot2_error);
     bool firmware = true;
     const uint64_t firmware_revision = bus_.io().firmware_revision();
-    if (!firmware_save_in_memory_ && firmware_revision != firmware_flushed_revision_ && !bus_.firmware_save_path().empty()) {
+    if (FirmwareUnsaved()) {
         firmware = core::WriteFileReplacing(bus_.firmware_save_path(), bus_.firmware_image(), firmware_error);
         if (firmware) {
             firmware_flushed_revision_ = firmware_revision;
@@ -525,7 +572,7 @@ bool Core::Reset(std::string& error) {
 
 bool Core::DirectBoot(std::string& error) {
     bus_.io().card().EnterMainDataMode(); // where the BIOS card boot would have left it
-    const std::vector<uint8_t>& rom = bus_.nds_rom();
+    const core::RomImage& rom = bus_.nds_rom();
     const nds::NdsCartridgeHeaderInfo& header = *nds_header_;
     const auto copy = [&](arm::IBus& bus, uint32_t rom_offset, uint32_t ram_address, uint32_t size, const char* what) {
         if (rom_offset > rom.size() || size > rom.size() - rom_offset) {

@@ -4,21 +4,73 @@
 // next to the executable). Paths are UTF-8. Unknown keys and malformed values
 // are ignored so an old or hand-edited file still loads.
 
+#include "emugbds/core/SaveVault.h"
+
 #include <array>
 #include <cstddef>
+#include <cstdint>
 #include <filesystem>
-#include <string>
 #include <map>
+#include <optional>
+#include <set>
+#include <string>
+#include <utility>
 #include <vector>
 
 namespace emugbds::frontend {
 
 enum class DsLayout { Vertical, Horizontal };
+enum class Theme { System, Dark, Light }; // System: what Windows' apps use
+
+// What the keyboard shortcuts do. "Fast-forward" is held or pressed, see Settings::fast_forward_toggles.
+enum class Hotkey { OpenRom, Settings, Restart, Pause, Step, FastForward, Mute, SaveState, LoadState, States, SwapScreens,
+    Fullscreen, ShowFps, Screenshot, Debug, Count };
+constexpr size_t kHotkeyCount = static_cast<size_t>(Hotkey::Count);
+struct HotkeyInfo {
+    const char* key;   // in the settings file
+    const char* label; // in the Settings window
+    const char* preset;
+};
+constexpr std::array<HotkeyInfo, kHotkeyCount> kHotkeys = {{
+    {"open", "Open ROM", "Ctrl+O"},
+    {"settings", "Settings", "Ctrl+,"},
+    {"restart", "Restart the game", "Ctrl+R"},
+    {"pause", "Pause", "P"},
+    {"step", "Step one frame", "N"},
+    {"fast_forward", "Fast-forward", "Tab"},
+    {"mute", "Mute", "M"},
+    {"save_state", "Save state (slot 1)", "F5"},
+    {"load_state", "Load state (slot 1)", "F7"},
+    {"states", "All save states", "F6"},
+    {"swap_screens", "Swap the DS screens", "F8"},
+    {"fullscreen", "Fullscreen", "F11"},
+    {"show_fps", "Show the speed", "F3"},
+    {"screenshot", "Screenshot", "F12"},
+    {"debug", "CPU / IO panel", "F1"},
+}};
+using HotkeyNames = std::array<std::string, kHotkeyCount>; // "Ctrl+Shift+F1"; empty: none
+HotkeyNames DefaultHotkeys();
+
+constexpr size_t kButtonCount = 13u;
+using Bindings = std::array<std::string, kButtonCount>; // one per game button
+
+// What one game does differently. An empty field follows the settings for all games.
+struct GameOverrides {
+    std::optional<int> scale;
+    std::optional<DsLayout> ds_layout;
+    std::optional<int> volume;
+    std::optional<bool> muted;
+    std::optional<Bindings> keys;
+    std::optional<Bindings> pad;
+
+    bool empty() const noexcept { return !scale && !ds_layout && !volume && !muted && !keys && !pad; }
+};
 
 struct Settings {
-    static constexpr size_t kButtonCount = 13u;
+    static constexpr size_t kButtonCount = frontend::kButtonCount;
     static constexpr size_t kMaxRecentRoms = 8u;
     static constexpr int kMaxScale = 6;
+    static constexpr int kMaxDsGap = 128; // about 90 is what the hinge hides
     // Game buttons in input::GbaKey bit order ("Mic" = blowing into the DS microphone).
     static constexpr std::array<const char*, kButtonCount> kButtonNames = {
         "A", "B", "Select", "Start", "Right", "Left", "Up", "Down", "R", "L", "X", "Y", "Mic"};
@@ -30,31 +82,45 @@ struct Settings {
     std::string nds_firmware;
     std::string last_directory;
     std::vector<std::string> recent_roms; // most recent first
+    std::set<std::string> pinned_roms;    // of recent_roms: shown first and never pushed out
+    std::map<std::string, int64_t> playtime; // seconds, by the ROM's absolute path
     // GBA cartridge left in Slot-2 for a DS game: DS ROM path -> GBA ROM path.
     std::map<std::string, std::string> slot2_carts;
+    std::map<std::string, GameOverrides> games; // by the ROM's absolute path
     int gba_scale = 3;
     int ds_scale = 2;
     DsLayout ds_layout = DsLayout::Vertical;
+    int ds_gap = 0;               // between the DS screens, in DS pixels
+    bool ds_swap = false;         // the touch screen first
+    bool integer_scaling = false; // whole multiples only: even pixels, with a border around them
     int fast_forward_speed = 4; // emulated frames per shown frame; 0 = unlimited
+    bool fast_forward_toggles = false; // its key switches it on and off instead of being held
     bool gba_via_ds_firmware = false;
     int volume = 100; // percent
     bool muted = false;
     bool pause_on_focus_loss = false;
     bool use_microphone = false; // the PC microphone feeds the DS microphone
     bool local_wireless = true;  // DS wifi reaches other emulator windows on this PC
+    Theme theme = Theme::System;
+    bool show_status_bar = true;
+    bool show_fps = false; // over the picture, where there is no status bar
+    int vault_size = core::kDefaultVaultSize; // previous saves kept per game
+    std::optional<std::pair<int, int>> window_position; // of the last window closed
+    HotkeyNames hotkeys = DefaultHotkeys();
     // SDL scancode names, one per game button.
-    std::array<std::string, kButtonCount> keys = {
+    Bindings keys = {
         "Z", "X", "Right Shift", "Return", "Right", "Left", "Up", "Down", "S", "A", "D", "C", "V"};
     // SDL game controller button names, one per game button. The face buttons follow their
     // position on a Nintendo pad: the right button (Xbox B) is A, the bottom one (Xbox A) is B.
-    std::array<std::string, kButtonCount> pad = {
+    Bindings pad = {
         "b", "a", "back", "start", "dpright", "dpleft", "dpup", "dpdown", "rightshoulder", "leftshoulder", "y", "x",
         "leftstick"};
 
     void AddRecentRom(const std::string& path);
-    // A missing file leaves the defaults and succeeds.
-    bool Load(const std::filesystem::path& path, std::string& error);
-    // Writes a temporary file and renames it over `path`.
+    void RemoveRecentRom(const std::string& path);
+    // A missing file leaves the defaults and succeeds. `damaged` says the file is there but holds no setting at all.
+    bool Load(const std::filesystem::path& path, std::string& error, bool* damaged = nullptr);
+    // Replaces the file in one step, so a crash or a full disk leaves the old one.
     bool Save(const std::filesystem::path& path, std::string& error) const;
 };
 

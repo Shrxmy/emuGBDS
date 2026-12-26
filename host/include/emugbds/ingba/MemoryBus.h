@@ -1,6 +1,7 @@
 #pragma once
 
 #include "emugbds/arm/Bus.h"
+#include "emugbds/core/RomImage.h"
 #include "emugbds/ingba/Apu.h"
 #include "emugbds/ingba/Backup.h"
 #include "emugbds/ingba/CartRtc.h"
@@ -10,10 +11,15 @@
 #include <cstring>
 #include <filesystem>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace emugbds::core {
 class StateStream;
+}
+
+namespace emugbds::arm {
+class ArmCpu;
 }
 
 namespace emugbds::ingba {
@@ -29,7 +35,7 @@ public:
     void ApplyKeyInputMasks(uint32_t press_mask, uint32_t release_mask) noexcept;
     uint16_t keyinput_state() const noexcept { return keyinput_state_; }
     void SetLcdStatus(uint16_t vcount, bool vblank, bool hblank, bool vcounter_match) noexcept;
-    uint16_t PendingInterrupts() const noexcept {
+    EMUGBDS_ALWAYS_INLINE uint16_t PendingInterrupts() const noexcept {
         if ((io_[0x208u] & 0x01u) == 0u) {
             return 0u;
         }
@@ -60,17 +66,43 @@ public:
     }
     uint32_t CyclesUntilTimerOverflow() const noexcept;
     bool ConsumeHaltRequest() noexcept {
-        const bool requested = halt_requested_;
+        if (!halt_requested_) { // asked after every instruction, so the usual answer writes nothing
+            return false;
+        }
         halt_requested_ = false;
-        return requested;
+        return true;
     }
     // True once after the VCOUNT compare target in DISPSTAT is written.
     bool ConsumeVCountTargetWrite() noexcept {
-        const bool written = vcount_target_written_;
+        if (!vcount_target_written_) {
+            return false;
+        }
         vcount_target_written_ = false;
-        return written;
+        return true;
     }
     void TriggerDmaTiming(uint32_t timing_code);
+    void StopVideoCaptureDma() noexcept;
+    // Cycles DMA still holds the bus for; the CPU must not run until they are consumed.
+    uint32_t dma_cycles() const noexcept { return dma_cycles_; }
+    void ConsumeDmaCycles(uint32_t cycles) noexcept { dma_cycles_ -= cycles; }
+    // The CPU whose prefetched opcode shows up where nothing drives the bus (null: zeros).
+    void SetOpenBusCpu(const arm::ArmCpu* cpu) noexcept { open_bus_cpu_ = cpu; }
+
+    // For the video circuit: registers as written (also write-only ones) and its memories.
+    uint16_t Io16(uint32_t address) const noexcept {
+        uint16_t value;
+        std::memcpy(&value, &io_[address & (kIoSize - 2u)], sizeof(value));
+        return value;
+    }
+    uint32_t Io32(uint32_t address) const noexcept { return Io16(address) | (static_cast<uint32_t>(Io16(address + 2u)) << 16u); }
+    const uint8_t* palette() const noexcept { return palette_.data(); }
+    const uint8_t* vram() const noexcept { return vram_.data(); }
+    const uint8_t* oam() const noexcept { return oam_.data(); }
+    // True once after palette or OAM memory was written.
+    bool ConsumePaletteWrites() noexcept { return std::exchange(palette_written_, false); }
+    bool ConsumeOamWrites() noexcept { return std::exchange(oam_written_, false); }
+    // Bits 0-3: BG2X, BG2Y, BG3X, BG3Y were written since the last call.
+    uint8_t ConsumeAffineWrites() noexcept { return std::exchange(affine_written_, uint8_t{0u}); }
     void SetInterruptRequest(uint16_t flags) noexcept;
     void AcknowledgeInterruptFlags(uint16_t flags) noexcept;
     uint64_t dispcnt_write_count() const noexcept { return dispcnt_write_count_; }
@@ -78,6 +110,7 @@ public:
     Apu& apu() noexcept { return apu_; }
     // The cartridge save chip; LoadRom picks its type and loads <rom>.sav.
     Backup& backup() noexcept { return backup_; }
+    const Backup& backup() const noexcept { return backup_; }
     const Apu& apu() const noexcept { return apu_; }
 
     uint8_t Read8(uint32_t address) const override;
@@ -103,6 +136,10 @@ private:
     void TryStartImmediateDma(uint32_t control_high_address, uint8_t previous_control_high);
     void ExecuteDmaTransfer(uint32_t channel, bool timed_trigger);
     void RequestSoundDma(uint32_t fifo);
+    uint32_t OpenBus() const;
+    // KEYCNT enables its IRQ and its button condition is met; the IRQ comes when that becomes true.
+    bool KeyCombinationHeld() const noexcept;
+    void WriteKeyCnt(uint16_t value) noexcept;
     uint16_t ReadIo16Direct(uint32_t address) const;
     uint32_t ReadIo32Direct(uint32_t address) const;
     void WriteIo16Direct(uint32_t address, uint16_t value);
@@ -135,10 +172,10 @@ private:
     static constexpr size_t kOamSize = 0x00000400u;
     static constexpr size_t kIoSize = 0x00000400u;
 
-    std::vector<uint8_t> bios_;
+    std::vector<uint8_t> bios_; // the loaded file, or the built-in replacement
     std::vector<uint8_t> ewram_;
     std::vector<uint8_t> iwram_;
-    std::vector<uint8_t> rom_;
+    core::RomImage rom_;
     // EEPROM reads shift the chip's serial output, so const reads may change it.
     mutable Backup backup_{};
     // shortcut: every cartridge gets the GPIO port with an RTC; games without one never enable it.
@@ -165,6 +202,11 @@ private:
     uint16_t last_dispcnt_written_ = 0;
     bool halt_requested_ = false;
     bool vcount_target_written_ = false;
+    bool palette_written_ = true;
+    bool oam_written_ = true;
+    uint8_t affine_written_ = 0u;
+    uint32_t dma_cycles_ = 0u;
+    const arm::ArmCpu* open_bus_cpu_ = nullptr;
     std::array<uint16_t, 4u> timer_reload_{};
     std::array<uint16_t, 4u> timer_counters_{};
     std::array<uint16_t, 4u> timer_control_{};

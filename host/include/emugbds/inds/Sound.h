@@ -83,6 +83,8 @@ private:
     void Step(uint32_t index);
     void FetchAdpcm(Channel& channel);
     int64_t Volume(uint32_t index) const noexcept;
+    // Capture x's "add channel b to channel a" mode, on only while it is capturing.
+    bool Adding(uint32_t capture) const noexcept { return (captures_[capture].control & 0x81u) == 0x81u; }
     void Mixers(int64_t& left_sum, int64_t& right_sum, std::array<int64_t, 4>& routed) const noexcept;
     void Mix();
     void StepCapture(uint32_t index);

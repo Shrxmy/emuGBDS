@@ -61,13 +61,13 @@ bool InspectGbaCartridgeHeader(
     std::string& error) {
     std::ifstream input(rom_path, std::ios::binary);
     if (!input.is_open()) {
-        error = "Failed to open ROM for Slot-2 header inspection: " + rom_path.string();
+        error = "Failed to open ROM for Slot-2 header inspection: " + rom_path.u8string();
         return false;
     }
 
     std::array<uint8_t, kHeaderSize> header{};
     if (!input.read(reinterpret_cast<char*>(header.data()), static_cast<std::streamsize>(header.size()))) {
-        error = "ROM is too small to contain a valid GBA cartridge header: " + rom_path.string();
+        error = "ROM is too small to contain a valid GBA cartridge header: " + rom_path.u8string();
         return false;
     }
 

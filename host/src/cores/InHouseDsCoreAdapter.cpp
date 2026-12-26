@@ -19,7 +19,7 @@ bool InHouseDsCoreAdapter::Configure(const core::BootRequest& request, std::stri
         if (std::filesystem::exists(*path)) {
             return true;
         }
-        error = std::string(label) + " does not exist: " + path->string();
+        error = std::string(label) + " does not exist: " + path->u8string();
         return false;
     };
 
@@ -88,7 +88,7 @@ bool InHouseDsCoreAdapter::LoadPrimaryRom(const std::filesystem::path& rom_path,
         return false;
     }
     if (!rom_path.empty() && !std::filesystem::exists(rom_path)) {
-        error = "NDS ROM does not exist: " + rom_path.string();
+        error = "NDS ROM does not exist: " + rom_path.u8string();
         return false;
     }
     if (slot2_rom_path_.has_value() && !core_->LoadSlot2Rom(*slot2_rom_path_, error)) {
@@ -118,6 +118,23 @@ bool InHouseDsCoreAdapter::Reset(std::string& error) {
     return core_->Reset(error);
 }
 
+std::vector<core::UnsavedFile> InHouseDsCoreAdapter::UnsavedSaves() const {
+    std::vector<core::UnsavedFile> unsaved;
+    const auto add = [&unsaved](const auto& backup) {
+        if (backup.file().dirty() && !backup.file().path().empty()) {
+            unsaved.push_back({backup.file().path(), backup.data()});
+        }
+    };
+    if (core_) {
+        add(core_->memory().io().card().backup());
+        add(core_->memory().slot2_backup());
+        if (core_->FirmwareUnsaved()) {
+            unsaved.push_back({core_->memory().firmware_save_path(), core_->memory().firmware_image()});
+        }
+    }
+    return unsaved;
+}
+
 bool InHouseDsCoreAdapter::IsRunning() const noexcept {
     return initialized_ && primary_loaded_ && core_->IsRunning();
 }
@@ -145,7 +162,7 @@ void InHouseDsCoreAdapter::Shutdown() noexcept {
 
 bool InHouseDsCoreAdapter::SetSecondaryRom(const std::filesystem::path& rom_path, std::string& error) {
     if (!std::filesystem::exists(rom_path)) {
-        error = "Slot-2 ROM does not exist: " + rom_path.string();
+        error = "Slot-2 ROM does not exist: " + rom_path.u8string();
         return false;
     }
 

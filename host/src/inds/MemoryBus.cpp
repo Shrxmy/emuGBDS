@@ -21,7 +21,7 @@ uint32_t LaneMask(uint32_t address, uint32_t size) {
     return lanes << ((address & 3u) * 8u);
 }
 
-bool LoadWholeFile(const std::filesystem::path& path, std::vector<uint8_t>& out_bytes, std::string& error) {
+bool LoadWords(const std::filesystem::path& path, std::vector<uint8_t>& out_bytes, std::string& error) {
     // Word-multiple sizes keep aligned 32-bit reads inside mirrored images.
     return core::ReadWholeFile(path, out_bytes, error, 4u);
 }
@@ -51,13 +51,13 @@ MemoryBus::MemoryBus()
 }
 
 bool MemoryBus::LoadBios7(const std::filesystem::path& bios_path, std::string& error) {
-    const bool loaded = LoadWholeFile(bios_path, bios7_, error);
+    const bool loaded = LoadWords(bios_path, bios7_, error);
     RefreshDirectRegions();
     return loaded;
 }
 
 bool MemoryBus::LoadBios9(const std::filesystem::path& bios_path, std::string& error) {
-    const bool loaded = LoadWholeFile(bios_path, bios9_, error);
+    const bool loaded = LoadWords(bios_path, bios9_, error);
     RefreshDirectRegions();
     return loaded;
 }
@@ -228,7 +228,7 @@ void MemoryBus::RefreshWramPages() {
 
 bool MemoryBus::LoadFirmware(const std::filesystem::path& firmware_path, std::string& error) {
     std::vector<uint8_t> loaded;
-    if (!LoadWholeFile(firmware_path, loaded, error)) {
+    if (!LoadWords(firmware_path, loaded, error)) {
         return false;
     }
     std::filesystem::path save_path = firmware_path;
@@ -236,11 +236,11 @@ bool MemoryBus::LoadFirmware(const std::filesystem::path& firmware_path, std::st
     std::error_code exists_error;
     if (std::filesystem::exists(save_path, exists_error)) {
         std::vector<uint8_t> saved;
-        if (!LoadWholeFile(save_path, saved, error)) {
+        if (!LoadWords(save_path, saved, error)) {
             return false;
         }
         if (saved.size() != loaded.size()) {
-            error = "Firmware save " + save_path.string() + " does not match the size of " + firmware_path.string();
+            error = "Firmware save " + save_path.u8string() + " does not match the size of " + firmware_path.u8string();
             return false; // refusing beats silently dropping the user's settings
         }
         loaded = std::move(saved);
@@ -258,12 +258,12 @@ void MemoryBus::LoadDefaultFirmware() {
 }
 
 bool MemoryBus::LoadNdsRom(const std::filesystem::path& rom_path, std::string& error) {
-    return LoadWholeFile(rom_path, nds_rom_, error);
+    return nds_rom_.Load(rom_path, error);
 }
 
 bool MemoryBus::LoadSlot2Rom(const std::filesystem::path& rom_path, std::string& error) {
-    std::vector<uint8_t> rom;
-    if (!LoadWholeFile(rom_path, rom, error)) {
+    core::RomImage rom;
+    if (!rom.Load(rom_path, error)) {
         return false;
     }
     // The cartridge brings its save chip (the same <rom>.sav GBA mode uses). EEPROMs are not
@@ -274,17 +274,18 @@ bool MemoryBus::LoadSlot2Rom(const std::filesystem::path& rom_path, std::string&
     if (!backup.Load(ingba::Backup::Detect(rom), save_path, error)) {
         return false;
     }
+    rom.ReleasePages(); // looking for the save chip read all of it
     slot2_rom_ = std::move(rom);
     slot2_backup_ = std::move(backup);
     return true;
 }
 
 void MemoryBus::ClearNdsRom() {
-    nds_rom_.clear();
+    nds_rom_ = {};
 }
 
 void MemoryBus::ClearSlot2Rom() {
-    slot2_rom_.clear();
+    slot2_rom_ = {};
     slot2_backup_ = ingba::Backup{};
 }
 
@@ -333,7 +334,7 @@ uint8_t* MemoryBus::Arm9Pointer(uint32_t address, bool write, bool use_tcm) {
         return video_.CpuPointer(true, address);
     case 0x08u:
     case 0x09u:
-        return !write && !slot2_rom_.empty() && io_.Slot2Owner() == 0 ? &slot2_rom_[(address - kSlot2Base) % slot2_rom_.size()] : nullptr;
+        return !write && !slot2_rom_.empty() && io_.Slot2Owner() == 0 ? const_cast<uint8_t*>(&slot2_rom_[(address - kSlot2Base) % slot2_rom_.size()]) : nullptr; // never for writes: the image may be a read-only mapping
     case 0xFFu: { // The 32 KiB BIOS region is not mirrored beyond itself.
         if (write || address - kArm9BiosBase >= kArm9BiosRegionSize) {
             return nullptr;
@@ -374,7 +375,7 @@ uint8_t* MemoryBus::Arm7Pointer(uint32_t address, bool write) {
         return video_.CpuPointer(false, address); // VRAM C/D in ARM7 mode
     case 0x08u:
     case 0x09u:
-        return !write && !slot2_rom_.empty() && io_.Slot2Owner() == 1 ? &slot2_rom_[(address - kSlot2Base) % slot2_rom_.size()] : nullptr;
+        return !write && !slot2_rom_.empty() && io_.Slot2Owner() == 1 ? const_cast<uint8_t*>(&slot2_rom_[(address - kSlot2Base) % slot2_rom_.size()]) : nullptr; // never for writes: the image may be a read-only mapping
     default:
         return nullptr;
     }
@@ -394,6 +395,9 @@ uint32_t MemoryBus::AccessCycles(bool arm9, uint32_t address, uint32_t width, bo
 
 
 void MemoryBus::RefreshCpuMaps() {
+    cp15_.RefreshCacheable();
+    arm9_times_.caches = &cp15_.caches();
+    cp15_.caches().code.last = cp15_.caches().data.last = 0u; // it may be uncached or under a TCM now
     // Index 0Fh stands for the BIOS at FFFF0000h (the table uses address bits 24-27).
     for (uint32_t region = 0u; region < 16u; ++region) {
         for (int code = 0; code < 2; ++code) {
@@ -437,14 +441,7 @@ uint32_t MemoryBus::RegionCycles(bool arm9, uint32_t region, bool wide, bool seq
         default: return 1u; // BIOS, WRAM, I/O, OAM
         }
     }
-    // NDS9: cache hits run at the full 66 MHz.
-    // shortcut: no cache is modelled; with a cache enabled, main RAM (and BIOS code) count as hits.
-    const uint32_t control = cp15_.control();
-    const bool icache = (control & (1u << 12)) != 0u;
-    const bool dcache = (control & (1u << 2)) != 0u;
-    if (code ? icache && (region == 0x02u || region == 0xFFu) : dcache && region == 0x02u) {
-        return 1u;
-    }
+    // NDS9, uncached; arm::CacheModel times cached memory.
     if (code) {
         // Opcode fetches are always nonsequential 32-bit with the 3-wait penalty (a Thumb opcode costs half).
         uint32_t bus = 4u; // WRAM, BIOS, I/O, OAM

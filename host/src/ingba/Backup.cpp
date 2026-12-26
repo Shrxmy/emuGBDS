@@ -31,7 +31,13 @@ uint32_t ChipSize(BackupType type) noexcept {
 
 } // namespace
 
-BackupType Backup::Detect(const std::vector<uint8_t>& rom) {
+bool Backup::ValidSize(BackupType type, uint64_t size) noexcept {
+    return type == BackupType::Eeprom ? size == kEepromSmall || size == kEepromLarge
+        : size == ChipSize(type) || (type == BackupType::Flash128K && size == kFlashBankSize); // see Load
+}
+
+
+BackupType Backup::Detect(const core::RomImage& rom) {
     // GBATEK "GBA Cart Backup IDs"; "SRAM_" also matches FRAM carts ("SRAM_F_V").
     struct Id {
         const char* text;
@@ -59,12 +65,12 @@ BackupType Backup::Detect(const std::vector<uint8_t>& rom) {
 bool Backup::Load(BackupType type, const std::filesystem::path& path, std::string& error) {
     *this = Backup{};
     type_ = type;
-    path_ = path;
+    file_ = core::BatteryFile(path);
     data_.assign(ChipSize(type), 0xFFu); // erased FLASH reads FFh; SRAM gets the same blank pattern
     std::error_code exists_error;
     const bool exists = type != BackupType::None && std::filesystem::exists(path, exists_error);
     if (exists_error) {
-        error = "Cannot check save file " + path.string() + ": " + exists_error.message(); // never start blank over it
+        error = "Cannot check save file " + path.u8string() + ": " + exists_error.message(); // never start blank over it
         return false;
     }
     if (!exists) {
@@ -72,17 +78,17 @@ bool Backup::Load(BackupType type, const std::filesystem::path& path, std::strin
     }
     std::ifstream input(path, std::ios::binary);
     if (!input.is_open()) {
-        error = "Failed to open save file: " + path.string();
+        error = "Failed to open save file: " + path.u8string();
         return false;
     }
     const std::vector<uint8_t> file(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>{});
     if (input.bad()) {
-        error = "Failed to read save file: " + path.string();
+        error = "Failed to read save file: " + path.u8string();
         return false;
     }
     if (type == BackupType::Eeprom) {
         if (file.size() != kEepromSmall && file.size() != kEepromLarge) {
-            error = "EEPROM save file must be 512 bytes or 8 KiB: " + path.string();
+            error = "EEPROM save file must be 512 bytes or 8 KiB: " + path.u8string();
             return false;
         }
         data_ = file;
@@ -90,7 +96,7 @@ bool Backup::Load(BackupType type, const std::filesystem::path& path, std::strin
     }
     // A smaller file (e.g. a 64K FLASH save for a 128K chip) fills the start; a larger one would lose data.
     if (file.size() > data_.size()) {
-        error = "Save file is larger than this game's save chip: " + path.string();
+        error = "Save file is larger than this game's save chip: " + path.u8string();
         return false;
     }
     std::copy(file.begin(), file.end(), data_.begin());
@@ -122,7 +128,7 @@ void Backup::Write8(uint32_t offset, uint8_t value) {
         uint8_t& byte = data_[offset & (kSramSize - 1u)];
         if (byte != value) {
             byte = value;
-            Changed();
+            file_.Changed();
         }
     } else if (type_ == BackupType::Flash64K || type_ == BackupType::Flash128K) {
         WriteFlash(offset & (kFlashBankSize - 1u), value);
@@ -194,11 +200,11 @@ void Backup::WriteFlash(uint32_t offset, uint8_t value) {
     case FlashState::EraseCommand:
         if (offset == 0x5555u && value == 0x10u) {
             std::fill(data_.begin(), data_.end(), 0xFFu);
-            Changed();
+            file_.Changed();
         } else if (value == 0x30u) {
             const size_t sector = flash_bank_ * kFlashBankSize + (offset & ~(kFlashSectorSize - 1u));
             std::fill_n(data_.begin() + static_cast<std::ptrdiff_t>(sector), kFlashSectorSize, 0xFFu);
-            Changed();
+            file_.Changed();
         }
         reset();
         return;
@@ -206,7 +212,7 @@ void Backup::WriteFlash(uint32_t offset, uint8_t value) {
         // Programming can only clear bits; GBATEK requires an erased (FFh) target.
         uint8_t& byte = data_[flash_bank_ * kFlashBankSize + offset];
         byte &= value;
-        Changed();
+        file_.Changed();
         reset();
         return;
     }
@@ -286,19 +292,12 @@ void Backup::RunEepromCommand() {
         }
         data_[block * 8u + i] = byte;
     }
-    Changed();
+    file_.Changed();
 }
 
 
 bool Backup::Flush(std::string& error) {
-    if (!dirty_ || type_ == BackupType::None || data_.empty() || path_.empty()) {
-        return true;
-    }
-    if (!core::WriteFileReplacing(path_, data_, error)) {
-        return false;
-    }
-    dirty_ = false;
-    return true;
+    return type_ == BackupType::None || file_.Flush(data_, error);
 }
 
 

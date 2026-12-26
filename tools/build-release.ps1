@@ -2,16 +2,25 @@
 # in roms\ headless (about 15-20% faster code for the interpreter), then the final build uses
 # that profile. Training runs on copies, so your ROM folder and saves are not touched.
 #
-#   .\tools\build-release.ps1 [-StateDir <folder>] [-Frames 900]
+#   .\tools\build-release.ps1 [-StateDir <folder>] [-Frames 900] [-BuildDir build/pgo]
 #
 # -StateDir: optional "<rom name>@<anything>.state" files, to also train on gameplay scenes.
 param(
     [string]$StateDir = "",
-    [int]$Frames = 900
+    [int]$Frames = 900,
+    [string]$BuildDir = "build/pgo"
 )
 $ErrorActionPreference = "Stop"
 $Repo = Split-Path -Parent $PSScriptRoot
-$Build = Join-Path $Repo "build-pgo"
+if ($BuildDir -notmatch '^build[\\/][a-z0-9][a-z0-9_-]*$' -or $BuildDir -match '[\\/]archive$') {
+    throw "Use a dedicated build subfolder such as build/pgo."
+}
+$Build = Join-Path $Repo $BuildDir
+foreach ($dir in @((Join-Path $Repo "build"), $Build, (Join-Path $Build "Release"), (Join-Path $Build "training"))) {
+    if ((Test-Path -LiteralPath $dir) -and (Get-Item -LiteralPath $dir -Force).LinkType) {
+        throw "Build directories cannot be links: $dir"
+    }
+}
 $Exe = Join-Path $Build "Release\emugbds.exe"
 $Pgd = Join-Path $Build "Release\emugbds.pgd"
 
@@ -37,7 +46,7 @@ Copy-Item (Join-Path $Tools "pgort140.dll") (Split-Path -Parent $Exe) -Force
 
 # Copies only: a game could write its save during training.
 $Training = Join-Path $Build "training"
-if (Test-Path $Training) { Remove-Item $Training -Recurse -Force }
+if (Test-Path -LiteralPath $Training) { Remove-Item -LiteralPath $Training -Recurse -Force }
 New-Item -ItemType Directory $Training | Out-Null
 $Roms = Get-ChildItem (Join-Path $Repo "roms") -File | Where-Object { $_.Extension -in ".nds", ".gba" }
 foreach ($Rom in $Roms) {

@@ -8,7 +8,7 @@ namespace emugbds::ingba {
 
 inline constexpr uint32_t kCyclesPerFrame = 280896u;
 inline constexpr uint32_t kCyclesPerScanline = 1232u;
-inline constexpr uint32_t kHBlankStartCycle = 1008u;
+inline constexpr uint32_t kHBlankStartCycle = 1006u; // the drawing takes 960, but the flag stays 0 for 1006 (GBATEK)
 inline constexpr uint32_t kVisibleScanlines = 160u;
 inline constexpr uint32_t kTotalScanlines = 228u;
 inline constexpr uint32_t kDispCntAddress = 0x04000000u;
@@ -17,6 +17,17 @@ inline constexpr uint32_t kVCountAddress = 0x04000006u;
 inline constexpr uint32_t kBgCntAddressBase = 0x04000008u;
 inline constexpr uint32_t kBgHofsAddressBase = 0x04000010u;
 inline constexpr uint32_t kBgVofsAddressBase = 0x04000012u;
+inline constexpr uint32_t kBg2AffineAddress = 0x04000020u; // PA-PD, X, Y; BG3's follow 10h later
+inline constexpr uint32_t kWindow0HAddress = 0x04000040u;
+inline constexpr uint32_t kWindow1HAddress = 0x04000042u;
+inline constexpr uint32_t kWindow0VAddress = 0x04000044u;
+inline constexpr uint32_t kWindow1VAddress = 0x04000046u;
+inline constexpr uint32_t kWindowInAddress = 0x04000048u;
+inline constexpr uint32_t kWindowOutAddress = 0x0400004Au;
+inline constexpr uint32_t kMosaicAddress = 0x0400004Cu;
+inline constexpr uint32_t kBlendCntAddress = 0x04000050u;
+inline constexpr uint32_t kBlendAlphaAddress = 0x04000052u;
+inline constexpr uint32_t kBlendYAddress = 0x04000054u;
 inline constexpr uint32_t kModeMask = 0x0007u;
 inline constexpr uint16_t kDispStatVBlank = 0x0001u;
 inline constexpr uint16_t kDispStatHBlank = 0x0002u;

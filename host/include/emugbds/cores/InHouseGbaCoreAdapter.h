@@ -19,10 +19,14 @@ public:
     bool Reset(std::string& error) override;
     bool SaveState(std::vector<uint8_t>& out, std::string& error) override;
     bool LoadState(const std::vector<uint8_t>& data, std::string& error) override;
+    bool FlushSave(std::string& error) override { return !core_ || core_->FlushSave(error); }
+    std::vector<core::UnsavedFile> UnsavedSaves() const override;
     bool IsRunning() const noexcept override;
     void Shutdown() noexcept override;
 
     bool SetBiosPath(const std::filesystem::path& bios_path, std::string& error);
+    // Another window owns the save: the next game loaded reads it and never writes it.
+    void set_save_in_memory(bool enabled) noexcept { save_in_memory_ = enabled; }
     void ApplyInputMasks(uint32_t press_mask, uint32_t release_mask) noexcept;
     bool GetVideoFrame(runtime::VideoFrame& out_frame) const noexcept;
     bool GetAudioChunk(runtime::AudioChunk& out_chunk) const noexcept;
@@ -56,6 +60,7 @@ private:
     std::unique_ptr<ingba::Core> core_;
     bool initialized_ = false;
     bool loaded_ = false;
+    bool save_in_memory_ = false;
     std::optional<std::filesystem::path> bios_path_;
 };
 

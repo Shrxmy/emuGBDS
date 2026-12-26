@@ -27,6 +27,8 @@ struct NdsCartridgeHeaderInfo {
     uint32_t arm7_ram_address = 0;
     uint32_t arm7_size = 0;
 
+    uint32_t used_size = 0; // of the whole ROM (080h)
+
     bool has_dual_arm_payload = false;
 };
 

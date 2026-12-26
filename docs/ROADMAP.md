@@ -19,11 +19,11 @@ Goal: reliable boot + correct video init on more commercial ROMs.
 5. More rendering paths
    - Beyond basic mode3/mode4 smoke, expand to BG/sprite paths incrementally.
 
-Status in 0.4.0: all 10 jsmolka suites that report a result pass with a GBA BIOS.
-Next:
-- windows, display mode, palette and OBJs per scanline instead of once per frame
-- open bus on unused memory and write-only registers
-- the BIOS read latch when interrupts run without a BIOS file (jsmolka BIOS test 003)
+Status in 0.5.0: windows, display mode, palette and OBJs per scanline, open bus, DMA bus time and
+keypad interrupts are done. All 10 jsmolka suites that report a result pass with a GBA BIOS, and
+BIOS test 003 also without one. Pokemon Emerald and Fire Emblem run without a BIOS file.
+Next: changes in the middle of a scanline (the picture is drawn a line at a time), and the BIOS
+functions still missing without a BIOS file (`Core::HandleSoftwareInterrupt` lists the ones there).
 
 ## Phase 2: GBA Audio Correctness
 
@@ -62,9 +62,11 @@ Goal: an in-house DS core that plays commercial games.
    work.
 10. Done: speed. Headless on two cores, every DS game measured runs at about 245 fps
     or more (`docs/PERFORMANCE.md`).
+11. Done in 0.5.0: ARM9 cache timing, the 3D command FIFO's size and speed, exact
+    timer reads, lid and sleep mode, and sound channel addition and capture bugs.
     Next: DS Download Play; ARM9 interpreter speed, the limit in every DS game
-    measured; the CPU caches; and running the armwrestler and rockwrestler menus
-    (only their first screens are checked so far).
+    measured; and running the armwrestler and rockwrestler menus (only their first
+    screens are checked so far).
 
 ## Phase 4: Runtime and Tooling
 
@@ -74,9 +76,13 @@ Goal: better debugging speed and confidence.
    frame step / fast-forward, window scale, DS layout, fullscreen, key
    rebinding, a settings file, a DS save-chip picker, and debug panels (live
    CPU/IO state, layer toggles, screenshots, memory dumps).
+   0.5.0 adds the start page, themes, status bar, one Settings window, save-state
+   slots with pictures, settings per game, and automatic save backups with a window to restore them.
+   Later work includes rewind, input recording, an accuracy inspector, a
+   multiplayer workspace, link cable, and wireless between PCs.
 1. Add optional trace channels (`cpu`, `irq`, `dma`, `swi`, `video`).
 2. Add per-frame debug snapshot dumps for reproducible bug reports.
-3. Split tests into unit + integration suites for faster iteration.
+3. Done in 0.5.0: tests split by subsystem, UI tests on the real app, optional endurance tests.
 
 ## Definition of "Playable Enough" Milestone
 

@@ -5,6 +5,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 TIMEOUT_SECONDS = 120
@@ -150,6 +151,11 @@ def main() -> int:
         action="store_true",
         help="Update tests/accuracy-expected.txt with current hashes",
     )
+    parser.add_argument(
+        "--no-bios",
+        action="store_true",
+        help="Run without any BIOS or firmware file (same expected screens)",
+    )
     args = parser.parse_args()
 
     exe_path = Path(args.exe).resolve()
@@ -174,14 +180,18 @@ def main() -> int:
     out_dir = Path(args.out).resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    bios_dir = repo_root / "bios"
+    if args.no_bios and args.update:
+        print("error: the expected screens are recorded with the BIOS", file=sys.stderr)
+        return 2
+    bios_dir = repo_root / ("no-bios" if args.no_bios else "bios")
     expected_file = repo_root / "tests" / "accuracy-expected.txt"
     expected = load_expected(expected_file)
 
     results: list[tuple[str, str, str, str]] = []  # (rom_name, status, hash, reason)
 
-    for rom_path in roms:
-        ok, sha256, reason = run_rom(exe_path, rom_path, bios_dir, args.frames, out_dir)
+    with ThreadPoolExecutor(max(1, (os.cpu_count() or 4) // 3)) as pool:
+        runs = list(pool.map(lambda rom: run_rom(exe_path, rom, bios_dir, args.frames, out_dir), roms))
+    for rom_path, (ok, sha256, reason) in zip(roms, runs):
         if not ok:
             status = "FAIL"
         else:

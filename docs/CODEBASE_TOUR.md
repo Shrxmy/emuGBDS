@@ -11,9 +11,11 @@
 
 The interactive app (`host/src/frontend/`) owns the SDL window and Dear ImGui
 menus. Opening a ROM builds a new `Session` (`Session.h`) from a `BootConfig`;
-the previous session is destroyed first so its DS save is written before the
-new one reads it. Settings live in `emugbds.ini` next to the executable
-(`Settings.h`, unit-tested in `frontend_settings`). Debug hooks it uses on the
+the files are checked first, then the previous session writes its saves and ends
+before the new one reads them (`AppSession.cpp`). Settings live in `emugbds.ini` next to the executable
+(`Settings.h`, unit-tested in `frontend_settings`), including what single games
+do differently (`GameOverrides`; `App::InEffect` picks the value to use).
+`tests/UiTest.cpp` clicks through the real `App` in a hidden window. Debug hooks it uses on the
 cores: `set_hidden_layers` (GBA `ingba::Core`, DS `Engine2d`) and
 `inds::MemoryBus::DebugRead8`.
 
@@ -56,7 +58,7 @@ Think of this as the host "OS" for emulator cores.
   - `host/src/arm/ThumbExecute.cpp`
 - BIOS/SWI emulation:
   - `host/src/ingba/Swi.cpp`
-- Memory bus, MMIO, timers, DMA, and Flash:
+- Memory bus, MMIO, timers and DMA (save chips: `ingba/Backup.h`):
   - `host/include/emugbds/ingba/MemoryBus.h`
   - `host/src/ingba/MemoryBus.cpp`
 - Audio:
@@ -79,7 +81,7 @@ Think of this as the host "OS" for emulator cores.
 - Backgrounds, sprites, windows, blending, and pixels: `Video.cpp`
 - Input key state plumbing: adapter + `Core::ApplyInputMasks`
 
-The implementation units are shared by the application and test targets through
+The implementation units are shared by the application and test targets (`emugbds_core`) through
 `EMUGBDS_INHOUSE_GBA_SOURCES` in the root `CMakeLists.txt`; keep that list as
 the single source-of-truth when adding a new GBA module.
 
@@ -145,10 +147,8 @@ Used to validate ROM basics and boot metadata.
 
 ## 8) Tests
 
-- File: `tests/TestMain.cpp`
-- Contains:
-  - In-house GBA memory/CPU/video tests
-  - In-house DS CPU, memory, card, video, 3D, and transition tests
-  - Runtime kernel integration tests
+- `tests/*Tests.cpp`: unit tests, one file per subsystem. `tests/TestMain.cpp` lists them;
+  `emugbds_tests ds-video` runs one group, and ctest runs each group as `unit_<group>`.
+- `tests/UiTest.cpp`: the real `App` in a hidden window (`ui_workflows`).
 
 When adding a feature, add or extend at least one test here.

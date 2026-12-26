@@ -173,6 +173,10 @@ public:
     bool RunNoPrefetch(int64_t& balance, CheckIrq&& check_irq, CheckStop&& check_stop);
     const std::string& last_error() const noexcept { return last_error_; }
 
+    // What an undriven bus returns while the current instruction runs: the prefetched opcode
+    // (GBATEK "GBA Unpredictable Things"). GBA pipeline only.
+    uint32_t PrefetchedOpcode() const;
+
     CpuState& state() noexcept { return cpu_; }
     const CpuState& state() const noexcept { return cpu_; }
     uint64_t unknown_arm_instruction_count() const noexcept { return unknown_arm_instruction_count_; }
@@ -385,19 +389,19 @@ private:
             return bus_.Read32Unaligned(address);
         }
         void Write8(uint32_t address, uint8_t value) {
-            Charge<1u, false>(address);
+            Charge<1u, false, true>(address);
             FastWrite<uint8_t>(address, value);
         }
         void Write16(uint32_t address, uint16_t value) {
-            Charge<2u, false>(address);
+            Charge<2u, false, true>(address);
             FastWrite<uint16_t>(address, value);
         }
         void Write32(uint32_t address, uint32_t value) {
-            Charge<4u, false>(address);
+            Charge<4u, false, true>(address);
             FastWrite<uint32_t>(address, value);
         }
         void Write16Unaligned(uint32_t address, uint16_t value) {
-            Charge<2u, false>(address & ~1u);
+            Charge<2u, false, true>(address & ~1u);
             if ((address & 1u) == 0u) {
                 FastWrite<uint16_t>(address, value);
             } else {
@@ -405,7 +409,7 @@ private:
             }
         }
         void Write32Unaligned(uint32_t address, uint32_t value) {
-            Charge<4u, false>(address & ~3u);
+            Charge<4u, false, true>(address & ~3u);
             if ((address & 3u) == 0u) {
                 FastWrite<uint32_t>(address, value);
             } else {
@@ -427,18 +431,37 @@ private:
             cycles_ += (address == next_) ? seq_cost : nonseq_cost;
             next_ = address + 4u;
         }
+        // The ARM9 entered another 32-byte line of a directly mapped code page: true when the instruction
+        // cache serves it, after charging the line load on a miss.
+        bool EnterCodeLine(uint32_t address) const noexcept {
+            if (times_->caches == nullptr || address < times_->itcm_end) {
+                return false;
+            }
+            if (times_->caches->code.last == ((address & ~31u) | 1u)) {
+                return true; // the refill of a branch just loaded it
+            }
+            const uint32_t cost = CachedCost<true, false>(*times_->caches, address);
+            cycles_ += cost > 1u ? cost - 1u : 0u;
+            return cost != 0u;
+        }
         void ChargeCachedFetch2(uint32_t address, uint32_t seq_cost, uint32_t nonseq_cost) const noexcept {
             loaded_ = false;
             cycles_ += (address == next_) ? seq_cost : nonseq_cost;
             next_ = address + 2u;
         }
         void ChargeFetch(uint32_t address, uint32_t width) const {
-            loaded_ = false; // a new instruction
             if (width == 2u) {
-                Charge<2u, true>(address);
+                ChargeUncachedFetch<2u>(address);
             } else {
-                Charge<4u, true>(address);
+                ChargeUncachedFetch<4u>(address);
             }
+        }
+        // For the GBA's CPU, which has no caches.
+        template <uint32_t Width>
+        EMUGBDS_ALWAYS_INLINE void ChargeUncachedFetch(uint32_t address) const {
+            loaded_ = false; // a new instruction
+            cycles_ += Cost<Width, true>(address, address == next_);
+            next_ = address + Width;
         }
         uint16_t CodeFetch16(uint32_t address) const {
             if (read_pages_ != nullptr && (address >> 28u) == 0u && (address & 1u) == 0u) {
@@ -468,7 +491,14 @@ private:
         }
         // A taken branch refills the pipeline: one more (sequential) opcode fetch at the target.
         void Refill(uint32_t target, uint32_t width) const {
-            if (width == 2u) {
+            if (times_ != nullptr && times_->caches != nullptr) {
+                if (times_->caches->code.last == (((target + width) & ~31u) | 1u)) {
+                    cycles_ += 1u;
+                    return;
+                }
+                const uint32_t cached = DirectCachedCost<true, false>(target + width);
+                cycles_ += cached != 0u ? cached : width == 2u ? Cost<2u, true>(target + 2u, true) : Cost<4u, true>(target + 4u, true);
+            } else if (width == 2u) {
                 cycles_ += Cost<2u, true>(target + 2u, true);
             } else {
                 cycles_ += Cost<4u, true>(target + 4u, true);
@@ -507,21 +537,42 @@ private:
                 loaded_ = true;
                 cycles_ += 1u;
             }
-            cycles_ += TableCost<4u, false>(*times_, start_address, start_address == next_);
-            if (count > 1u) {
-                cycles_ += (count - 1u) * TableCost<4u, false>(*times_, start_address + 4u, true);
+            if (!ChargeCachedBlock<false>(start_address, count)) {
+                ChargeUncachedBlock(start_address, count);
             }
             next_ = start_address + count * 4u;
         }
         void ChargeBlockWrite(uint32_t start_address, uint32_t count) const noexcept {
-            cycles_ += TableCost<4u, false>(*times_, start_address, start_address == next_);
-            if (count > 1u) {
-                cycles_ += (count - 1u) * TableCost<4u, false>(*times_, start_address + 4u, true);
+            if (!ChargeCachedBlock<true>(start_address, count)) {
+                ChargeUncachedBlock(start_address, count);
             }
             next_ = start_address + count * 4u;
         }
 
     private:
+        void ChargeUncachedBlock(uint32_t start_address, uint32_t count) const noexcept {
+            cycles_ += TableCost<4u, false>(*times_, start_address, start_address == next_);
+            if (count > 1u) {
+                cycles_ += (count - 1u) * TableCost<4u, false>(*times_, start_address + 4u, true);
+            }
+        }
+        // `count` words of cached memory: a cycle each, plus the line loads. False when it is not cached.
+        template <bool Write>
+        bool ChargeCachedBlock(uint32_t start_address, uint32_t count) const noexcept {
+            const uint32_t first = DirectCachedCost<false, Write>(start_address);
+            if (first == 0u) {
+                return false;
+            }
+            cycles_ += first + count - 1u;
+            if constexpr (!Write) {
+                const uint32_t end = start_address + count * 4u;
+                for (uint32_t line = (start_address | 31u) + 1u; line < end; line += 32u) {
+                    const uint32_t cost = CachedCost<false, false>(*times_->caches, line);
+                    cycles_ += cost > 1u ? cost - 1u : 0u;
+                }
+            }
+            return true;
+        }
         template <typename T>
         T FastRead(uint32_t address) const {
             if (read_pages_ != nullptr && (address >> 28u) == 0u) {
@@ -577,7 +628,7 @@ private:
                                      : bus_.AccessCycles(address, Width, sequential, Code);
         }
         template <uint32_t Width, bool Code>
-        static uint32_t TableCost(const AccessTimes& times, uint32_t address, bool sequential) noexcept {
+        EMUGBDS_ALWAYS_INLINE static uint32_t TableCost(const AccessTimes& times, uint32_t address, bool sequential) noexcept {
             if constexpr (Code) {
                 if (address < times.itcm_end) {
                     return times.tcm_cost;
@@ -589,9 +640,62 @@ private:
             }
             return times.cost[(address >> 24u) & 0xFu][Code ? 1 : 0][sequential ? 1 : 0][Width == 4u ? 1 : 0];
         }
-        template <uint32_t Width, bool Code>
+        // An access to memory the ARM9's caches may hold; returns 0 when it is not cached.
+        // shortcut: the write buffer never fills, so writes to cached memory cost one cycle.
+        template <bool Code, bool Write>
+        EMUGBDS_ALWAYS_INLINE static uint32_t CachedCost(CacheModel& caches, uint32_t address) noexcept {
+            if ((address >> 24u) == 0x02u) {
+                if ((caches.cacheable[(address >> 12u) & 0xFFFu] & (Code ? CacheModel::kCacheCode : CacheModel::kCacheData)) == 0u) {
+                    return 0u;
+                }
+                if constexpr (Write) {
+                    return 1u;
+                } else if constexpr (Code) {
+                    return caches.code.Touch(address) ? 1u : CacheModel::kMainRamMiss;
+                } else {
+                    return caches.data.Touch(address) ? 1u : CacheModel::kMainRamMiss;
+                }
+            }
+            if (Code && caches.bios_cacheable && address >= 0xFFFF0000u) {
+                return caches.code.Touch(address) ? 1u : CacheModel::kBiosMiss;
+            }
+            return 0u;
+        }
+        // CachedCost for any address and CPU: 0 as well on CPUs without caches and in the TCMs, which come first.
+        template <bool Code, bool Write>
+        uint32_t DirectCachedCost(uint32_t address) const noexcept {
+            if (times_ == nullptr || times_->caches == nullptr || address < times_->itcm_end ||
+                (!Code && address - times_->dtcm_base < times_->dtcm_size)) {
+                return 0u;
+            }
+            return CachedCost<Code, Write>(*times_->caches, address);
+        }
+        template <uint32_t Width, bool Code, bool Write = false>
         void Charge(uint32_t address) const {
+            if (times_ != nullptr && times_->caches != nullptr) {
+                if constexpr (!Code) { // stacks live in the DTCM
+                    if (address - times_->dtcm_base < times_->dtcm_size) {
+                        cycles_ += times_->tcm_cost;
+                        next_ = address + Width;
+                        return;
+                    }
+                }
+                const uint32_t last = Code ? times_->caches->code.last : times_->caches->data.last;
+                if (last == ((address & ~31u) | 1u)) { // still the same cache line
+                    cycles_ += 1u;
+                    next_ = address + Width;
+                    return;
+                }
+                ChargeWithCaches<Width, Code, Write>(address);
+                return;
+            }
             cycles_ += Cost<Width, Code>(address, address == next_);
+            next_ = address + Width;
+        }
+        template <uint32_t Width, bool Code, bool Write>
+        EMUGBDS_NEVER_INLINE void ChargeWithCaches(uint32_t address) const {
+            const uint32_t cost = DirectCachedCost<Code, Write>(address);
+            cycles_ += cost != 0u ? cost : Cost<Width, Code>(address, address == next_);
             next_ = address + Width;
         }
         template <uint32_t Width>
@@ -613,7 +717,19 @@ private:
         uint8_t* const* write_pages_ = nullptr;
     };
 
+    // RunNoPrefetch's current code page and its fetch costs; stale once FastMemory::revision moves on.
+    struct CodePage {
+        const uint8_t* bytes = nullptr;
+        uint32_t tag = 0xFFFFFFFFu;
+        uint32_t revision = 0u;
+        uint32_t seq_cost4 = 1u;
+        uint32_t nonseq_cost4 = 1u;
+        uint32_t seq_cost2 = 1u;
+        uint32_t nonseq_cost2 = 1u;
+    };
+
     TimedBus bus_;
+    CodePage code_page_{};
     ICpuHost& host_;
     bool v5_ = false;
     bool prefetch_pipeline_ = false;
@@ -635,13 +751,9 @@ bool ArmCpu::RunNoPrefetch(int64_t& balance, CheckIrq&& check_irq, CheckStop&& c
     const FastMemory* fast = bus_.fast_memory();
     const AccessTimes* times = bus_.access_times();
 
-    uint32_t code_page_tag = 0xFFFFFFFFu;
-    const uint8_t* code_page = nullptr;
-    uint32_t code_seq_cost4 = 1u;
-    uint32_t code_nonseq_cost4 = 1u;
-    uint32_t code_seq_cost2 = 1u;
-    uint32_t code_nonseq_cost2 = 1u;
-    uint32_t code_rev = 0u;
+    CodePage code = code_page_; // slices are short, so the page usually is still the one from the last slice
+    uint32_t code_line = 0xFFFFFFFFu; // the ARM9's current instruction cache line
+    bool code_line_cached = false;
 
     cpu_.thumb = (cpu_.cpsr & kCpsrThumbBit) != 0u;
 
@@ -653,20 +765,22 @@ bool ArmCpu::RunNoPrefetch(int64_t& balance, CheckIrq&& check_irq, CheckStop&& c
         if (cpu_.thumb) {
             uint16_t thumb_instruction = 0u;
             const uint32_t page_idx = pc >> FastMemory::kPageShift;
-            if (page_idx == code_page_tag && fast->revision == code_rev && (pc & 1u) == 0u) {
-                std::memcpy(&thumb_instruction, code_page + (pc & FastMemory::kPageMask), sizeof(thumb_instruction));
-                bus_.ChargeCachedFetch2(pc, code_seq_cost2, code_nonseq_cost2);
+            if (page_idx == code.tag && fast->revision == code.revision && (pc & 1u) == 0u) {
+                std::memcpy(&thumb_instruction, code.bytes + (pc & FastMemory::kPageMask), sizeof(thumb_instruction));
+                if constexpr (V5) {
+                    if ((pc >> 5u) != code_line) {
+                        code_line = pc >> 5u;
+                        code_line_cached = bus_.EnterCodeLine(pc);
+                    }
+                }
+                bus_.ChargeCachedFetch2(pc, code_line_cached ? 1u : code.seq_cost2, code_line_cached ? 1u : code.nonseq_cost2);
             } else {
                 thumb_instruction = bus_.Fetch16(pc);
                 if (fast != nullptr && times != nullptr && (pc >> 28u) == 0u && fast->read_hole_size == 0u) {
                     if (const uint8_t* p = fast->read_pages[page_idx]) {
-                        code_page = p;
-                        code_page_tag = page_idx;
-                        code_rev = fast->revision;
-                        code_seq_cost4 = bus_.TableCodeCost<4u>(pc, true);
-                        code_nonseq_cost4 = bus_.TableCodeCost<4u>(pc, false);
-                        code_seq_cost2 = bus_.TableCodeCost<2u>(pc, true);
-                        code_nonseq_cost2 = bus_.TableCodeCost<2u>(pc, false);
+                        code = {p, page_idx, fast->revision, bus_.TableCodeCost<4u>(pc, true), bus_.TableCodeCost<4u>(pc, false),
+                            bus_.TableCodeCost<2u>(pc, true), bus_.TableCodeCost<2u>(pc, false)};
+                        code_page_ = code;
                     }
                 }
             }
@@ -678,20 +792,22 @@ bool ArmCpu::RunNoPrefetch(int64_t& balance, CheckIrq&& check_irq, CheckStop&& c
         } else {
             uint32_t instruction = 0u;
             const uint32_t page_idx = pc >> FastMemory::kPageShift;
-            if (page_idx == code_page_tag && fast->revision == code_rev && (pc & 3u) == 0u) {
-                std::memcpy(&instruction, code_page + (pc & FastMemory::kPageMask), sizeof(instruction));
-                bus_.ChargeCachedFetch4(pc, code_seq_cost4, code_nonseq_cost4);
+            if (page_idx == code.tag && fast->revision == code.revision && (pc & 3u) == 0u) {
+                std::memcpy(&instruction, code.bytes + (pc & FastMemory::kPageMask), sizeof(instruction));
+                if constexpr (V5) {
+                    if ((pc >> 5u) != code_line) {
+                        code_line = pc >> 5u;
+                        code_line_cached = bus_.EnterCodeLine(pc);
+                    }
+                }
+                bus_.ChargeCachedFetch4(pc, code_line_cached ? 1u : code.seq_cost4, code_line_cached ? 1u : code.nonseq_cost4);
             } else {
                 instruction = bus_.Fetch32(pc);
                 if (fast != nullptr && times != nullptr && (pc >> 28u) == 0u && fast->read_hole_size == 0u) {
                     if (const uint8_t* p = fast->read_pages[page_idx]) {
-                        code_page = p;
-                        code_page_tag = page_idx;
-                        code_rev = fast->revision;
-                        code_seq_cost4 = bus_.TableCodeCost<4u>(pc, true);
-                        code_nonseq_cost4 = bus_.TableCodeCost<4u>(pc, false);
-                        code_seq_cost2 = bus_.TableCodeCost<2u>(pc, true);
-                        code_nonseq_cost2 = bus_.TableCodeCost<2u>(pc, false);
+                        code = {p, page_idx, fast->revision, bus_.TableCodeCost<4u>(pc, true), bus_.TableCodeCost<4u>(pc, false),
+                            bus_.TableCodeCost<2u>(pc, true), bus_.TableCodeCost<2u>(pc, false)};
+                        code_page_ = code;
                     }
                 }
             }

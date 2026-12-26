@@ -241,7 +241,7 @@ bool ArmCpu::StepPrefetchFast() {
             pipeline_valid_ = true;
         }
         const uint16_t instruction = static_cast<uint16_t>(pipeline_[0]);
-        bus_.ChargeFetch(pc, 2u);
+        bus_.ChargeUncachedFetch<2u>(pc);
         pipeline_[0] = pipeline_[1];
         pipeline_[1] = bus_.CodeFetch16(pc + 4u);
         pipeline_pc_ = pc + 2u;
@@ -262,7 +262,7 @@ bool ArmCpu::StepPrefetchFast() {
         pipeline_valid_ = true;
     }
     const uint32_t instruction = pipeline_[0];
-    bus_.ChargeFetch(pc, 4u);
+    bus_.ChargeUncachedFetch<4u>(pc);
     pipeline_[0] = pipeline_[1];
     pipeline_[1] = bus_.CodeFetch32(pc + 8u);
     pipeline_pc_ = pc + 4u;
@@ -357,6 +357,26 @@ bool ArmCpu::StepPrefetchFast() {
         bus_.Refill(cpu_.r[15], cpu_.thumb ? 2u : 4u);
     }
     return ok;
+}
+
+
+uint32_t ArmCpu::PrefetchedOpcode() const {
+    const uint32_t latest = pipeline_[1]; // [$+8] in ARM code, [$+4] in Thumb
+    if (!pipeline_thumb_) {
+        return latest;
+    }
+    const uint32_t pc = pipeline_pc_ - 2u;
+    const bool aligned = (pc & 2u) == 0u;
+    switch (pc >> 24u) {
+    case 0x00u: // BIOS and OAM fetch whole words
+    case 0x07u:
+        return aligned ? latest | (static_cast<uint32_t>(bus_.CodeFetch16(pc + 6u)) << 16u) : pipeline_[0] | (latest << 16u);
+    case 0x03u: // IWRAM leaves the other half as the previous fetch left it
+        // shortcut: a data read just before would replace that half; no known game depends on it.
+        return aligned ? latest | (pipeline_[0] << 16u) : pipeline_[0] | (latest << 16u);
+    default: // 16-bit memory puts the halfword on both halves
+        return latest * 0x00010001u;
+    }
 }
 
 

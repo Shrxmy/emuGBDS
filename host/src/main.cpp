@@ -1,9 +1,10 @@
-#include "emugbds/core/SaveFile.h"
 #include "emugbds/boot/BootPolicy.h"
 #include "emugbds/core/HostPerformance.h"
+#include "emugbds/frontend/SaveSlots.h"
 #include "emugbds/frontend/Session.h"
 
 #include <algorithm>
+#include <charconv>
 #include <cstdint>
 #include <filesystem>
 #include <iomanip>
@@ -29,6 +30,7 @@ struct CliOptions {
     emugbds::runtime::BootConfig boot{};
     uint64_t frames = 1;
     std::optional<std::filesystem::path> load_state;
+    std::filesystem::path frame_stats;
     bool frames_explicit = false;
     GbaBackend gba_backend = GbaBackend::Auto;
     bool interactive = false;
@@ -41,8 +43,8 @@ void PrintUsage() {
     std::cout
         << "emuGBDS " EMUGBDS_VERSION " - unified DS/GBA host prototype\n"
         << "Usage:\n"
-        << "  emugbds [--mode auto|ds|gba] [--gba-core auto|internal] [--nds <rom.nds>] [--gba <rom.gba>] [--slot2 <rom.gba>] [--bios-gba <bios.bin>] [--no-bios-gba] [--bios-nds7 <biosnds7.bin>] [--bios-nds9 <biosnds9.bin>] [--firmware-nds <firmware.bin>] [--boot-mode auto|ds-firmware|direct] [--ds-menu] [--trace-transition] [--frames N] [--load-state <file>] [--interactive] [--uncapped] [--debug-stats] [--version] [rom.gba|rom.nds]\n"
-        << "Without --frames the window opens (with --frames N it runs N frames headless, unless --interactive; --load-state starts a headless run from a state).\n";
+        << "  emugbds [--mode auto|ds|gba] [--gba-core auto|internal] [--nds <rom.nds>] [--gba <rom.gba>] [--slot2 <rom.gba>] [--bios-gba <bios.bin>] [--no-bios-gba] [--bios-nds7 <biosnds7.bin>] [--bios-nds9 <biosnds9.bin>] [--firmware-nds <firmware.bin>] [--boot-mode auto|ds-firmware|direct] [--ds-menu] [--trace-transition] [--frames N] [--load-state <file>] [--interactive] [--uncapped] [--debug-stats] [--frame-stats <out.json>] [--version] [rom.gba|rom.nds]\n"
+        << "Without --frames the window opens (with --frames N it runs N frames headless, unless --interactive; --load-state starts a headless run from a state; --frame-stats writes how evenly the window's frames came).\n";
 }
 
 bool ParseMode(const std::string& text, emugbds::core::ModeHint& out_mode) {
@@ -89,10 +91,11 @@ bool ParseGbaBackend(const std::string& text, CliOptions::GbaBackend& out_backen
     return false;
 }
 
-bool ParseArgs(int argc, char** argv, CliOptions& options, std::string& error) {
+bool ParseArgs(const std::vector<std::string>& argv, CliOptions& options, std::string& error) {
+    const int argc = static_cast<int>(argv.size());
     bool positional_rom_consumed = false;
     for (int i = 1; i < argc; ++i) {
-        const std::string arg = argv[i];
+        const std::string& arg = argv[static_cast<size_t>(i)];
         if (arg == "--help" || arg == "-h") {
             PrintUsage();
             return false;
@@ -106,7 +109,7 @@ bool ParseArgs(int argc, char** argv, CliOptions& options, std::string& error) {
                 error = "Missing value for --mode";
                 return false;
             }
-            if (!ParseMode(argv[++i], options.boot.mode_hint)) {
+            if (!ParseMode(argv[static_cast<size_t>(++i)], options.boot.mode_hint)) {
                 error = "Invalid --mode value";
                 return false;
             }
@@ -117,7 +120,7 @@ bool ParseArgs(int argc, char** argv, CliOptions& options, std::string& error) {
                 error = "Missing value for --gba-core";
                 return false;
             }
-            if (!ParseGbaBackend(argv[++i], options.gba_backend)) {
+            if (!ParseGbaBackend(argv[static_cast<size_t>(++i)], options.gba_backend)) {
                 error = "Invalid --gba-core value";
                 return false;
             }
@@ -128,7 +131,7 @@ bool ParseArgs(int argc, char** argv, CliOptions& options, std::string& error) {
                 error = "Missing value for --nds";
                 return false;
             }
-            options.boot.nds_rom_path = std::filesystem::path(argv[++i]);
+            options.boot.nds_rom_path = std::filesystem::u8path(argv[static_cast<size_t>(++i)]);
             continue;
         }
         if (arg == "--gba") {
@@ -136,7 +139,7 @@ bool ParseArgs(int argc, char** argv, CliOptions& options, std::string& error) {
                 error = "Missing value for --gba";
                 return false;
             }
-            options.boot.gba_rom_path = std::filesystem::path(argv[++i]);
+            options.boot.gba_rom_path = std::filesystem::u8path(argv[static_cast<size_t>(++i)]);
             continue;
         }
         if (arg == "--slot2") {
@@ -144,7 +147,7 @@ bool ParseArgs(int argc, char** argv, CliOptions& options, std::string& error) {
                 error = "Missing value for --slot2";
                 return false;
             }
-            options.boot.slot2_rom_path = std::filesystem::path(argv[++i]);
+            options.boot.slot2_rom_path = std::filesystem::u8path(argv[static_cast<size_t>(++i)]);
             continue;
         }
         if (arg == "--bios-gba") {
@@ -152,7 +155,7 @@ bool ParseArgs(int argc, char** argv, CliOptions& options, std::string& error) {
                 error = "Missing value for --bios-gba";
                 return false;
             }
-            options.boot.gba_bios_path = std::filesystem::path(argv[++i]);
+            options.boot.gba_bios_path = std::filesystem::u8path(argv[static_cast<size_t>(++i)]);
             continue;
         }
         if (arg == "--no-bios-gba") {
@@ -165,7 +168,7 @@ bool ParseArgs(int argc, char** argv, CliOptions& options, std::string& error) {
                 error = "Missing value for --bios-nds7";
                 return false;
             }
-            options.boot.nds_bios7_path = std::filesystem::path(argv[++i]);
+            options.boot.nds_bios7_path = std::filesystem::u8path(argv[static_cast<size_t>(++i)]);
             continue;
         }
         if (arg == "--bios-nds9") {
@@ -173,7 +176,7 @@ bool ParseArgs(int argc, char** argv, CliOptions& options, std::string& error) {
                 error = "Missing value for --bios-nds9";
                 return false;
             }
-            options.boot.nds_bios9_path = std::filesystem::path(argv[++i]);
+            options.boot.nds_bios9_path = std::filesystem::u8path(argv[static_cast<size_t>(++i)]);
             continue;
         }
         if (arg == "--firmware-nds") {
@@ -181,7 +184,7 @@ bool ParseArgs(int argc, char** argv, CliOptions& options, std::string& error) {
                 error = "Missing value for --firmware-nds";
                 return false;
             }
-            options.boot.nds_firmware_path = std::filesystem::path(argv[++i]);
+            options.boot.nds_firmware_path = std::filesystem::u8path(argv[static_cast<size_t>(++i)]);
             continue;
         }
         if (arg == "--boot-mode") {
@@ -189,7 +192,7 @@ bool ParseArgs(int argc, char** argv, CliOptions& options, std::string& error) {
                 error = "Missing value for --boot-mode";
                 return false;
             }
-            if (!ParseDsBootMode(argv[++i], options.boot.ds_boot_mode)) {
+            if (!ParseDsBootMode(argv[static_cast<size_t>(++i)], options.boot.ds_boot_mode)) {
                 error = "Invalid --boot-mode value";
                 return false;
             }
@@ -225,7 +228,15 @@ bool ParseArgs(int argc, char** argv, CliOptions& options, std::string& error) {
                 error = "Missing value for --load-state";
                 return false;
             }
-            options.load_state = std::filesystem::path(argv[++i]);
+            options.load_state = std::filesystem::u8path(argv[static_cast<size_t>(++i)]);
+            continue;
+        }
+        if (arg == "--frame-stats") {
+            if (i + 1 >= argc) {
+                error = "Missing value for --frame-stats";
+                return false;
+            }
+            options.frame_stats = std::filesystem::u8path(argv[static_cast<size_t>(++i)]);
             continue;
         }
         if (arg == "--frames") {
@@ -233,7 +244,12 @@ bool ParseArgs(int argc, char** argv, CliOptions& options, std::string& error) {
                 error = "Missing value for --frames";
                 return false;
             }
-            options.frames = std::stoull(argv[++i]);
+            const std::string& number = argv[static_cast<size_t>(++i)];
+            const auto [end, result] = std::from_chars(number.data(), number.data() + number.size(), options.frames);
+            if (result != std::errc{} || end != number.data() + number.size()) {
+                error = "Invalid --frames value";
+                return false;
+            }
             options.frames_explicit = true;
             continue;
         }
@@ -242,8 +258,8 @@ bool ParseArgs(int argc, char** argv, CliOptions& options, std::string& error) {
                 error = "Multiple positional ROM paths were provided; use --gba/--nds/--slot2 for additional files";
                 return false;
             }
-            const std::filesystem::path rom_path(arg);
-            const std::string ext = rom_path.extension().string();
+            const std::filesystem::path rom_path = std::filesystem::u8path(arg);
+            const std::string ext = rom_path.extension().u8string();
             if (ext == ".gba" || ext == ".GBA") {
                 options.boot.gba_rom_path = rom_path;
             } else if (ext == ".nds" || ext == ".NDS") {
@@ -300,11 +316,11 @@ void PrintDsBringUpReport(const emugbds::inds::Core& core) {
 
 } // namespace
 
-int main(int argc, char** argv) {
+static int Main(const std::vector<std::string>& argv) {
     emugbds::core::PreferPerformanceCores(); // emulation runs on this thread
     CliOptions options;
     std::string error;
-    if (!ParseArgs(argc, argv, options, error)) {
+    if (!ParseArgs(argv, options, error)) {
         if (!error.empty()) {
             std::cerr << "Argument error: " << error << '\n';
             PrintUsage();
@@ -331,6 +347,7 @@ int main(int argc, char** argv) {
         app.no_gba_bios = options.no_gba_bios;
         app.frame_limit = options.frames_explicit ? options.frames : 0u;
         app.uncapped = options.uncapped;
+        app.frame_stats = options.frame_stats;
         if (!emugbds::frontend::RunApp(app, session, executed_frames, error)) {
             std::cerr << "Interactive execution failed: " << error << '\n';
             return 1;
@@ -352,10 +369,14 @@ int main(int argc, char** argv) {
             std::cerr << "Boot failed: " << error << '\n';
             return 1;
         }
+        if (const emugbds::runtime::BootConfig& started = session->config();
+            started.save_in_memory || started.slot2_save_in_memory || started.firmware_save_in_memory) {
+            std::cerr << "Another emuGBDS has a save of this game open; this run will not write it.\n";
+        }
         if (options.load_state.has_value()) {
             std::vector<uint8_t> state;
             emugbds::core::IEmuCore* core = session->kernel().active_core();
-            if (core == nullptr || !emugbds::core::ReadWholeFile(*options.load_state, state, error) || !core->LoadState(state, error)) {
+            if (core == nullptr || !emugbds::frontend::ReadSlotState(*options.load_state, state, error) || !core->LoadState(state, error)) {
                 std::cerr << "Could not load the state: " << error << '\n';
                 return 1;
             }
@@ -417,3 +438,18 @@ int main(int argc, char** argv) {
     }
     return 0;
 }
+
+#ifdef _WIN32
+// The plain main() gets names in the PC's old code page, which loses the letters it does not have.
+int wmain(int argc, wchar_t** argv) {
+    std::vector<std::string> arguments;
+    for (int i = 0; i < argc; ++i) {
+        arguments.push_back(std::filesystem::path(argv[i]).u8string());
+    }
+    return Main(arguments);
+}
+#else
+int main(int argc, char** argv) {
+    return Main({argv, argv + argc});
+}
+#endif
