@@ -5,18 +5,23 @@
     "system": "GBA",
     "sha256": "f1200d19771b366b6ead15dec0eee4a7785b538d894c069c36f7592321ee799b",
     "status": "In-game",
-    "build": "0.5.1 emulation",
+    "build": "0.6.0 in development",
     "date": "2026-12-27",
-    "evidence": "Script: new game, settings, Lyn's prologue, moving, a counterattacked battle with the right damage shown.",
-    "limits": "The prologue's first two turns only. Saving in the game, later chapters and sound were not checked.",
+    "evidence": "Script: new game, settings, all of Lyn's prologue (two fights with the right damage shown, an item, the gate), saving in the game, console off and on, chapter 1 from that save.",
+    "limits": "The prologue and the start of chapter 1 only. Later chapters, link play and sound were not checked.",
     "pictures": {
       "after": "cbfbb6e3ea679c6c9309fe7f9235d6596ef53a9ae6e19dc6303812a8437b3421",
       "attack": "cd901fda42fc232ab6d253f0ebe58f7294b259b6e5cdde4412ba413d6315bab3",
       "battle-end": "cce5a42da88c4fd7981b9a03d159d31a105a053e148ca7141bd559d69839084b",
       "battle": "f3571b546dc78157a886c0ca3e9d682c4032f6b6ca0165401c1347dc9de05df2",
+      "chapter-1": "e96c76619160aed8425e61058af4c6d95640a7a270aa49ab0832a3ade4194794",
+      "continue": "841d29ee2a00a2a09f187c8455984149d3616e8cd276606b4eee2f55847c33dd",
       "move": "bd44b6a95775853e6d87492eb8325be23b5bba72ed959ce873e90799006728e1",
+      "save": "f85e2da44f67583a91fff01fea78f913b50d86e9f543cd49f3e504d66ffd613e",
+      "seize": "3759797d2c964ddfc392b260106144ede39a745ff0ee8d17c9bf23bd6852c63d",
       "story": "eac9f07d6b2e57c569ae59624a48b19bce9a80ed718a18379b15af588e4a15d0",
-      "title-menu": "f5e01808afd0a0f3f374041c2ce393340fa2e27865c222d71bd31a6557a6a327"
+      "title-menu": "46ccaf4567097829dd30ad8ca16fd23b323106bfca35bb1b30ae46964a9a13de",
+      "vulnerary": "b372dab7ccd5d5e849773e454ae786976287ae7a0157c85e853ba5db3b014300"
     }
   },
   {

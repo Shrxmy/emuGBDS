@@ -33,6 +33,7 @@ inline constexpr size_t kIoSize = 0x00000400u;
 
 inline constexpr uint32_t kKeyInputAddress = 0x04000130u;
 inline constexpr uint32_t kKeyCntAddress = 0x04000132u;
+inline constexpr uint32_t kRcntAddress = 0x04000134u;
 inline constexpr uint32_t kInterruptEnableAddress = 0x04000200u;
 inline constexpr uint32_t kInterruptFlagAddress = 0x04000202u;
 inline constexpr uint32_t kWaitCntAddress = 0x04000204u;
@@ -40,6 +41,7 @@ inline constexpr uint32_t kInterruptMasterEnableAddress = 0x04000208u;
 inline constexpr uint32_t kIrqCallbackAddress = 0x03007FFCu;
 inline constexpr uint32_t kBiosIrqFlagsAddress = 0x03007FF8u; // set by the game's handler, awaited by IntrWait
 inline constexpr uint32_t kPostFlgAddress = 0x04000300u;
+inline constexpr uint32_t kHaltCntAddress = 0x04000301u;
 
 inline constexpr std::array<uint32_t, 4u> kDmaBaseAddresses = {
     0x040000B0u,

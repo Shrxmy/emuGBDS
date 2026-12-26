@@ -9,6 +9,7 @@ struct CpuState {
     std::array<uint32_t, 16> r{};
     uint32_t cpsr = 0x0000001Fu;
     bool thumb = false;
+    std::array<uint8_t, 3> padding{}; // save states copy the whole struct: no indeterminate bytes
     // R8-R12 are shared by User/System and the exception modes, but FIQ has
     // its own copies of them.
     std::array<uint32_t, 5> shared_r8_r12{};

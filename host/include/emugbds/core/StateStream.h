@@ -189,7 +189,7 @@ public:
 
 private:
     // Bump when any SyncState layout changes, and gate the change on version() so older files still load.
-    static constexpr uint32_t kVersion = 7u;       // 0.5.0
+    static constexpr uint32_t kVersion = 8u;       // 0.6.0
     static constexpr uint32_t kOldestVersion = 6u; // 0.4.0
 
     void Header() {

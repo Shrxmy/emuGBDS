@@ -416,6 +416,7 @@ private:
                 bus_.Write32Unaligned(address, value);
             }
         }
+        uint32_t& next_address() noexcept { return next_; } // for save states
         uint16_t Fetch16(uint32_t address) const {
             loaded_ = false; // a new instruction
             Charge<2u, true>(address);

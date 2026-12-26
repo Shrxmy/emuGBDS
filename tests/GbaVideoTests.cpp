@@ -360,7 +360,7 @@ void TestIngbaVideoMode2Render(TestContext& t) {
     error.clear();
     t.Expect(core.LoadRom(gba_rom, error), "ingba mode2 core loads ROM");
     error.clear();
-    t.Expect(core.RunFrame(error), "ingba mode2 core runs frame");
+    t.Expect(core.RunFrame(error) && core.RunFrame(error), "ingba mode2 core runs frames"); // the first still sees the setup
 
     const uint32_t* pixels = core.video_pixels();
     t.Expect(pixels != nullptr, "ingba mode2 core exposes video pixels");
@@ -374,6 +374,8 @@ void TestIngbaVideoMode2Render(TestContext& t) {
 // A GBA program that repeats a list of halfword stores forever, each at its scanline:
 // `line` < 228 waits for that VCOUNT first, kNow stores at once.
 constexpr uint32_t kNow = 0xFFFFu;
+constexpr uint32_t kHalt = 0xFFFEu;  // no store: SWI 02h
+constexpr uint32_t kNops = 0xFFFDu;  // no store: `value` instructions of 4 cycles
 struct TimedStore {
     uint32_t line;
     uint32_t address;
@@ -398,6 +400,12 @@ std::vector<uint8_t> BuildTimedStoreRom(const std::vector<TimedStore>& setup, co
         literal += 4u;
     };
     const auto store = [&](const TimedStore& s) {
+        if (s.line == kHalt || s.line == kNops) {
+            for (uint32_t i = 0u; i < (s.line == kHalt ? 1u : s.value); ++i) {
+                emit(s.line == kHalt ? EncodeSwi(0x02u) : 0xE1A00000u); // MOV r0, r0
+            }
+            return;
+        }
         if (s.line != kNow) {
             load(4u, 0x04000006u);
             emit(EncodeLdrhImm(2u, 4u, 0u));
@@ -508,13 +516,7 @@ void TestIngbaAffineAndMosaic(TestContext& t) {
         t.Expect(at(p, 0u, 0u) == kGreen && at(p, 0u, 10u) == kRed, "ingba mode 3 lines follow the unscaled bitmap");
         // GBATEK: a mid-frame reference write sets the origin of the current line, and PD moves on from there.
         const auto q = RenderTimedStores(t, "affine-restart", bitmap, {{0u, 0x0400002Cu, 0x0000u}, {80u, 0x0400002Cu, 0x0000u}});
-        uint32_t green = 0u;
-        for (uint32_t y = 79u; y < 83u; ++y) {
-            if (at(q, 0u, y) == kGreen) {
-                green = y;
-            }
-        }
-        t.Expect(green != 0u && at(q, 0u, green + 10u) == kRed, "ingba writing BG2Y mid-frame restarts the bitmap there");
+        t.Expect(at(q, 0u, 10u) == kRed && at(q, 0u, 90u) == kRed && at(q, 0u, 89u) == kBlack, "ingba writing BG2Y mid-frame restarts the bitmap there");
     }
     {
         auto setup = bitmap;
@@ -533,11 +535,63 @@ void TestIngbaAffineAndMosaic(TestContext& t) {
     }
 }
 
+// Registers written while a line is drawn count from that pixel on (GBATEK "LCD I/O": 960 cycles of drawing
+// end where the H-Blank flag rises, 4 cycles per pixel).
+void TestIngbaRegistersChangeWithinScanline(TestContext& t) {
+    // In line 80, `first` nops after its start: stores a, then b `gap` nops later; line 200 restores.
+    const auto render = [&](const char* name, std::vector<TimedStore> setup, uint32_t address, uint16_t a, uint16_t b, uint16_t restore,
+                            uint16_t first, uint16_t gap) {
+        setup.push_back({kNow, 0x04000204u, 0x0317u}); // no cartridge prefetch: 4 cycles for each opcode in a row
+        setup.push_back({kNow, 0x04000200u, 0x0004u}); // IE: VCOUNT match in line 80; IME stays off, so it only ends HALT
+        setup.push_back({kNow, 0x04000004u, 0x5020u});
+        return RenderTimedStores(t, name, setup, {{200u, address, restore}, {kNow, 0x04000202u, 0xFFFFu}, {kHalt, 0u, 0u},
+            {kNops, 0u, first}, {kNow, address, a}, {kNops, 0u, gap}, {kNow, address, b}});
+    };
+    const auto row = [](const std::vector<uint32_t>& pixels, uint32_t y, uint32_t color) { // first pixel and count of a colour
+        const auto begin = pixels.begin() + y * 240u;
+        return std::make_pair(static_cast<uint32_t>(std::find(begin, begin + 240, color) - begin),
+            static_cast<uint32_t>(std::count(begin, begin + 240, color)));
+    };
+    {
+        const auto bg0 = SolidBg0(0x0100u, 0x001Fu, 0x03E0u); // green over a red backdrop
+        const auto p = render("line-dispcnt", bg0, 0x04000000u, 0u, 0x0100u, 0x0100u, 30u, 20u);
+        const auto [start, width] = row(p, 80u, kRed);
+        t.Expect(start >= 25u && start <= 30u, "ingba a DISPCNT write shows at the pixel being drawn");
+        t.Expect(start + width < 60u && row(p, 80u, kGreen).second == 240u - width, "ingba the line goes on with the second write");
+        t.Expect(row(p, 79u, kRed).second == 0u && row(p, 81u, kRed).second == 0u, "ingba the lines around it are whole");
+        const auto wider = row(render("line-dispcnt-wide", bg0, 0x04000000u, 0u, 0x0100u, 0x0100u, 30u, 60u), 80u, kRed);
+        t.Expect(wider.first == start && wider.second == width + 40u, "ingba 4 cycles are one pixel");
+        const auto later = row(render("line-dispcnt-late", bg0, 0x04000000u, 0u, 0x0100u, 0x0100u, 50u, 20u), 80u, kRed);
+        t.Expect(later.first == start + 20u && later.second == width, "ingba a later write starts further right");
+        const auto blank = render("line-hblank", bg0, 0x04000000u, 0u, 0x0100u, 0x0100u, 250u, 80u);
+        t.Expect(row(blank, 80u, kRed).second == 0u && row(blank, 81u, kRed).first == 0u, "ingba an H-Blank write waits for the next line");
+    }
+    {
+        auto setup = SolidBg0(0x0100u, 0u, 0x03E0u);
+        setup.push_back({kNow, 0x04000050u, 0x0081u}); // BG0 brightens
+        const auto p = render("line-brightness", setup, 0x04000054u, 16u, 0u, 0u, 30u, 20u);
+        t.Expect(row(p, 80u, kWhite).first >= 25u && row(p, 80u, kWhite).second > 20u && row(p, 80u, kGreen).second > 150u,
+            "ingba BLDY changes within a line");
+    }
+    {
+        // Mode 3, one red pixel at x=100 of lines 80 and 81; BG2X moves the picture left by 10.
+        const std::vector<TimedStore> setup = {{kNow, 0x04000000u, 0x0403u}, {kNow, 0x04000020u, 0x0100u}, {kNow, 0x04000026u, 0x0100u},
+            {kNow, 0x06000000u + 480u * 80u + 200u, 0x001Fu}, {kNow, 0x06000000u + 480u * 81u + 200u, 0x001Fu}};
+        const auto p = render("line-affine", setup, 0x04000028u, 0x0A00u, 0x0A00u, 0u, 30u, 1u);
+        t.Expect(row(p, 80u, kRed) == std::make_pair(90u, 1u), "ingba BG2X written within a line sets that line's origin");
+        t.Expect(row(p, 81u, kRed) == std::make_pair(90u, 1u), "ingba and the next line goes on from it");
+        const auto q = render("line-affine-scale", setup, 0x04000020u, 0u, 0x0100u, 0x0100u, 30u, 10u);
+        const uint32_t moved = row(q, 80u, kRed).first; // PA=0 stands still for as long as it lasts
+        t.Expect(moved > 110u && moved < 125u && row(q, 80u, kRed).second == 1u, "ingba BG2PA counts from the pixel it was written at");
+        t.Expect(row(q, 81u, kRed) == std::make_pair(100u, 1u), "ingba and leaves the next line's origin alone");
+    }
+}
+
 // Pictures nobody will see are not drawn, and afterwards the console is exactly where it would have been.
 void TestIngbaUnseen(TestContext& t) {
     const auto path = MakeTempRoot() / "ingba-timed-stores" / "unseen.gba";
     WriteFile(path, BuildTimedStoreRom({{kNow, 0x04000000u, 0x1403u}, {kNow, 0x04000020u, 0x0100u}, {kNow, 0x04000026u, 0x0080u}, {kNow, 0x06000000u, 0x03E0u},
-        {kNow, 0x04000028u, 0x0010u}}, {{0u, 0x05000000u, 0x001Fu}, {40u, 0x0400002Cu, 0x0100u}, {80u, 0x05000000u, 0x7C00u}, {90u, 0x07000000u, 20u}}));
+        {kNow, 0x04000028u, 0x0010u}}, {{60u, 0x04000020u, 0x0100u}, {kNow, 0x04000020u, 0x0080u}, {kNow, 0x04000028u, 0x0020u}, {0u, 0x05000000u, 0x001Fu}, {40u, 0x0400002Cu, 0x0100u}, {80u, 0x05000000u, 0x7C00u}, {90u, 0x07000000u, 20u}}));
     std::array<emugbds::ingba::Core, 2> cores;
     std::array<std::vector<uint8_t>, 2> states;
     std::string error;
@@ -808,6 +862,7 @@ std::vector<NamedTest> GbaVideoTests() {
         {"ingba_video_obj_render", &TestIngbaVideoObjRender},
         {"ingba_video_mode2_render", &TestIngbaVideoMode2Render},
         {"ingba_registers_change_per_scanline", &TestIngbaRegistersChangePerScanline},
+        {"ingba_registers_change_within_scanline", &TestIngbaRegistersChangeWithinScanline},
         {"ingba_affine_and_mosaic", &TestIngbaAffineAndMosaic},
         {"ingba_unseen", &TestIngbaUnseen},
         {"ingba_object_effects", &TestIngbaObjectEffects},

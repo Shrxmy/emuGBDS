@@ -63,10 +63,12 @@ private:
         uint32_t read = 0u;
         uint32_t count = 0u;
         int8_t output = 0;
+        std::array<uint8_t, 3u> padding{}; // save states copy the whole struct: no indeterminate bytes
     };
 
     struct Channel {
         bool on = false;
+        std::array<uint8_t, 3u> padding{}; // as in Fifo
         uint32_t length = 0u;      // length clocks left
         int32_t timer = 0;         // cycles until the waveform steps
         uint32_t position = 0u;    // duty step (square) or wave digit
@@ -80,6 +82,8 @@ private:
     int32_t Period(uint32_t channel) const noexcept;
     int32_t Level(uint32_t channel) const noexcept;
     void Trigger(uint32_t channel);
+    // Channel 1 after its next sweep step; past 2047 it stops.
+    uint32_t NextSweepFrequency() const noexcept;
     void StepWaveform(uint32_t channel);
     void ClockSequencer();
     void SyncPsg();

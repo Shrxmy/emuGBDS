@@ -76,5 +76,7 @@ long. Run `--update` after an emulation change only when you have looked at the 
 
 - Sound is not compared.
 - A picture is one frame. A glitch between two shots goes unseen.
-- State bytes are counted, not judged. GBA states contain a few padding bytes that nobody sets, and leave out whether
-  the next opcode fetch is sequential, so a loaded game can be a few cycles off while the pictures match.
+- DS state bytes are counted, not judged. GBA states must match byte for byte, on a second run and after a load. States
+  from 0.4 and 0.5 lack whether the next opcode fetch is sequential, so a game loaded from one can be a few cycles off.
+- A state leaves out the cartridge save. To test a restart with `--states`, put the state checkpoint
+  before the in-game save so the resumed script recreates the save before resetting.

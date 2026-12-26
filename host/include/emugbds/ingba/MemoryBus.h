@@ -45,12 +45,12 @@ public:
         std::memcpy(&iflags, &io_[0x202u], sizeof(iflags));
         return static_cast<uint16_t>(ie & iflags);
     }
-    bool HasEnabledInterruptRequest() const noexcept {
+    bool HasEnabledInterruptRequest(uint16_t mask = 0xFFFFu) const noexcept {
         uint16_t ie = 0u;
         uint16_t iflags = 0u;
         std::memcpy(&ie, &io_[0x200u], sizeof(ie));
         std::memcpy(&iflags, &io_[0x202u], sizeof(iflags));
-        return static_cast<uint16_t>(ie & iflags) != 0u;
+        return (ie & iflags & mask) != 0u;
     }
     void AdvanceTimers(uint32_t cycles);
     void AddTimerCycles(uint32_t cycles) {
@@ -65,12 +65,31 @@ public:
         }
     }
     uint32_t CyclesUntilTimerOverflow() const noexcept;
+    // The halt requested last is STOP.
+    bool stop_requested() const noexcept { return stop_requested_; }
     bool ConsumeHaltRequest() noexcept {
         if (!halt_requested_) { // asked after every instruction, so the usual answer writes nothing
             return false;
         }
         halt_requested_ = false;
         return true;
+    }
+    // True once after a write that changes the picture or the VCOUNT compare target; what it was follows below.
+    bool ConsumeLcdWrite() noexcept {
+        if (!lcd_written_) {
+            return false;
+        }
+        lcd_written_ = false;
+        return true;
+    }
+    // The video registers (4000000h-4000057h) before the first change since ForgetVideoWrites, or null.
+    const uint8_t* previous_video_registers() const noexcept { return video_written_ ? previous_video_registers_.data() : nullptr; }
+    const uint8_t* video_registers() const noexcept { return io_.data(); }
+    // The affine reference points written before that change, as ConsumeAffineWrites gives them.
+    uint8_t ConsumePreviousAffineWrites() noexcept { return std::exchange(previous_affine_written_, uint8_t{0u}); }
+    void ForgetVideoWrites() noexcept {
+        affine_written_ = static_cast<uint8_t>(affine_written_ | ConsumePreviousAffineWrites());
+        video_written_ = false;
     }
     // True once after the VCOUNT compare target in DISPSTAT is written.
     bool ConsumeVCountTargetWrite() noexcept {
@@ -148,6 +167,7 @@ private:
     void IncrementTimer(uint32_t timer, uint32_t increments) noexcept;
     void FlushTimersImpl();
     void AdvanceTimersNow(uint32_t cycles);
+    void StepTimers(uint32_t cycles);
     uint32_t ComputeCyclesUntilTimerOverflow() const noexcept;
     void RefreshTimerOverflow() noexcept { cycles_to_next_timer_overflow_ = ComputeCyclesUntilTimerOverflow(); }
     uint8_t Read8Slow(uint32_t address) const;
@@ -201,6 +221,8 @@ private:
     uint64_t dispcnt_write_count_ = 0;
     uint16_t last_dispcnt_written_ = 0;
     bool halt_requested_ = false;
+    bool stop_requested_ = false;
+    bool lcd_written_ = false;
     bool vcount_target_written_ = false;
     bool palette_written_ = true;
     bool oam_written_ = true;
@@ -217,6 +239,10 @@ private:
     std::array<uint32_t, 4u> dma_destination_{};
     std::array<uint16_t, 4u> dma_count_{};
     Apu apu_{};
+    // Last, away from what every instruction touches.
+    bool video_written_ = false;
+    std::array<uint8_t, 0x58u> previous_video_registers_{};
+    uint8_t previous_affine_written_ = 0u;
 };
 
 } // namespace emugbds::ingba

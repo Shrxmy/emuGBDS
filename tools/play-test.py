@@ -54,7 +54,7 @@ def commands(script: str, action: str) -> list[tuple[int, str]]:
 
 
 def play(exe: Path, rom: Path, script: str, out: Path, work: Path, *, bios: bool = True, frames: int = 0,
-         state: Path | None = None, first: int = 1, memory: list[float] | None = None) -> None:
+         state: Path | None = None, first: int = 1, save: Path | None = None, memory: list[float] | None = None) -> None:
     """Runs a script to its end (or `frames`); raises with the emulator's own message when it stops early."""
     work.mkdir(parents=True)
     out.mkdir(parents=True, exist_ok=True)
@@ -63,6 +63,8 @@ def play(exe: Path, rom: Path, script: str, out: Path, work: Path, *, bios: bool
         shutil.copytree(REPO / "bios", work / "bios", ignore=shutil.ignore_patterns("*.sav"))
     copy = work / f"game{rom.suffix.lower()}"
     shutil.copy2(rom, copy)
+    if save is not None and save.is_file():
+        shutil.copy2(save, copy.with_suffix(".sav"))
     (work / "script.txt").write_text(script, encoding="utf-8")
     command = [str(exe), copy.name, "--script", "script.txt", "--script-out", str(out)]
     command += ["--frames", str(frames)] if frames else []
@@ -147,15 +149,16 @@ def test_soak(args, record, rom, tmp) -> list[str]:
         play(args.exe, rom, script, out / run, tmp / f"{record['id']}-{run}", bios=not args.no_bios, frames=frames,
              memory=memory if run == "first" else None)
     play(args.exe, rom, script, out / "resumed", tmp / f"{record['id']}-resumed", bios=not args.no_bios, frames=frames,
-         state=out / "first" / "soak-middle.state", first=middle + 1)
+         state=out / "first" / "soak-middle.state", first=middle + 1,
+         save=tmp / f"{record['id']}-first" / "game.sav")  # a state leaves it out, and the loops do not save
     first, second, resumed = (pictures(out / run) for run in ("first", "second", "resumed"))
     failures = [f"second run: {line}" for line in compare(first, second)]
     expected = {name: first[name] for at, name in commands(script, "shot") if at > middle}
     failures += [f"from the state: {line}" for line in compare(expected, resumed)]
     ends = [(out / run / "soak-end.state").read_bytes() for run in ("first", "second", "resumed")]
-    # Not failures: states contain a few padding bytes nobody set, and GBA ones leave out whether the next opcode
-    # fetch is sequential, so they resume a few cycles off. The pictures decide; many differing bytes are worth a look.
     other = [sum(a != b for a, b in zip(ends[0], end)) + abs(len(ends[0]) - len(end)) for end in ends[1:]]
+    if rom.suffix.lower() == ".gba" and any(other):  # a DS state may still have padding bytes nobody set: only counted
+        failures.append("the machines ended in different states")
     if len(set(first.values())) < 3:
         failures.append("the picture hardly changed: hung, or the loop does nothing")
     late = memory[len(memory) // 4:]

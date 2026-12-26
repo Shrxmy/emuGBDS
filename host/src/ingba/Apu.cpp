@@ -228,10 +228,19 @@ void Apu::Trigger(uint32_t channel) {
     if (channel == 0u) {
         sweep_frequency_ = Frequency(0u);
         sweep_timer_ = (Reg(kNr10) >> 4u) & 7u;
+        if ((Reg(kNr10) & 7u) != 0u && NextSweepFrequency() > 2047u) {
+            c.on = false; // checked at once, not only when the sweep gets there (Pan Docs)
+        }
     } else if (channel == 3u) {
         noise_ = (Reg(kNr43) & 8u) != 0u ? 0x40u : 0x4000u; // GBATEK: X=40h (7-bit) or 4000h (15-bit)
         noise_high_ = false;
     }
+}
+
+
+uint32_t Apu::NextSweepFrequency() const noexcept {
+    const uint32_t delta = sweep_frequency_ >> (Reg(kNr10) & 7u);
+    return (Reg(kNr10) & 8u) != 0u ? sweep_frequency_ - delta : sweep_frequency_ + delta;
 }
 
 
@@ -241,7 +250,7 @@ void Apu::StepWaveform(uint32_t channel) {
         c.position = (c.position + 1u) & 7u;
     } else if (channel == 2u) {
         c.position = (c.position + 1u) % ((Reg(kNr30) & 0x20u) != 0u ? 64u : 32u);
-    } else {
+    } else if ((Reg(kNr43) >> 4u) < 14u) { // shifts 14 and 15 stop the clock (Pan Docs)
         // GBATEK: X=X SHR 1, IF carry THEN Out=HIGH, X=X XOR 6000h (15-bit) / 60h (7-bit) ELSE Out=LOW.
         const bool carry = (noise_ & 1u) != 0u;
         noise_ = static_cast<uint16_t>(noise_ >> 1u);
@@ -270,14 +279,16 @@ void Apu::ClockSequencer() {
         if (time != 0u && (sweep_timer_ == 0u || --sweep_timer_ == 0u)) {
             sweep_timer_ = time;
             const uint32_t shift = Reg(kNr10) & 7u;
-            const uint32_t delta = sweep_frequency_ >> shift;
-            const uint32_t next = (Reg(kNr10) & 8u) != 0u ? sweep_frequency_ - delta : sweep_frequency_ + delta;
+            const uint32_t next = NextSweepFrequency();
             if (next > 2047u) {
                 channels_[0].on = false; // X(t) = X(t-1) +/- X(t-1)/2^n overflowed
             } else if (shift != 0u) {
                 sweep_frequency_ = next;
                 psg_[kNr13] = static_cast<uint8_t>(next);
                 psg_[kNr14] = static_cast<uint8_t>((psg_[kNr14] & ~7u) | (next >> 8u));
+                if (NextSweepFrequency() > 2047u) {
+                    channels_[0].on = false; // the hardware already looks one step further (Pan Docs)
+                }
             }
         }
     }
@@ -412,6 +423,14 @@ void Apu::SyncState(core::StateStream& s) {
     }
     s.Value(psg_);
     s.Value(channels_);
+    if (s.loading()) { // before version 8 the padding held whatever was there
+        for (Fifo& fifo : fifos_) {
+            fifo.padding = {};
+        }
+        for (Channel& channel : channels_) {
+            channel.padding = {};
+        }
+    }
     s.Value(wave_ram_);
     s.Value(sweep_frequency_);
     s.Value(sweep_timer_);

@@ -163,7 +163,7 @@ void Core::AdvanceLcdTiming(uint32_t elapsed_cycles) noexcept {
     if (hblank && !in_hblank_) {
         if (vcount < kVisibleScanlines) {
             // The line is drawn by now; what H-Blank code changes belongs to the next one.
-            RenderScanline(vcount);
+            DrawLine(vcount, kWidth, bus_.video_registers(), bus_.ConsumeAffineWrites());
         }
         if ((dispstat & kDispStatHBlankIrqEnable) != 0u) {
             bus_.SetInterruptRequest(0x0002u);
@@ -181,6 +181,7 @@ void Core::AdvanceLcdTiming(uint32_t elapsed_cycles) noexcept {
     if (vcounter_match && !in_vcounter_match_ && (dispstat & kDispStatVCounterIrqEnable) != 0u) {
         bus_.SetInterruptRequest(0x0004u);
     }
+    bus_.ForgetVideoWrites(); // what DMA changed here counts for the next line from its start
     in_vblank_ = vblank;
     in_hblank_ = hblank;
     in_vcounter_match_ = vcounter_match;
@@ -190,9 +191,9 @@ void Core::AdvanceLcdTiming(uint32_t elapsed_cycles) noexcept {
 
 // GBATEK "Internal Reference Point Registers": BGxX/Y are copied in V-Blank, or at once when written
 // outside it, and move by PB/PD after every line.
-void Core::ReloadAffineReferences(uint8_t written) noexcept {
-    const auto reference = [this](uint32_t address) {
-        return static_cast<int32_t>(bus_.Io32(address) << 4u) >> 4;
+void Core::ReloadAffineReferences(uint8_t written, const uint8_t* io) noexcept {
+    const auto reference = [io](uint32_t address) {
+        return static_cast<int32_t>(Load<uint32_t>(io + (address - kIoBase)) << 4u) >> 4;
     };
     for (uint32_t i = 0u; i < 2u; ++i) {
         const uint32_t base = kBg2AffineAddress + i * 0x10u;
@@ -259,23 +260,63 @@ void Core::RefreshVideoCaches() noexcept {
 }
 
 
-void Core::RenderScanline(uint32_t y) {
-    ReloadAffineReferences(static_cast<uint8_t>(bus_.ConsumeAffineWrites() | (y == 0u ? 0x0Fu : 0u)));
-    const std::array<int32_t, 2u> line_x = affine_x_;
-    const std::array<int32_t, 2u> line_y = affine_y_;
-    const auto affine_parameter = [this](uint32_t bg2_or_3, uint32_t index) {
-        return static_cast<int32_t>(static_cast<int16_t>(bus_.Io16(kBg2AffineAddress + bg2_or_3 * 0x10u + index * 2u)));
-    };
-    for (uint32_t i = 0u; i < 2u; ++i) {
-        affine_x_[i] += affine_parameter(i, 1u);
-        affine_y_[i] += affine_parameter(i, 3u);
+void Core::DrawBeforeWrite(uint32_t y, uint32_t line_cycle) {
+    const uint8_t* previous = bus_.previous_video_registers();
+    // shortcut: every register takes effect at the pixel being shown. The hardware fetches backgrounds a few pixels ahead
+    // and objects a line ahead; palette, OAM and VRAM writes show from the next register write or line on.
+    if (previous != nullptr && y < kVisibleScanlines && line_cycle > kDrawStartCycle) {
+        const uint32_t end = std::min((line_cycle - kDrawStartCycle + 3u) / 4u, kWidth - 1u); // H-Blank finishes the line
+        if (end > drawn_x_) {
+            DrawLine(y, end, previous, bus_.ConsumePreviousAffineWrites());
+        }
     }
+    bus_.ForgetVideoWrites();
+}
+
+
+void Core::DrawLine(uint32_t y, uint32_t end, const uint8_t* io, uint8_t written) {
+    const auto parameter = [io](uint32_t bg2_or_3, uint32_t index) {
+        return static_cast<int32_t>(Load<int16_t>(io + (kBg2AffineAddress - kIoBase) + bg2_or_3 * 0x10u + index * 2u));
+    };
+    ReloadAffineReferences(static_cast<uint8_t>(written | (y == 0u && drawn_x_ == 0u ? 0x0Fu : 0u)), io);
+    const int32_t first = static_cast<int32_t>(drawn_x_);
+    std::array<int32_t, 2u> line_x;
+    std::array<int32_t, 2u> line_y;
+    for (uint32_t i = 0u; i < 2u; ++i) {
+        const int32_t pa = parameter(i, 0u);
+        const int32_t pc = parameter(i, 2u);
+        // GBATEK: a new reference point is the origin of the current line.
+        line_x[i] = first == 0 || (written & (1u << (i * 2u))) != 0u ? affine_x_[i] : pixel_x_[i] - pa * first;
+        line_y[i] = first == 0 || (written & (2u << (i * 2u))) != 0u ? affine_y_[i] : pixel_y_[i] - pc * first;
+        pixel_x_[i] = line_x[i] + pa * static_cast<int32_t>(end);
+        pixel_y_[i] = line_y[i] + pc * static_cast<int32_t>(end);
+        if (end == kWidth) {
+            affine_x_[i] += parameter(i, 1u);
+            affine_y_[i] += parameter(i, 3u);
+        }
+    }
+    drawn_x_ = end == kWidth ? 0u : end;
     if (unseen_) {
         return; // the rest only makes pixels
     }
-
     uint32_t* const dst = video_buffer_.data() + static_cast<size_t>(y) * kWidth;
-    const uint32_t dispcnt = bus_.Io16(kDispCntAddress) & ~(static_cast<uint32_t>(hidden_layers_) << 8u);
+    if (first == 0 && end == kWidth) {
+        ComposeLine(y, io, line_x, line_y, dst);
+        return;
+    }
+    Line line;
+    ComposeLine(y, io, line_x, line_y, line.data());
+    std::copy(line.begin() + first, line.begin() + end, dst + first);
+}
+
+
+void Core::ComposeLine(uint32_t y, const uint8_t* io, const std::array<int32_t, 2u>& line_x, const std::array<int32_t, 2u>& line_y,
+    uint32_t* dst) {
+    const auto io16 = [io](uint32_t address) { return Load<uint16_t>(io + (address - kIoBase)); };
+    const auto affine_parameter = [io16](uint32_t bg2_or_3, uint32_t index) {
+        return static_cast<int32_t>(static_cast<int16_t>(io16(kBg2AffineAddress + bg2_or_3 * 0x10u + index * 2u)));
+    };
+    const uint32_t dispcnt = io16(kDispCntAddress) & ~(static_cast<uint32_t>(hidden_layers_) << 8u);
     if ((dispcnt & 0x80u) != 0u) { // forced blank
         std::fill_n(dst, kWidth, 0xFFFFFFFFu);
         return;
@@ -283,7 +324,7 @@ void Core::RenderScanline(uint32_t y) {
     RefreshVideoCaches();
     const uint8_t* const vram = bus_.vram();
     const uint32_t mode = dispcnt & kModeMask;
-    const uint16_t mosaic = bus_.Io16(kMosaicAddress);
+    const uint16_t mosaic = io16(kMosaicAddress);
 
     // 1. Objects. The top-most object pixel is picked first, whatever the backgrounds do (GBATEK "The OBJ Layer").
     Line obj_color;
@@ -385,8 +426,8 @@ void Core::RenderScanline(uint32_t y) {
     const bool windows = (dispcnt & 0xE000u) != 0u;
     Line window;
     if (windows) {
-        const uint32_t inside = bus_.Io16(kWindowInAddress);
-        const uint32_t outside = bus_.Io16(kWindowOutAddress);
+        const uint32_t inside = io16(kWindowInAddress);
+        const uint32_t outside = io16(kWindowOutAddress);
         window.fill((outside & 0x3Fu) << kLayerShift);
         if (has_obj_window) {
             const uint32_t value = ((outside >> 8u) & 0x3Fu) << kLayerShift;
@@ -394,16 +435,16 @@ void Core::RenderScanline(uint32_t y) {
                 window[x] = obj_window[x] != 0u ? value : window[x];
             }
         }
-        if ((dispcnt & 0x4000u) != 0u && InWindowAxis(y, bus_.Io16(kWindow1VAddress))) {
-            FillWindow(window, bus_.Io16(kWindow1HAddress), ((inside >> 8u) & 0x3Fu) << kLayerShift);
+        if ((dispcnt & 0x4000u) != 0u && InWindowAxis(y, io16(kWindow1VAddress))) {
+            FillWindow(window, io16(kWindow1HAddress), ((inside >> 8u) & 0x3Fu) << kLayerShift);
         }
-        if ((dispcnt & 0x2000u) != 0u && InWindowAxis(y, bus_.Io16(kWindow0VAddress))) {
-            FillWindow(window, bus_.Io16(kWindow0HAddress), (inside & 0x3Fu) << kLayerShift);
+        if ((dispcnt & 0x2000u) != 0u && InWindowAxis(y, io16(kWindow0VAddress))) {
+            FillWindow(window, io16(kWindow0HAddress), (inside & 0x3Fu) << kLayerShift);
         }
     }
 
     // 3. Stack the layers back to front, keeping the top two pixels when something may blend them.
-    const uint32_t bldcnt = bus_.Io16(kBlendCntAddress);
+    const uint32_t bldcnt = io16(kBlendCntAddress);
     const uint32_t effect = (bldcnt >> 6u) & 3u;
     const bool blend = effect == 1u || has_semi_transparent;
     Line top;
@@ -430,14 +471,14 @@ void Core::RenderScanline(uint32_t y) {
     std::array<uint32_t, kWidth + 8u> bg_line;
 
     const auto draw_background = [&](uint32_t bg) {
-        const uint16_t cnt = bus_.Io16(kBgCntAddressBase + bg * 2u);
+        const uint16_t cnt = io16(kBgCntAddressBase + bg * 2u);
         const uint32_t layer = 1u << (kLayerShift + bg);
         const bool mosaic_bg = (cnt & 0x40u) != 0u;
         const uint32_t mosaic_lines = mosaic_bg ? y % bg_mosaic_v : 0u; // lines since the sampled one
         uint32_t* line = bg_line.data();
         if (mode == 0u || bg < 2u) {
-            const uint32_t hofs = bus_.Io16(kBgHofsAddressBase + bg * 4u) & 0x1FFu;
-            const uint32_t vofs = bus_.Io16(kBgVofsAddressBase + bg * 4u) & 0x1FFu;
+            const uint32_t hofs = io16(kBgHofsAddressBase + bg * 4u) & 0x1FFu;
+            const uint32_t vofs = io16(kBgVofsAddressBase + bg * 4u) & 0x1FFu;
             line = DrawTextBg(vram, cnt, hofs, y - mosaic_lines + vofs, palette_rgb_.data(), layer, bg_line);
             if (line == nullptr) {
                 return;
@@ -492,7 +533,7 @@ void Core::RenderScanline(uint32_t y) {
 
     for (uint32_t priority = 4u; priority-- > 0u;) {
         for (uint32_t bg = 4u; bg-- > 0u;) {
-            if ((enabled & (1u << bg)) != 0u && (bus_.Io16(kBgCntAddressBase + bg * 2u) & 3u) == priority) {
+            if ((enabled & (1u << bg)) != 0u && (io16(kBgCntAddressBase + bg * 2u) & 3u) == priority) {
                 draw_background(bg);
             }
         }
@@ -514,10 +555,10 @@ void Core::RenderScanline(uint32_t y) {
     }
     const uint32_t first_targets = (bldcnt & 0x3Fu) << kLayerShift;
     const uint32_t second_targets = ((bldcnt >> 8u) & 0x3Fu) << kLayerShift;
-    const uint32_t alpha = bus_.Io16(kBlendAlphaAddress);
+    const uint32_t alpha = io16(kBlendAlphaAddress);
     const uint32_t eva = std::min(alpha & 31u, 16u);
     const uint32_t evb = std::min((alpha >> 8u) & 31u, 16u);
-    const uint32_t evy = std::min(bus_.Io16(kBlendYAddress) & 31u, 16u);
+    const uint32_t evy = std::min(io16(kBlendYAddress) & 31u, 16u);
     for (uint32_t x = 0u; x < kWidth; ++x) {
         uint32_t color = top[x];
         if (!windows || (window[x] & kEffectsWindowBit) != 0u) {

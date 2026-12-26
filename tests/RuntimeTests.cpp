@@ -90,6 +90,60 @@ void TestSaveStates(TestContext& t) {
 }
 
 // A second window with firmware and Slot-2 saves in memory loads existing saves and never creates or changes them.
+// GBA states from 0.4.0 (version 6) and 0.5.x (version 7), made from a current one by undoing the layout changes.
+void TestOlderGbaStates(TestContext& t) {
+    const auto path = MakeTempRoot() / "older-states" / "count.gba";
+    std::vector<uint8_t> rom = BuildSyntheticGbaRom();
+    WriteLe32(rom, 0x00, 0xE2800001u); // ADD r0, r0, #1
+    WriteLe32(rom, 0x04, EncodeBranchRelativeWords(-3));
+    WriteFile(path, rom);
+    emugbds::ingba::Core core;
+    std::string error;
+    t.Expect(core.Initialize(error) && core.LoadRom(path, error) && core.RunFrame(error) && core.RunFrame(error), "the counting ROM runs");
+    std::vector<uint8_t> current;
+    core.SaveState(current, error);
+    const uint32_t saved = core.cpu().r[0];
+    core.RunFrame(error);
+    const uint32_t frame = core.cpu().r[0] - saved;
+
+    const auto older = [&](uint32_t version) {
+        std::vector<uint8_t> state(current.begin(), current.end() - 8); // the checksum goes
+        const auto erase = [&](size_t offset, size_t size) {
+            state.erase(state.begin() + static_cast<ptrdiff_t>(offset), state.begin() + static_cast<ptrdiff_t>(offset + size));
+        };
+        erase(state.size() - 21u, 21u); // STOP, the part of the line drawn so far
+        const std::string apu = "APU_";
+        const size_t sound = static_cast<size_t>(std::search(state.begin(), state.end(), apu.begin(), apu.end()) - state.begin());
+        erase(sound - 1u, 1u);
+        if (version == 6u) {
+            erase(state.size() - 22u, 22u); // affine positions, IntrWait
+            state.insert(state.end() - 20, 16000u, uint8_t{0u}); // the register copies of every line
+            erase(sound - 6u, 5u); // affine writes, DMA time
+        }
+        constexpr size_t kCpu = 4u + 4u + 4u + 4u; // EGST, version, GBCR, ARM_
+        erase(kCpu + sizeof(emugbds::arm::CpuState), 18u); // the pipeline and the next sequential address
+        state[4] = static_cast<uint8_t>(version);
+        state[kCpu + 69u] = 0xCCu; // padding was whatever the stack had
+        uint64_t hash = 0xCBF29CE484222325u;
+        for (const uint8_t byte : state) {
+            hash = (hash ^ byte) * 0x100000001B3u;
+        }
+        for (uint32_t i = 0u; i < 8u; ++i) {
+            state.push_back(static_cast<uint8_t>(hash >> (i * 8u)));
+        }
+        return state;
+    };
+    for (const uint32_t version : {6u, 7u}) {
+        const std::string name = "a version " + std::to_string(version) + " GBA state ";
+        t.Expect(core.LoadState(older(version), error) && core.cpu().r[0] == saved, name + "loads: " + error);
+        t.Expect(core.RunFrame(error) && core.cpu().r[0] - saved + 2u >= frame && core.cpu().r[0] - saved <= frame + 2u, name + "runs on");
+        std::vector<uint8_t> again;
+        std::vector<uint8_t> resaved;
+        t.Expect(core.LoadState(older(version), error) && core.SaveState(again, error) && core.LoadState(again, error) &&
+            core.SaveState(resaved, error) && again == resaved && again[16u + 69u] == 0u, name + "saves in the current layout");
+    }
+}
+
 void TestFirmwareAndSlot2SaveInMemory(TestContext& t) {
     const std::filesystem::path dir = MakeTempRoot() / "save-in-memory";
     std::filesystem::remove_all(dir);
@@ -393,9 +447,7 @@ void TestRunScript(TestContext& t) {
     t.Expect(read("one/end.ppm").size() == 15u + 240u * 160u * 3u, "the picture is written");
     t.Expect(play("4 load in\n5 b\n6 save end\n", "three", &middle) == 6u && read("three/end.state") == end,
         "a loaded state continues to the same machine: " + error);
-    // Not compared with `end`: a GBA state leaves out whether the next opcode fetch is sequential, so a new
-    // core is a few cycles off after loading one.
-    t.Expect(play("2 shot early\n4 load in\n5 b\n6 save end\n", "four", &middle, 4u) == 3u && !read("four/end.state").empty() &&
+    t.Expect(play("2 shot early\n4 load in\n5 b\n6 save end\n", "four", &middle, 4u) == 3u && read("four/end.state") == end &&
             !std::filesystem::exists(dir / "four" / "early.ppm"),
         "a script goes on from the frame after a state: " + error);
     t.Expect(play("5 up\n6 save end\n", "four", nullptr) == 6u && read("four/end.state") != end, "other keys give another machine");
@@ -411,6 +463,7 @@ std::vector<NamedTest> RuntimeTests() {
     return {
         {"firmware_and_slot2_save_in_memory", &TestFirmwareAndSlot2SaveInMemory},
         {"save_states", &TestSaveStates},
+        {"older_gba_states", &TestOlderGbaStates},
         {"input_script", &TestInputScript},
         {"run_script", &TestRunScript},
         {"runtime_kernel_inject_input_to_gba", &TestRuntimeKernelInjectInputToGba},

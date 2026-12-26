@@ -1,4 +1,5 @@
-# New game, Lyn's prologue: name and settings, story, move Lyn next to the bandit, attack, see the damage.
+# New game, Lyn's whole prologue: name and settings, story, two fights, a vulnerary, the gate. Save in the game,
+# switch the console off and on, continue in chapter 1.
 300 start
 420-560/60 start
 600 a
@@ -19,10 +20,41 @@
 8280 shot battle
 8640 shot battle-end
 9000 shot after
-# for --soak: talk, look around, walk
-9000 loop 800
-9000-9790/60 a
-9010+30 left
-9210+30 down
-9410+30 right
-9610+30 up
+9480-10000/60 a
+10260-11160/60 a
+11240+4 left          # the marked tile
+11260+4 left
+11280+4 up
+11300+4 up
+11320+4 up
+11360 a
+11540-12120/60 a
+12240+4 down          # the vulnerary
+12300 a
+12360 shot vulnerary
+12400 a
+12720-13260/60 a
+13340+4 left          # below the bandit at the gate
+13360+4 left
+13380+4 up
+13420 a
+13560-18600/60 a
+18700+4 up            # the gate
+18740 a
+18820 shot seize
+18860 a
+18920-24240/60 a
+24000 shot save
+24400 reset
+24700-24940/60 start
+25000 a
+25080 shot continue
+25140-28360/60 a
+28400 shot chapter-1
+# for --soak: talk on
+28400 loop 800
+28400-29190/60 a
+28410+30 left
+28610+30 down
+28810+30 right
+29010+30 up

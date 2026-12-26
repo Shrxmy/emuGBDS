@@ -22,8 +22,17 @@ Goal: reliable boot + correct video init on more commercial ROMs.
 Status in 0.5.0: windows, display mode, palette and OBJs per scanline, open bus, DMA bus time and
 keypad interrupts are done. All 10 jsmolka suites that report a result pass with a GBA BIOS, and
 BIOS test 003 also without one. Pokemon Emerald and Fire Emblem run without a BIOS file.
-Next: changes in the middle of a scanline (the picture is drawn a line at a time), and the BIOS
-functions still missing without a BIOS file (`Core::HandleSoftwareInterrupt` lists the ones there).
+Since 0.5.1: display registers written within a scanline split it at that pixel, the math, affine,
+unpacking and reset BIOS functions work without a BIOS file, and save states resume to the cycle.
+Still missing or simplified:
+- Palette, OAM and VRAM writes within a line show from the next register write or line on. Backgrounds and
+  objects are not fetched ahead of the pixel, as the hardware does.
+- An immediate DMA writes everything at its start; its bus time follows.
+- BIOS functions done without a BIOS file take no time, and the sound driver ones (SWI 1Ah-1Eh,
+  20h-24h, 28h, 29h) are missing. MultiBoot reports that no console answered.
+- In STOP the CPU waits, but the LCD, timers and sound go on.
+- Interrupts are taken between instructions, without the few cycles the hardware needs first.
+- Cartridge clock writes are ignored, and its once-a-minute interrupt is not generated.
 
 ## Phase 2: GBA Audio Correctness
 

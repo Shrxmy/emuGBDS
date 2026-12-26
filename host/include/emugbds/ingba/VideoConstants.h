@@ -9,6 +9,7 @@ namespace emugbds::ingba {
 inline constexpr uint32_t kCyclesPerFrame = 280896u;
 inline constexpr uint32_t kCyclesPerScanline = 1232u;
 inline constexpr uint32_t kHBlankStartCycle = 1006u; // the drawing takes 960, but the flag stays 0 for 1006 (GBATEK)
+inline constexpr uint32_t kDrawStartCycle = kHBlankStartCycle - 960u; // of the first pixel; then 4 cycles for each
 inline constexpr uint32_t kVisibleScanlines = 160u;
 inline constexpr uint32_t kTotalScanlines = 228u;
 inline constexpr uint32_t kDispCntAddress = 0x04000000u;

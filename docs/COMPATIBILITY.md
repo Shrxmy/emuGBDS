@@ -18,7 +18,7 @@ What was tested, on which build, and what was not. [TESTING.md](TESTING.md) says
 
 | Title | System | Status | Build | Evidence | Limits |
 | --- | --- | --- | --- | --- | --- |
-| Fire Emblem | GBA | In-game | 0.5.1 emulation (2026-12-27) | Script: new game, settings, Lyn's prologue, moving, a counterattacked battle with the right damage shown. | The prologue's first two turns only. Saving in the game, later chapters and sound were not checked. |
+| Fire Emblem | GBA | In-game | 0.6.0 in development (2026-12-27) | Script: new game, settings, all of Lyn's prologue (two fights with the right damage shown, an item, the gate), saving in the game, console off and on, chapter 1 from that save. | The prologue and the start of chapter 1 only. Later chapters, link play and sound were not checked. |
 | Fire Emblem: Shadow Dragon | DS | In-game | 0.5.1 emulation (2026-12-27) | Script: new game, prologue 1, moving Marth, ending turns, suspending, console off and on, resuming the map. | Two turns of the first map, with buttons. Combat, chapter saves, touch control, wireless and sound were not checked. |
 | Pokemon Black | DS | In-game | 0.5.1 emulation (2026-12-27) | Script: new game, the 3D town and room, choosing Tepig, the first battle won. | The first battle only. Saving in the game, walking outside, wireless and sound were not checked. |
 | Pokemon Emerald | GBA | In-game | 0.5.1 emulation (2026-12-27) | Script: new game, name, the truck, the new house, walking, saving in the game, console off and on, Continue. | The first minutes only. Battles, the clock's events, link play and sound were not checked. |

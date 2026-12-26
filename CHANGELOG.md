@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+
+GBA accuracy
+- Display registers written while a line is drawn now take effect at that pixel instead of on the whole line:
+  scrolling, affine positions, windows, blending, brightness, mode and layer switches.
+- Playing without a BIOS file covers more of the BIOS: ArcTan, ArcTan2, ObjAffineSet, BitUnPack, HuffUnComp, the
+  Diff filters, SoftReset, HardReset, Stop, SoundBias, MidiKey2Freq and CustomHalt.
+  Pokemon Emerald's GAME FREAK logo now appears without one. The sound driver calls are still missing.
+- STOP mode ends only with the keypad, cartridge or serial interrupt.
+- Sound samples get the FIFO byte of their exact time. Channel 1's sweep and the noise channel's highest shifts
+  follow the hardware.
+- Timer 0 ignores its count-up bit, and changing a running timer's prescaler keeps its phase in range.
+
+Save states
+- New states preserve CPU fetch timing and pending instructions. The emulator still reads states
+  from 0.4 and 0.5. Keep a copy of older states if you plan to go back, since older builds cannot
+  read the new format.
+
 ## 0.5.1
 
 - Controller detection runs in the background. During brief window or graphics

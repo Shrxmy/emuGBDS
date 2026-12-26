@@ -839,7 +839,16 @@ void ArmCpu::SyncState(core::StateStream& s) {
     s.Tag("ARM_");
     s.Value(cpu_);
     s.Require(IsValidCpuMode(cpu_.cpsr & 0x1Fu));
-    if (s.loading()) {
+    cpu_.padding = {}; // before version 8 it held whatever was there
+    if (s.version() >= 8u) {
+        // The next fetch is sequential or not, and may already sit in the pipeline although its memory changed.
+        s.Value(bus_.next_address());
+        s.Value(pipeline_);
+        s.Value(pipeline_pc_);
+        s.Value(pipeline_thumb_);
+        s.Value(pipeline_valid_);
+    } else if (s.loading()) {
+        bus_.next_address() = 0xFFFFFFFFu;
         pipeline_valid_ = false;
     }
 }

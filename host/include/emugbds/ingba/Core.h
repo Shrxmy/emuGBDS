@@ -76,22 +76,38 @@ private:
     bool HandleSoftwareInterrupt(uint8_t swi_imm, std::string& error);
     bool ExecuteCpuSet(bool fast);
     void ExecuteIntrWait(bool force_vblank);
+    void SoftReset() noexcept;
+    void RegisterRamReset(uint32_t reset_flags);
     bool ExecuteBgAffineSet();
+    void ExecuteObjAffineSet();
+    void ExecuteBitUnPack();
+    bool ExecuteHuffUnComp(std::string& error);
+    void ExecuteDiffUnFilter(uint8_t swi_imm);
     bool ExecuteLz77UnComp(bool vram_mode, std::string& error);
     bool ExecuteRlUnComp(bool vram_mode, std::string& error);
     uint32_t StepCpu(bool has_bios);
     void ServicePendingInterrupts() noexcept;
     void UpgradeVersion6State() noexcept;
     void AdvanceLcdTiming(uint32_t elapsed_cycles) noexcept;
-    // Draws one line from the registers, palette, OAM and VRAM as they are now.
-    void RenderScanline(uint32_t y);
+    // Goes on with line `y` up to pixel `end`, from the registers in `io`, and the palette, OAM and VRAM as they are now.
+    // `written`: the affine reference points to reload, as in ReloadAffineReferences.
+    void DrawLine(uint32_t y, uint32_t end, const uint8_t* io, uint8_t written);
+    // The whole line `y` as those registers would draw it, with the affine BGs' positions at pixel 0.
+    void ComposeLine(uint32_t y, const uint8_t* io, const std::array<int32_t, 2u>& line_x, const std::array<int32_t, 2u>& line_y,
+        uint32_t* dst);
+    // A video register was just written `line_cycle` cycles into line `y`: draws what came before with the old ones.
+    void DrawBeforeWrite(uint32_t y, uint32_t line_cycle);
     // Bits 0-3 of `written`: reload BG2X, BG2Y, BG3X, BG3Y into the internal reference points.
-    void ReloadAffineReferences(uint8_t written) noexcept;
+    void ReloadAffineReferences(uint8_t written, const uint8_t* io) noexcept;
     void RefreshVideoCaches() noexcept;
     void DumpVideoFrame() const;
     bool IntrWaitFinished() noexcept;
+    bool WakeRequested() const noexcept {
+        return bus_.HasEnabledInterruptRequest(stopped_ ? kStopWakeInterrupts : uint16_t{0xFFFFu});
+    }
     void FlushSaveWhenIdle();
 
+    static constexpr uint16_t kStopWakeInterrupts = 0x3080u; // GBATEK SWI 03h: serial, keypad, cartridge
     static constexpr uint32_t kVideoWidth = 240u;
     static constexpr uint32_t kVideoHeight = 160u;
     static constexpr size_t kVideoPixelCount = static_cast<size_t>(kVideoWidth) * static_cast<size_t>(kVideoHeight);
@@ -116,6 +132,10 @@ private:
     };
 
     std::array<uint32_t, kVideoPixelCount> video_buffer_{};
+    // Pixels of the current line drawn so far (a register changed in it), and where BG2/BG3 are at that pixel.
+    uint32_t drawn_x_ = 0u;
+    std::array<int32_t, 2u> pixel_x_{};
+    std::array<int32_t, 2u> pixel_y_{};
     // Internal BG2/BG3 reference points; they move after every line.
     std::array<int32_t, 2u> affine_x_{};
     std::array<int32_t, 2u> affine_y_{};
@@ -129,6 +149,7 @@ private:
     bool initialized_ = false;
     bool rom_loaded_ = false;
     bool halted_ = false;
+    bool stopped_ = false; // halted by STOP
     bool in_vblank_ = false;
     bool in_hblank_ = false;
     bool in_vcounter_match_ = false;

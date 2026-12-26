@@ -218,6 +218,26 @@ void TestIngbaCartRtc(TestContext& t) {
     std::vector<uint8_t> time = transfer(0xE6u, 3u);
     t.Expect(time.size() == 3u && bcd_ok(time[0] & 0x3Fu, 11), "12-hour mode reports hours 00-11");
     t.Expect(transfer(0x96u, 1u) == std::vector<uint8_t>{0xFFu}, "the alarm register reads FFh");
+
+    // A transfer CS cuts short: a command must not leave bits behind, a parameter byte must not count.
+    const auto send = [&](uint32_t bits, uint32_t count) {
+        bus.Write16(kData, kSck);
+        bus.Write16(kData, kCs | kSck);
+        for (uint32_t i = 0u; i < count; ++i) {
+            const uint16_t sio = ((bits >> i) & 1u) != 0u ? kSio : 0u;
+            bus.Write16(kData, kCs | sio);
+            bus.Write16(kData, kCs | kSck | sio);
+        }
+        bus.Write16(kData, kSck);
+    };
+    send(0x5u, 4u);
+    t.Expect(transfer(0xC6u, 1u) == std::vector<uint8_t>{0x00u}, "a command cut short does not disturb the next one");
+    send(0x4046u, 15u);
+    t.Expect(transfer(0xC6u, 1u) == std::vector<uint8_t>{0x00u}, "half a control byte changes nothing");
+    send(0x4046u, 16u);
+    t.Expect(transfer(0xC6u, 1u) == std::vector<uint8_t>{0x40u}, "a whole control byte is stored");
+    bus.Write32(kData, 0x00050002u);
+    t.Expect(bus.Read16(0x080000C6u) == 5u, "a word store reaches the GPIO data and direction registers");
 }
 
 void TestIngbaMemoryBus(TestContext& t) {
@@ -636,6 +656,36 @@ void TestIngbaApuPsg(TestContext& t) {
     left = run(noise, 0x8877u, 1u);
     t.Expect(noise.active_channels() == 0x8u && near(left[0], -kHigh), "15-bit noise starts LOW from X=4000h");
 
+    Apu frozen;
+    frozen.Reset();
+    frozen.WritePsg(0x04000079u, 0xF0u);
+    frozen.WritePsg(0x0400007Cu, 0x08u);     // 7-bit, r=0, s=0: 32 cycles per step
+    frozen.WritePsg(0x0400007Du, 0x80u);
+    run(frozen, 0x8877u, 1u);
+    frozen.WritePsg(0x0400007Cu, 0xE8u);     // s=14
+    left = run(frozen, 0x8877u, 2048u);
+    t.Expect(std::none_of(left.begin() + 2, left.end(),
+        [&](int16_t value) { return (value > 0) != (left[1] > 0) && value != 0; }), "noise shift 14 stops the generator");
+
+    // Channel 1's sweep looks one step ahead, at the trigger and after every change.
+    const auto sweep = [](uint8_t nr10, uint16_t frequency) {
+        Apu apu;
+        apu.Reset();
+        apu.WritePsg(0x04000060u, nr10);
+        apu.WritePsg(0x04000062u, 0x80u);
+        apu.WritePsg(0x04000063u, 0xF0u);
+        apu.WritePsg(0x04000064u, static_cast<uint8_t>(frequency));
+        apu.WritePsg(0x04000065u, static_cast<uint8_t>(0x80u | (frequency >> 8u)));
+        return apu;
+    };
+    t.Expect(sweep(0x01u, 1400u).active_channels() == 0u, "a sweep that would pass 2047 silences channel 1 at the trigger");
+    t.Expect(sweep(0x00u, 1400u).active_channels() == 1u && sweep(0x09u, 1400u).active_channels() == 1u,
+        "without a shift, or going down, the trigger goes through");
+    Apu rising = sweep(0x11u, 1000u);        // 1000 -> 1500 at the first sweep clock, and 2250 is too much
+    t.Expect(rising.active_channels() == 1u, "a sweep with room left starts");
+    run(rising, 0x1177u, 64u * 4u);
+    t.Expect(rising.active_channels() == 0u, "the check after a sweep step stops the channel at once");
+
     // Envelope: volume 1, rising one step every 1/64 s (step 7 of the 512 Hz sequencer).
     Apu envelope = square(0x19u);            // volume 1, increase, step time 1
     const int16_t before = run(envelope, 0x2277u, 1u)[0];
@@ -695,13 +745,14 @@ void TestIngbaSoundDmaRefillsFifo(TestContext& t) {
     bus.Write16(0x04000084u, 0x0080u);       // Master sound enable.
     bus.Write16(0x04000082u, 0x4304u);       // FIFO A on timer 0 at 100%, both sides.
     bus.Write16(0x04000100u, 0xFFFFu);       // Timer 0 overflows every cycle.
-    bus.Write16(0x04000102u, 0x0080u);
 
     const auto play_first_sample = [&]() {
         bus.apu().ClearSamples();
+        bus.Write16(0x04000102u, 0x0080u);
         bus.AdvanceTimers(1u);   // Empty FIFO asks for data.
         bus.AdvanceTimers(1u);   // First byte plays; 15 left, so DMA refills again.
-        bus.AdvanceTimers(510u); // Sample point: output still holds the first byte.
+        bus.Write16(0x04000102u, 0u); // The timer stops: the sample point still has the first byte.
+        bus.AdvanceTimers(510u);
         return bus.apu().samples().empty() ? -1 : bus.apu().samples()[0];
     };
     t.Expect(play_first_sample() == 1 * 4 * 64, "ingba sound DMA feeds the FIFO and the sample holds its first byte");
@@ -714,6 +765,66 @@ void TestIngbaSoundDmaRefillsFifo(TestContext& t) {
     t.Expect(bus.Read16(0x04000082u) == 0x4304u, "ingba SOUNDCNT_H FIFO reset bit is not stored");
     bus.Write16(0x040000C6u, 0xB600u);
     t.Expect(play_first_sample() == 1 * 4 * 64, "ingba re-enabling sound DMA restarts from the programmed source");
+}
+
+void TestIngbaTimerEdges(TestContext& t) {
+    emugbds::ingba::MemoryBus bus;
+    bus.Write16(0x04000084u, 0x0080u);
+    bus.Write16(0x04000082u, 0x0304u); // FIFO A on timer 0
+    for (uint32_t i = 0u; i < 4u; ++i) {
+        bus.Write8(0x040000A0u + i, static_cast<uint8_t>(i + 1u));
+    }
+    bus.Write16(0x04000100u, 0x10000u - 500u);
+    bus.Write16(0x04000102u, 0x0080u);
+    bus.AdvanceTimers(1024u); // one long step: bytes play at 500 and 1000, samples are taken at 512 and 1024
+    const std::vector<int16_t>& samples = bus.apu().samples();
+    t.Expect(samples.size() == 4u && samples[0] == 1 * 4 * 64 && samples[2] == 2 * 4 * 64,
+        "ingba sound samples inside a long step get the FIFO byte of their time");
+
+    bus.Write16(0x04000102u, 0u);
+    bus.Write16(0x04000100u, 0u);
+    bus.Write16(0x04000102u, 0x0084u);
+    bus.AdvanceTimers(100u);
+    t.Expect(bus.Read16(0x04000100u) == 100u, "ingba timer 0 counts the clock even with its unused count-up bit set");
+
+    bus.Write16(0x04000102u, 0u);
+    bus.Write16(0x04000100u, 0xFFFFu);
+    bus.Write16(0x04000102u, 0x0083u); // 1024 cycles per count
+    bus.AdvanceTimers(1000u);
+    bus.Write16(0x04000200u, 0x0008u);
+    bus.Write8(0x04000102u, 0xC0u); // now every cycle
+    t.Expect(bus.CyclesUntilTimerOverflow() == 1u, "ingba a faster prescaler overflows on its own schedule");
+}
+
+// STOP ends with a key, not with V-Blank (GBATEK SWI 03h); HALT ends with either.
+void TestIngbaStop(TestContext& t) {
+    for (const uint8_t swi : {uint8_t{0x02u}, uint8_t{0x03u}}) {
+        std::vector<uint8_t> rom = BuildSyntheticGbaRom();
+        uint32_t pc = 0u;
+        const auto store = [&](uint32_t address, uint32_t value) {
+            const uint32_t literals = 0x100u + pc;
+            WriteWordLe(rom, literals, address);
+            WriteWordLe(rom, literals + 4u, value);
+            WriteWordLe(rom, pc, EncodeLdrLiteralAt(1u, pc, literals));
+            WriteWordLe(rom, pc + 4u, EncodeLdrLiteralAt(0u, pc + 4u, literals + 4u));
+            WriteWordLe(rom, pc + 8u, EncodeStrhImm(0u, 1u, 0u));
+            pc += 12u;
+        };
+        store(0x04000200u, 0x1001u); // IE: keypad, V-Blank
+        store(0x04000004u, 0x0008u);
+        store(0x04000132u, 0x4001u); // KEYCNT: A
+        WriteWordLe(rom, pc, EncodeSwi(swi));
+        WriteWordLe(rom, pc + 4u, EncodeMovImm(5u, 1u));
+        WriteWordLe(rom, pc + 8u, EncodeBranchRelativeWords(-2));
+        const auto core = RunGbaProgram(t, swi == 2u ? "halt" : "stop", rom, 3);
+        t.Expect(core->cpu().r[5] == (swi == 2u ? 1u : 0u), "ingba V-Blank ends HALT but not STOP");
+        std::string error;
+        std::vector<uint8_t> state;
+        t.Expect(core->SaveState(state, error) && core->LoadState(state, error) && core->RunFrame(error) &&
+            core->cpu().r[5] == (swi == 2u ? 1u : 0u), "ingba a save state keeps STOP");
+        core->ApplyInputMasks(1u, 0u);
+        t.Expect(core->RunFrame(error) && core->cpu().r[5] == 1u, "ingba a key ends STOP");
+    }
 }
 
 void TestIngbaDmaLatchesCountOnEnable(TestContext& t) {
@@ -813,6 +924,8 @@ std::vector<NamedTest> GbaTests() {
         {"ingba_apu_fifo_mixing", &TestIngbaApuFifoMixing},
         {"ingba_apu_psg", &TestIngbaApuPsg},
         {"ingba_sound_dma_refills_fifo", &TestIngbaSoundDmaRefillsFifo},
+        {"ingba_timer_edges", &TestIngbaTimerEdges},
+        {"ingba_stop", &TestIngbaStop},
         {"ingba_dma_latches_count_on_enable", &TestIngbaDmaLatchesCountOnEnable},
         {"ingba_timer_wakes_halt_promptly", &TestIngbaTimerWakesHaltPromptly},
         {"ingba_input_masks", &TestIngbaInputMasks},

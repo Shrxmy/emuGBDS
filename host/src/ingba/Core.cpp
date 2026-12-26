@@ -44,10 +44,11 @@ bool Core::LoadRom(const std::filesystem::path& rom_path, std::string& error) {
 EMUGBDS_ALWAYS_INLINE uint32_t Core::StepCpu(bool has_bios) {
     arm::CpuState& state = cpu_.state();
     if (halted_) {
-        if (!bus_.HasEnabledInterruptRequest()) {
+        if (!WakeRequested()) {
             return 1u;
         }
         halted_ = false;
+        stopped_ = false;
     }
 #ifndef NDEBUG
     const uint32_t pre_step_pc = state.r[15];
@@ -70,6 +71,7 @@ EMUGBDS_ALWAYS_INLINE uint32_t Core::StepCpu(bool has_bios) {
     }
     if (bus_.ConsumeHaltRequest()) {
         halted_ = true;
+        stopped_ = bus_.stop_requested();
     }
 #ifndef NDEBUG
     const uint32_t post_step_pc = state.r[15];
@@ -123,7 +125,7 @@ bool Core::RunFrame(std::string& error) {
                 bus_.FlushTimers();
                 return false;
             }
-            if (halted_ && !bus_.HasEnabledInterruptRequest()) {
+            if (halted_ && !WakeRequested()) {
                 // Nothing can wake the CPU before the next LCD edge or timer overflow.
                 elapsed = std::min({to_lcd_edge(), bus_.CyclesUntilTimerOverflow(), kCyclesPerFrame - cycles});
             }
@@ -133,11 +135,16 @@ bool Core::RunFrame(std::string& error) {
         const uint32_t prev_line_cycle = line_cycle;
         line_cycle += elapsed;
         lcd_cycle += elapsed;
+        const bool lcd_written = bus_.ConsumeLcdWrite();
+        const bool vcount_target_written = lcd_written && bus_.ConsumeVCountTargetWrite();
+        if (lcd_written && prev_line_cycle < kHBlankStartCycle) {
+            DrawBeforeWrite(line_start / kCyclesPerScanline, line_cycle);
+        }
         if (line_cycle < kCyclesPerScanline) {
             if (line_cycle >= kHBlankStartCycle && prev_line_cycle < kHBlankStartCycle) {
                 lcd_cycle_in_frame_ = lcd_cycle;
                 AdvanceLcdTiming(line_start + kHBlankStartCycle);
-            } else if (bus_.ConsumeVCountTargetWrite()) {
+            } else if (vcount_target_written) {
                 lcd_cycle_in_frame_ = lcd_cycle;
                 AdvanceLcdTiming(lcd_cycle);
             }
@@ -157,7 +164,7 @@ bool Core::RunFrame(std::string& error) {
             AdvanceLcdTiming(line_start);
             if (line_cycle >= kHBlankStartCycle) {
                 AdvanceLcdTiming(line_start + kHBlankStartCycle);
-            } else if (bus_.ConsumeVCountTargetWrite()) {
+            } else if (vcount_target_written) {
                 AdvanceLcdTiming(lcd_cycle);
             }
         }
@@ -222,10 +229,13 @@ bool Core::Reset(std::string& error) {
     intr_wait_mask_ = 0u;
     last_unsupported_swi_ = 0u;
     halted_ = false;
+    stopped_ = false;
     bus_.ConsumeHaltRequest();
+    bus_.ForgetVideoWrites();
     in_vblank_ = false;
     in_hblank_ = false;
     in_vcounter_match_ = false;
+    drawn_x_ = 0u;
     lcd_cycle_in_frame_ = 0;
     cycle_carry_ = 0;
     bus_.ApplyKeyInputMasks(0u, 0x03FFu);
@@ -360,7 +370,18 @@ void Core::SyncState(core::StateStream& s) {
         s.Value(affine_y_);
         s.Value(intr_wait_mask_);
         s.Value(intr_wait_pc_);
-    } else if (s.ok()) {
+    }
+    if (s.version() >= 8u) {
+        s.Value(stopped_);
+        s.Value(drawn_x_);
+        s.Require(drawn_x_ < kVideoWidth);
+        s.Value(pixel_x_);
+        s.Value(pixel_y_);
+    } else if (s.loading()) {
+        stopped_ = false;
+        drawn_x_ = 0u; // the older versions drew a line at its end, and their frames end near the start of one
+    }
+    if (s.version() < 7u && s.ok()) {
         UpgradeVersion6State();
     }
 }
@@ -380,7 +401,7 @@ void Core::UpgradeVersion6State() noexcept {
             bus_.Write16(kSoundBiasAddress, 0x0200u);
         }
     }
-    ReloadAffineReferences(0x0Fu);
+    ReloadAffineReferences(0x0Fu, bus_.video_registers());
     const int32_t line = static_cast<int32_t>(lcd_cycle_in_frame_ / kCyclesPerScanline);
     for (uint32_t i = 0u; line < static_cast<int32_t>(kVisibleScanlines) && i < 2u; ++i) {
         const uint32_t base = kBg2AffineAddress + i * 0x10u;

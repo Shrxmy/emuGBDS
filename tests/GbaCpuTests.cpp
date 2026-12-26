@@ -502,6 +502,77 @@ void TestIngbaSwiBgAffineSet(TestContext& t) {
     t.Expect(core.cpu().r[3] == 0x00000100u, "ingba BgAffineSet writes identity matrix pa/pb");
 }
 
+// One SWI without a BIOS: r0-r3 in, `data` at 8000200h, a word of the result at 2000000h-200000Fh out.
+void TestIngbaSwiResults(TestContext& t) {
+    const auto call = [&](uint8_t swi, const std::array<uint32_t, 4u>& arguments, const std::vector<uint32_t>& data = {}) {
+        std::vector<uint8_t> rom = BuildSyntheticGbaRom();
+        for (uint32_t i = 0u; i < 4u; ++i) {
+            WriteWordLe(rom, i * 4u, EncodeLdrLiteralAt(i, i * 4u, 0x40u + i * 4u));
+            WriteWordLe(rom, 0x40u + i * 4u, arguments[i]);
+        }
+        WriteWordLe(rom, 0x10u, EncodeSwi(swi));
+        WriteWordLe(rom, 0x14u, EncodeBranchRelativeWords(-2));
+        for (size_t i = 0u; i < data.size(); ++i) {
+            WriteWordLe(rom, 0x200u + i * 4u, data[i]);
+        }
+        auto core = RunGbaProgram(t, ("swi-" + std::to_string(swi)).c_str(), rom);
+        t.Expect(core->unsupported_arm_stats().software_interrupt == 0u, "SWI " + std::to_string(swi) + " is supported");
+        return core;
+    };
+    constexpr uint32_t kSource = 0x08000200u;
+    constexpr uint32_t kOut = 0x02000000u;
+    const auto r0 = [](const auto& core) { return core->cpu().r[0]; };
+    const auto word = [](const auto& core, uint32_t address) { return core->bus().Read32(address); };
+
+    // The answers below are the ones a GBA's own BIOS gives.
+    t.Expect(r0(call(0x09u, {0x4000u, 0u, 0u, 0u})) == 0x2000u, "ArcTan of 1 is 45 degrees");
+    t.Expect(r0(call(0x0Au, {0x1000u, 0x1000u, 0u, 0u})) == 0x2000u && r0(call(0x0Au, {0xFFFFF000u, 0u, 0u, 0u})) == 0x8000u &&
+        r0(call(0x0Au, {0u, 0xFFFFF000u, 0u, 0u})) == 0xC000u, "ArcTan2 covers the whole circle");
+    const auto object = call(0x0Fu, {kSource, kOut, 1u, 2u}, {0x01000100u, 0x00004000u}); // 90 degrees, unscaled
+    t.Expect(word(object, kOut) == 0xFF000000u && word(object, kOut + 4u) == 0x00000100u, "ObjAffineSet turns by 90 degrees");
+    t.Expect(word(call(0x10u, {kSource, kOut, kSource + 4u, 0u}, {0x000000B1u, 0x04010001u, 0u}), kOut) == 0x10110001u,
+        "BitUnPack widens 1-bit pixels to 4 bits");
+    t.Expect(word(call(0x10u, {kSource, kOut, kSource + 4u, 0u}, {0x000000B1u, 0x04010001u, 1u}), kOut) == 0x20220002u,
+        "BitUnPack adds its offset to pixels that are not zero");
+    t.Expect(word(call(0x13u, {kSource, kOut, 0u, 0u}, {0x00000424u, 0x0201C001u, 0x53000000u}), kOut) == 0x22112121u,
+        "HuffUnComp follows its tree");
+    t.Expect(word(call(0x16u, {kSource, kOut, 0u, 0u}, {0x00000481u, 0xFF010110u}), kOut) == 0x11121110u, "Diff8bitUnFilterWram sums up bytes");
+    t.Expect(word(call(0x17u, {kSource, 0x06000000u, 0u, 0u}, {0x00000481u, 0xFF010110u}), 0x06000000u) == 0x11121110u,
+        "Diff8bitUnFilterVram writes halfwords");
+    t.Expect(word(call(0x18u, {kSource, kOut, 0u, 0u}, {0x00000482u, 0xFFFF0100u}), kOut) == 0x00FF0100u, "Diff16bitUnFilter sums up halfwords");
+    t.Expect(r0(call(0x1Fu, {kSource, 168u, 0u, 0u}, {0u, 0x00800000u})) == 0x00400000u &&
+        r0(call(0x1Fu, {kSource, 156u, 0u, 0u}, {0u, 0x00800000u})) == 0x00200000u, "MidiKey2Freq halves the frequency an octave down");
+    t.Expect(r0(call(0x25u, {0u, 0u, 0u, 0u})) == 1u, "MultiBoot reports a failure: no other GBA is there");
+    t.Expect((call(0x01u, {0x00u, 0u, 0u, 0u})->dispcnt() & 0x80u) != 0u, "RegisterRamReset blanks the screen");
+    t.Expect(call(0x01u, {0x20u, 0u, 0u, 0u})->bus().Io16(0x04000134u) == 0x8000u, "RegisterRamReset leaves the serial port in general-purpose mode");
+}
+
+// SWI 00h does not return: it goes to 8000000h, or 2000000h when 3007FFAh is set, with fresh stacks.
+void TestIngbaSwiSoftReset(TestContext& t) {
+    std::vector<uint8_t> rom = BuildSyntheticGbaRom();
+    const std::vector<uint32_t> words = {
+        EncodeLdrLiteralAt(4u, 0x00u, 0x40u), // 2000000h
+        EncodeLdrLiteralAt(5u, 0x04u, 0x44u), // a branch to itself
+        EncodeStrReg(5u, 4u, 0u),
+        EncodeLdrLiteralAt(4u, 0x0Cu, 0x48u), // 3007FFAh
+        EncodeMovImm(5u, 1u),
+        EncodeStrhImm(5u, 4u, 0u),
+        EncodeMovImm(13u, 0u),
+        EncodeSwi(0x00u),
+        EncodeMovImm(6u, 9u), // never reached
+        EncodeBranchRelativeWords(-2),
+    };
+    for (size_t i = 0u; i < words.size(); ++i) {
+        WriteWordLe(rom, i * 4u, words[i]);
+    }
+    WriteWordLe(rom, 0x40u, 0x02000000u);
+    WriteWordLe(rom, 0x44u, EncodeBranchRelativeWords(-2));
+    WriteWordLe(rom, 0x48u, 0x03007FFAu);
+    const auto core = RunGbaProgram(t, "soft-reset", rom);
+    t.Expect(core->cpu().r[15] == 0x02000000u && core->cpu().r[6] == 0u, "SoftReset goes to the address the flag picks");
+    t.Expect(core->cpu().r[13] == 0x03007F00u && core->bus().Read16(0x03007FFAu) == 0u, "SoftReset sets the stack and clears the BIOS's RAM");
+}
+
 void TestIngbaThumbAluAndBranch(TestContext& t) {
     const auto dir = MakeTempRoot() / "ingba-thumb-alu";
     std::filesystem::create_directories(dir);
@@ -715,6 +786,8 @@ std::vector<NamedTest> GbaCpuTests() {
         {"ingba_unsupported_swi_class_counter", &TestIngbaUnsupportedSwiClassCounter},
         {"ingba_swi_lz77_uncomp_wram", &TestIngbaSwiLz77UnCompWram},
         {"ingba_swi_rl_uncomp_wram", &TestIngbaSwiRlUnCompWram},
+        {"ingba_swi_results", &TestIngbaSwiResults},
+        {"ingba_swi_soft_reset", &TestIngbaSwiSoftReset},
         {"ingba_swi_bgaffineset", &TestIngbaSwiBgAffineSet},
         {"ingba_thumb_alu_and_branch", &TestIngbaThumbAluAndBranch},
         {"ingba_thumb_load_store", &TestIngbaThumbLoadStore},

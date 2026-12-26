@@ -14,6 +14,11 @@ namespace {
 // Timer prescalers 1/64/256/1024 as shifts; timers advance once per CPU step.
 constexpr std::array<uint32_t, 4u> kPrescalerShifts = {0u, 6u, 8u, 10u};
 
+// Runs from the clock, not from the timer below. Timer 0 has none below, so its count-up bit does nothing (GBATEK).
+constexpr bool CountsCycles(uint32_t timer, uint16_t control) {
+    return (control & 0x0080u) != 0u && (timer == 0u || (control & 0x0004u) == 0u);
+}
+
 // Readable bits of 4000060h-4000081h; lengths, frequencies and trigger bits are write-only (GBATEK).
 constexpr std::array<uint8_t, 0x22u> kPsgReadMask = {
     0x7Fu, 0x00u, 0xC0u, 0xFFu, 0x00u, 0x40u, 0x00u, 0x00u, // NR10, NR11/12, NR13/14
@@ -311,13 +316,22 @@ void MemoryBus::AdvanceTimers(uint32_t cycles) {
 }
 
 void MemoryBus::AdvanceTimersNow(uint32_t cycles) {
-    // Sample before the timers move: callers never step past a timer overflow,
-    // so FIFO output levels are constant across these cycles.
+    // An instruction can run past an overflow: stop there, so that sound samples after it have the new FIFO byte.
+    while (cycles > cycles_to_next_timer_overflow_) {
+        const uint32_t first = cycles_to_next_timer_overflow_;
+        StepTimers(first);
+        cycles -= first;
+    }
+    StepTimers(cycles);
+}
+
+// `cycles` do not go past an overflow, so the FIFO output levels are constant across them.
+void MemoryBus::StepTimers(uint32_t cycles) {
     apu_.Advance(cycles, ReadIo16Direct(kSoundCntLAddress), ReadIo16Direct(kSoundCntHAddress),
         ReadIo16Direct(kSoundCntXAddress), Io16(kSoundBiasAddress));
     for (uint32_t timer = 0u; timer < timer_counters_.size(); ++timer) {
         const uint16_t control = timer_control_[timer];
-        if ((control & 0x0080u) == 0u || (control & 0x0004u) != 0u) {
+        if (!CountsCycles(timer, control)) {
             continue;
         }
 
@@ -336,7 +350,7 @@ uint32_t MemoryBus::ComputeCyclesUntilTimerOverflow() const noexcept {
     uint32_t earliest = std::numeric_limits<uint32_t>::max();
     for (uint32_t timer = 0u; timer < timer_counters_.size(); ++timer) {
         const uint16_t control = timer_control_[timer];
-        if ((control & 0x0080u) == 0u || (control & 0x0004u) != 0u) {
+        if (!CountsCycles(timer, control)) {
             continue;
         }
         const uint32_t ticks = 0x10000u - timer_counters_[timer];
@@ -934,6 +948,7 @@ void MemoryBus::Write8(uint32_t address, uint8_t value) {
                 } else if (was_enabled && !is_enabled) {
                     timer_prescaler_phase_[timer] = 0u;
                 }
+                timer_prescaler_phase_[timer] &= (1u << kPrescalerShifts[value & 3u]) - 1u; // a faster prescaler counts fewer bits
                 RefreshTimerOverflow();
             }
             return;
@@ -951,6 +966,7 @@ void MemoryBus::Write8(uint32_t address, uint8_t value) {
             // HALTCNT is write-only. Bit 7 distinguishes STOP from HALT;
             // both suspend instruction execution while LCD timing continues.
             halt_requested_ = true;
+            stop_requested_ = (value & 0x80u) != 0u;
             return;
         }
         if (address == kInterruptFlagAddress || address == kInterruptFlagAddress + 1u) {
@@ -1018,8 +1034,17 @@ void MemoryBus::Write8(uint32_t address, uint8_t value) {
             value = static_cast<uint8_t>((value & ~status_mask) | (io_[address - kIoBase] & status_mask));
         } else if (address == kDispStatAddress + 1u) {
             vcount_target_written_ = true;
+            lcd_written_ = true;
         }
-        if (address - kBg2AffineAddress < 0x20u && (address & 8u) != 0u) {
+        const bool affine_reference = address - kBg2AffineAddress < 0x20u && (address & 8u) != 0u;
+        if (address - kIoBase < previous_video_registers_.size() && (address & ~3u) != kDispStatAddress && !video_written_ &&
+            (value != io_[address - kIoBase] || affine_reference)) {
+            std::copy_n(io_.begin(), previous_video_registers_.size(), previous_video_registers_.begin());
+            previous_affine_written_ = std::exchange(affine_written_, uint8_t{0u});
+            video_written_ = true;
+            lcd_written_ = true;
+        }
+        if (affine_reference) {
             const uint32_t register_index = ((address >> 3u) & 2u) | ((address >> 2u) & 1u); // BG2X, BG2Y, BG3X, BG3Y
             affine_written_ = static_cast<uint8_t>(affine_written_ | (1u << register_index));
         }
@@ -1200,6 +1225,7 @@ uint32_t MemoryBus::Fetch32(uint32_t address) const {
 
 void MemoryBus::SyncState(core::StateStream& s) {
     FlushTimers();
+    ForgetVideoWrites();
     s.Tag("GBMB");
     s.Identity(rom_);
     s.Buffer(ewram_);
@@ -1232,10 +1258,16 @@ void MemoryBus::SyncState(core::StateStream& s) {
         affine_written_ = 0u;
         dma_cycles_ = 0u;
     }
+    if (s.version() >= 8u) {
+        s.Value(stop_requested_);
+    } else if (s.loading()) {
+        stop_requested_ = false;
+    }
     apu_.SyncState(s);
     rtc_.SyncState(s);
     backup_.SyncState(s);
     if (s.loading()) {
+        lcd_written_ = vcount_target_written_;
         pending_timer_cycles_ = 0u;
         palette_written_ = true;
         oam_written_ = true;
