@@ -68,8 +68,11 @@ save as a backup and restarts the game. If a save fails, check `rescued-saves` b
 the executable.
 
 Save states live in `states` beside the executable. Loading one leaves the in-game save
-alone. If you plan to return to v0.4.0, keep a copy of your old states before saving
-over them. That version cannot load v0.5.0 states.
+alone.
+
+**Going back to v0.5.x:** it cannot load states saved by v0.6.0, so copy your `states` folder
+before you upgrade. It also lets `Game.nds` and `Game.gba` write to the same `Game.sav`.
+Give one of them a different name first, and keep a copy of the save.
 
 </details>
 
@@ -104,6 +107,9 @@ battles and trades. Online play and connections between PCs are unsupported.
 [See a Pokémon Black session](docs/images/ds-local-wireless-pokemon-black.png)
 
 </details>
+
+Something wrong? **Tools → Diagnostic report** writes a text file for a bug report. You see all of it
+first, it leaves out file names and folders, and nothing is sent.
 
 ## Build from source
 

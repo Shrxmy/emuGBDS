@@ -124,6 +124,7 @@ void App::EndSession() {
     }
     SaveSettings(); // while game_key_ still says whose playing time it was
     played_ = 0.0;
+    pad_paused_ = false;
     session_.reset();
 }
 
@@ -136,7 +137,20 @@ void App::Boot(const runtime::BootConfig& config, const std::vector<std::string>
             return;
         }
     }
-    std::vector<std::string> notices = problems;
+    // Only the files this console reads: a GBA game does not care about the DS firmware.
+    const bool uses_gba_bios = !ds_boot || config.slot2_rom_path;
+    std::vector<std::string> notices;
+    std::copy_if(problems.begin(), problems.end(), std::back_inserter(notices), [&](const std::string& problem) {
+        return problem.rfind("GBA BIOS", 0) == 0 ? uses_gba_bios : ds_boot || problem.rfind("DS ", 0) != 0;
+    });
+    for (const auto& [file, used, gba] : {std::make_tuple(&config.gba_bios_path, uses_gba_bios, true), std::make_tuple(&config.nds_bios7_path, ds_boot, false),
+             std::make_tuple(&config.nds_bios9_path, ds_boot, false), std::make_tuple(&config.nds_firmware_path, ds_boot, false)}) {
+        if (used && *file) {
+            if (const boot::RomCheck check = boot::CheckBios(**file, gba); !check.error.empty()) {
+                notices.push_back(check.error + " Games may not start (Settings > BIOS files).");
+            }
+        }
+    }
     for (const auto* rom : {&config.nds_rom_path, &config.gba_rom_path, &config.slot2_rom_path}) {
         if (rom->has_value()) {
             const boot::RomCheck check = boot::CheckRom(**rom, rom == &config.nds_rom_path);
@@ -187,6 +201,7 @@ void App::Boot(const runtime::BootConfig& config, const std::vector<std::string>
     frame_stats_skip_ = 60u;
     underruns_ = 0u;
     covered_ = 0u;
+    bios_calls_warned_ = false;
     std::string error;
     runtime::BootConfig boot = config;
     boot.local_wireless = settings_.local_wireless;

@@ -60,6 +60,7 @@ void App::DrawUi() {
         } else {
             const int index = static_cast<int>(browse_) - static_cast<int>(Browse::GbaBios);
             *PathSetting(index) = chosen.u8string();
+            bios_stale_ = true;
             CopyToBuffer(*PathSetting(index), path_edit_[static_cast<size_t>(index)].data(), path_edit_[0].size());
             SaveSettings();
         }
@@ -72,6 +73,8 @@ void App::DrawUi() {
     DrawSlotsWindow();
     DrawVaultWindow();
     DrawCartsWindow();
+    DrawPropertiesWindow();
+    DrawReportWindow();
     DrawDebugWindow();
     DrawNotices();
     DrawPopups();
@@ -175,6 +178,9 @@ void App::DrawMenuBar() {
             OpenVault(*rom);
         }
         ImGui::SetItemTooltip("Earlier versions of the save the game itself writes");
+        if (ImGui::MenuItem("Properties...", nullptr, false, rom.has_value())) {
+            OpenProperties(*rom);
+        }
         ImGui::Separator();
         const bool ds_active = running && !gba_active;
         const bool lid_closed = ds_active && session_->ds().core().lid_closed();
@@ -236,6 +242,12 @@ void App::DrawMenuBar() {
             SaveSettings();
         }
         ImGui::SetItemTooltip("In fullscreen, or without the status bar");
+        if (ImGui::MenuItem("Frame times and sound gaps", nullptr, settings_.show_fps && settings_.show_frame_times)) {
+            settings_.show_frame_times = !(settings_.show_fps && settings_.show_frame_times);
+            settings_.show_fps |= settings_.show_frame_times;
+            SaveSettings();
+        }
+        ImGui::SetItemTooltip("With the speed, over the picture");
         ImGui::EndMenu();
     }
 
@@ -278,6 +290,10 @@ void App::DrawMenuBar() {
             ImGui::EndMenu();
         }
         ImGui::Separator();
+        if (ImGui::MenuItem("Diagnostic report...")) {
+            OpenReport();
+        }
+        ImGui::SetItemTooltip("Versions, settings and speed for a bug report, without file names or folders");
         if (ImGui::MenuItem("About emuGBDS")) {
             about_popup_ = true;
         }
@@ -290,19 +306,23 @@ void App::DrawMenuBar() {
 // The bar along the bottom: the latest message or what is running, then speed and the battery save.
 // Without the bar (turned off, or fullscreen) a message shows over the picture for its few seconds.
 void App::DrawStatusBar() {
-    const bool message = !status_.empty() && SecondsSince(status_time_) < kStatusSeconds;
+    std::string text = !status_.empty() && SecondsSince(status_time_) < kStatusSeconds ? status_ : std::string();
+    if (pad_paused_ && text.empty()) { // as long as it lasts: in fullscreen nothing else would say why the game stands still
+        text = "Paused: gamepad disconnected. Connect it";
+        text += *HotkeyLabel(Hotkey::Pause) != '\0' ? std::string(" or press ") + HotkeyLabel(Hotkey::Pause) + " to go on" : " to go on";
+    }
+    const bool message = !text.empty();
     ImGuiViewport* viewport = ImGui::GetMainViewport();
     const ImVec2 bottom_left(viewport->Pos.x, viewport->Pos.y + viewport->Size.y);
     if (StatusBarHeight() == 0) {
-        DrawFps();
         if (message) {
             const ImVec2 pad = ImGui::GetStyle().WindowPadding;
-            const ImVec2 text = ImGui::CalcTextSize(status_.c_str());
-            const ImVec2 min(bottom_left.x + pad.x, bottom_left.y - text.y - pad.y * 3.0f);
+            const ImVec2 size = ImGui::CalcTextSize(text.c_str());
+            const ImVec2 min(bottom_left.x + pad.x, bottom_left.y - size.y - pad.y * 3.0f);
             ImDrawList* draw = ImGui::GetForegroundDrawList(viewport);
-            draw->AddRectFilled(min, ImVec2(min.x + text.x + pad.x * 2.0f, min.y + text.y + pad.y * 2.0f),
+            draw->AddRectFilled(min, ImVec2(min.x + size.x + pad.x * 2.0f, min.y + size.y + pad.y * 2.0f),
                 ImGui::GetColorU32(ImGuiCol_PopupBg), ImGui::GetStyle().FrameRounding);
-            draw->AddText(ImVec2(min.x + pad.x, min.y + pad.y), ImGui::GetColorU32(ImGuiCol_Text), status_.c_str());
+            draw->AddText(ImVec2(min.x + pad.x, min.y + pad.y), ImGui::GetColorU32(ImGuiCol_Text), text.c_str());
         }
         return;
     }
@@ -325,7 +345,7 @@ void App::DrawStatusBar() {
     // The left part gives way when the window is narrow.
     ImGui::PushClipRect(viewport->Pos, ImVec2(viewport->Pos.x + right_x - Px(10.0f), bottom_left.y), true);
     if (message) {
-        ImGui::TextUnformatted(status_.c_str());
+        ImGui::TextUnformatted(text.c_str());
     } else if (session_) {
         const bool gba = session_->kernel().active_mode() == core::EmuMode::GBA;
         std::string left = gba ? "GBA" : "DS";
@@ -347,12 +367,26 @@ void App::DrawStatusBar() {
 }
 
 
+// Called after the picture is in the background list, or it would be behind it.
 void App::DrawFps() {
-    if (!settings_.show_fps || !session_) {
+    if (!settings_.show_fps || !session_ || (!settings_.show_frame_times && StatusBarHeight() != 0)) {
         return;
     }
-    char speed[48];
-    std::snprintf(speed, sizeof(speed), paused_ ? "Paused" : "%.0f fps", fps_);
+    char speed[128];
+    int length = std::snprintf(speed, sizeof(speed), paused_ ? "Paused" : "%.0f fps", fps_);
+    const auto add = [&](const char* format, auto... values) {
+        length += std::snprintf(speed + length, sizeof(speed) - static_cast<size_t>(length), format, values...);
+    };
+    if (settings_.show_frame_times && !paused_) { // numbers of the last whole second, so the text stands still in between
+        if (shown_average_ms_ > 0.0) {
+            add("\n%.1f ms, longest %.1f", shown_average_ms_, shown_longest_ms_);
+        }
+        if (audio_failed_) {
+            add("\nNo sound device");
+        } else {
+            add("\nSound gaps: %llu", static_cast<unsigned long long>(underruns_));
+        }
+    }
     ImGuiViewport* viewport = ImGui::GetMainViewport();
     const ImVec2 pad = ImGui::GetStyle().FramePadding;
     const ImVec2 size = ImGui::CalcTextSize(speed);
@@ -477,7 +511,7 @@ void App::DrawPopups() {
 
     if (std::exchange(ask_quit_, false)) {
         ImGui::OpenPopup("Leave emuGBDS?");
-        resume_after_ask_ = !paused_;
+        resume_after_ask_ = !paused_ || std::exchange(pad_paused_, false);
         paused_ = true;
     }
     PrepareDialogWindow(ImVec2(400.0f, 0.0f));
@@ -561,6 +595,17 @@ void App::ShowNotice(std::string text) {
 }
 
 
+// The built-in BIOS lacks the GBA's sound driver, so a game that uses it plays on in silence and nobody knows why.
+void App::WarnAboutBiosCalls() {
+    if (bios_calls_warned_ || !session_ || session_->kernel().active_mode() != core::EmuMode::GBA || session_->config().gba_bios_path ||
+        session_->gba().unsupported_arm_stats().software_interrupt == 0u) {
+        return;
+    }
+    bios_calls_warned_ = true;
+    ShowNotice("This game uses a part of the GBA BIOS that the built-in replacement lacks. If its music is missing or it stops, choose a BIOS file in Settings > BIOS files.");
+}
+
+
 void App::ShowError(std::string text, ErrorAction action) {
     std::cerr << "[emugbds] " << text << "\n";
     error_ = std::move(text);
@@ -596,11 +641,10 @@ void App::DrawAbout() {
     ImGui::BulletText("Omar Cornut and contributors, for Dear ImGui %s", IMGUI_VERSION);
     ImGui::BulletText("The authors of the public test ROMs");
     ImGui::Spacing();
-    if (ImGui::Button("Copy diagnostics")) {
-        ImGui::SetClipboardText(Diagnostics().c_str());
-        ShowStatus("Copied; paste it into a bug report");
+    if (ImGui::Button("Diagnostic report...")) {
+        ImGui::CloseCurrentPopup();
+        OpenReport();
     }
-    ImGui::SetItemTooltip("Versions, graphics card and speed. No file names or folders.");
     ImGui::SameLine();
     if (ImGui::Button("Show the log")) {
         std::cerr.flush();
@@ -611,34 +655,6 @@ void App::DrawAbout() {
         ImGui::CloseCurrentPopup();
     }
     ImGui::EndPopup();
-}
-
-
-// For a bug report. It is meant to be posted, so nothing in it names a file, a folder or a person.
-std::string App::Diagnostics() const {
-    std::string text = std::string(kTitle) + "\n";
-    const auto line = [&text](const char* name, const std::string& value) { text += std::string(name) + ": " + value + "\n"; };
-    const auto gl = [](GLenum name) {
-        const GLubyte* value = glGetString(name);
-        return std::string(value != nullptr ? reinterpret_cast<const char*>(value) : "unknown");
-    };
-    line("System", std::string(SDL_GetPlatform()) + ", " + std::to_string(SDL_GetCPUCount()) + " threads, " + std::to_string(SDL_GetSystemRAM()) + " MB");
-    line("Graphics", gl(GL_RENDERER) + ", OpenGL " + gl(GL_VERSION));
-    line("Screen scale", std::to_string(static_cast<int>(ui_scale_ * 100.0f)) + "%");
-    line("Sound", audio_failed_ ? std::string("no device") : SDL_GetCurrentAudioDriver() != nullptr ? SDL_GetCurrentAudioDriver() : "not open");
-    if (session_) {
-        const runtime::BootConfig& config = session_->config();
-        const bool gba = session_->kernel().active_mode() == core::EmuMode::GBA;
-        line("Running", gba ? "GBA" : "DS");
-        line("BIOS", gba ? (config.gba_bios_path ? "file" : "built in")
-                         : (MissingDsFiles(config).empty() ? "files" : "built in, at least in part"));
-        char numbers[128];
-        std::snprintf(numbers, sizeof(numbers), "%.2f fps, slowest 1%% %.1f fps, longest %.1f ms, %llu sound gaps", frame_stats_.average_fps(),
-            frame_stats_.low_fps(0.01), frame_stats_.worst_ms(), static_cast<unsigned long long>(underruns_));
-        line("Frames", numbers);
-        line("Save", SaveStatus());
-    }
-    return text;
 }
 
 } // namespace emugbds::frontend

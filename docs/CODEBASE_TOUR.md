@@ -15,6 +15,8 @@ the files are checked first, then the previous session writes its saves and ends
 before the new one reads them (`AppSession.cpp`). Settings live in `emugbds.ini` next to the executable
 (`Settings.h`, unit-tested in `frontend_settings`), including what single games
 do differently (`GameOverrides`; `App::InEffect` picks the value to use).
+`AppInfo.cpp` makes the properties window and the diagnostic report. Whatever goes in the report is public: no
+paths, file names or contents (`properties_and_report` in `tests/UiTest.cpp` checks that).
 `AppCarts.cpp` is the cartridge slots window: `carts_` is what the next start uses, not what runs.
 `boot::CheckSlot2` decides which pairs may start. When the DS turns into a GBA, `App::EnterGbaMode`
 switches settings, states and title to that game.

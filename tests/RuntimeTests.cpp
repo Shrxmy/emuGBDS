@@ -455,6 +455,23 @@ void TestRunScript(TestContext& t) {
     t.Expect(play("2 save end\n", "six", nullptr) == 2u && read("five/end.state") == read("six/end.state"), "a restarted console is like a new one");
     t.Expect(play("2 load missing\n", "one", nullptr) == 0u && error.find("frame 2, missing") != std::string::npos,
         "a state that is not there stops the script");
+
+    // The output folder does not have to be there, and one that cannot be made is said before anything runs.
+    const auto into = [&](const std::filesystem::path& folder, uint64_t& ran) {
+        emugbds::runtime::BootConfig config;
+        config.gba_rom_path = dir / "keys.gba";
+        auto session = emugbds::frontend::Session::Start(config, error);
+        std::istringstream input("2 save made\n3 shot made\n");
+        emugbds::frontend::InputScript script;
+        ran = 0u;
+        return session && script.Parse(input, error) && emugbds::frontend::RunScript(session, script, 1u, 0u, folder, ran, error);
+    };
+    uint64_t ran = 0;
+    t.Expect(into(dir / "new" / "folder", ran) && std::filesystem::exists(dir / "new" / "folder" / "made.state") &&
+        std::filesystem::exists(dir / "new" / "folder" / "made.ppm"), "a missing output folder is made: " + error);
+    t.Expect(into(dir / "new" / "folder", ran), "and one that is there is used: " + error);
+    t.Expect(!into(dir / "keys.gba" / "folder", ran) && ran == 0u && error.find("output folder") != std::string::npos,
+        "a folder that cannot be made stops the script before its first frame");
 }
 
 } // namespace

@@ -1,7 +1,7 @@
 #pragma once
 
 // Save-state slot files. A slot is one file: the core's state bytes as 0.4.0 wrote them, then the
-// screenshot, name and time for the gallery, then a fixed footer. One file means a state can never
+// screenshot, name, time and playing time for the gallery, then a fixed footer. One file means a state can never
 // end up with another state's picture, and a 0.4.0 file is simply one without the last part.
 
 #include <cstdint>
@@ -18,6 +18,7 @@ struct SlotInfo {
     bool used = false;
     std::string name;     // empty until the player gives one
     int64_t time = 0;     // when it was saved, seconds since 1970
+    uint32_t played = 0;  // seconds the game had been played by then; 0: not known (before 0.6.0, or the DS menu)
     uint32_t width = 0;   // screenshot, RGBA; 0 x 0 for a 0.4.0 state
     uint32_t height = 0;
     std::vector<uint32_t> pixels;

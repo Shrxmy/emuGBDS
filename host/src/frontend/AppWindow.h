@@ -9,6 +9,7 @@
 //   AppSaves.cpp     save states
 //   AppCarts.cpp     the cartridge slots window
 //   AppVault.cpp     the backups of battery saves (Save Vault)
+//   AppInfo.cpp      game properties, the diagnostic report
 //   AppStart.cpp     the start page
 //   AppSettings.cpp  the Settings window
 //   AppUi.cpp        menus, status bar, debug panel, dialogs, messages
@@ -25,6 +26,7 @@
 #include "emugbds/frontend/SaveSlots.h"
 #include "emugbds/frontend/Settings.h"
 #include "emugbds/frontend/Text.h"
+#include "emugbds/ingba/Backup.h"
 
 #include "imgui.h"
 #include "imgui_impl_opengl3.h"
@@ -72,6 +74,7 @@ constexpr auto kAwakeTime = std::chrono::milliseconds(700);
 constexpr auto kFrameLate = std::chrono::milliseconds(25); // longer than any frame with time to spare; well within the sound queue
 constexpr int kMostCovered = 20; // frames the game plays on, about a third of a second, while the window is stuck
 constexpr int kLogoPixels = 128;
+constexpr const char* kTimeFormat = "%Y-%m-%d %H:%M";
 constexpr const char* kTitle = "emuGBDS " EMUGBDS_VERSION;
 
 struct MemoryRegion {
@@ -96,6 +99,11 @@ constexpr std::array<SaveChip, 7> kSaveChips = {{
     {"FLASH 512 KB", 0x80000u},
     {"FLASH 1 MB", 0x100000u},
 }};
+
+// In the order of App::PathSetting; boot::ResolveDefaultBootPaths names them the same way.
+constexpr std::array<const char*, 4> kBiosNames = {"GBA BIOS", "DS ARM7 BIOS", "DS ARM9 BIOS", "DS firmware"};
+
+const char* ChipName(ingba::BackupType type);
 
 inline double SecondsSince(Clock::time_point time) {
     return std::chrono::duration<double>(Clock::now() - time).count();
@@ -149,6 +157,15 @@ private:
         std::string save;    // what is known about its save
         std::string warning;
         std::string error;   // why it cannot start
+    };
+    struct InfoRow {
+        std::string name;
+        std::string value;
+    };
+    struct BiosView { // one file on the BIOS page
+        std::string text;
+        std::string summary; // for the report: no names or folders
+        bool bad = false;
     };
     struct SlotView {
         SlotInfo info;
@@ -255,7 +272,10 @@ private:
     bool Capturing() const noexcept { return capture_button_ >= 0 || capture_pad_button_ >= 0 || capture_hotkey_ >= 0; }
     void StopCapturing() { capture_button_ = capture_pad_button_ = capture_hotkey_ = -1; }
     void SetHotkey(size_t index, const std::string& name);
-    void OpenNextPad(bool announce);
+    void OpenPads(); // the ones that are not open yet
+    void UsePad(SDL_GameController* pad);
+    void ClosePad(SDL_JoystickID which);
+    void ResumeWithPad();
     void SetPaused(bool paused);
     void SwapScreens();
     void SendInput();
@@ -321,7 +341,16 @@ private:
     void DrawNotices();
     void DrawFps();
     void DrawAbout();
-    std::string Diagnostics() const;
+    int64_t Playtime(const std::string& key) const; // seconds, the running game's up to now
+    static std::vector<InfoRow> CartridgeInfo(const std::filesystem::path& rom, bool title);
+    void OpenProperties(const std::filesystem::path& rom);
+    void DrawPropertiesWindow();
+    std::string Diagnostics(bool name_game);
+    void OpenReport();
+    void DrawReportWindow();
+    void ExportReport();
+    void RefreshBios();
+    void WarnAboutBiosCalls();
     void DrawStatusBar();
     void DrawStartPage();
     void DrawRecentGames(float width);
@@ -482,7 +511,10 @@ private:
     int slot_number_ = 1;
     std::filesystem::path slot_path_; // the file the open dialog is about
     std::array<char, kMaxSlotName + 1u> slot_name_{};
-    SDL_GameController* pad_ = nullptr;
+    std::vector<SDL_GameController*> pads_; // every one connected
+    SDL_GameController* pad_ = nullptr;     // the one that plays: the first, until a button is pressed on another
+    bool pad_used_ = false;                 // the last thing the player touched was a gamepad, not the keyboard
+    bool pad_paused_ = false;               // paused because the one in use went away
     std::array<SDL_GameControllerButton, Settings::kButtonCount> pad_bindings_{};
     uint32_t pad_mask_ = 0u;            // gamepad buttons, as game buttons
     uint32_t stick_mask_ = 0u;          // the left stick as the D-pad
@@ -501,6 +533,19 @@ private:
     bool vault_popup_ = false;
     std::vector<uint8_t> vault_bytes_; // of the backup the open question is about
     std::string vault_question_;
+    bool show_properties_ = false;
+    std::string properties_name_;
+    std::string properties_error_;
+    std::string properties_warning_;
+    std::vector<InfoRow> properties_;
+    bool show_report_ = false;
+    bool report_names_game_ = false;
+    std::string report_; // as shown, copied and saved
+    std::filesystem::path report_path_; // where it was saved; empty: not yet
+    std::array<BiosView, 4> bios_{};
+    bool bios_stale_ = true;
+    std::string ds_menu_missing_;
+    bool bios_calls_warned_ = false;
     int save_chip_choice_ = 4;
     bool confirm_save_chip_ = false;
     bool about_popup_ = false;
@@ -517,6 +562,12 @@ private:
     Clock::time_point fps_time_ = Clock::now();
     uint64_t fps_frames_ = 0;
     double fps_ = 0.0;
+    // Of frames at normal speed: this second's so far, and what the overlay shows of the last one (0: there were none).
+    double frame_sum_ = 0.0;
+    double frame_longest_ = 0.0;
+    uint64_t frame_count_ = 0;
+    double shown_average_ms_ = 0.0;
+    double shown_longest_ms_ = 0.0;
     std::string save_status_;
     FrameStats frame_stats_;               // of the running game at normal speed
     std::atomic<bool> ahead_ = false;      // a game runs at normal speed: our thread has priority over other programs

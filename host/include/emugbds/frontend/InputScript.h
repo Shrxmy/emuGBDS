@@ -51,7 +51,7 @@ private:
     uint64_t last_frame_ = 0;
 };
 
-// Runs frames `first` to `last` (0 = the script's last one); `first` is above 1 after loading a state of the frame before it. Pictures (.ppm) and states (.state) go to `folder`.
+// Runs frames `first` to `last` (0 = the script's last one); `first` is above 1 after loading a state of the frame before it. Pictures (.ppm) and states (.state) go to `folder`, which is made if it is not there.
 // "reset" replaces the session, as Game > Restart does: the console starts again from its save file.
 bool RunScript(std::unique_ptr<Session>& session, const InputScript& script, uint64_t first, uint64_t last, const std::filesystem::path& folder,
                uint64_t& executed_frames, std::string& error);

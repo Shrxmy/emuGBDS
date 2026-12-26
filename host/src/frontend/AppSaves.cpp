@@ -44,6 +44,7 @@ void App::SaveGameState(int slot) {
     SlotInfo info;
     info.name = ReadSlotInfo(path).name; // a named slot keeps its name
     info.time = static_cast<int64_t>(std::time(nullptr));
+    info.played = game_key_.empty() ? 0u : static_cast<uint32_t>(std::clamp<int64_t>(Playtime(game_key_), 1, UINT32_MAX));
     runtime::OutputBundle output{};
     session_->kernel().PollOutputs(output);
     if (output.video.has_value() && output.video->pixels != nullptr) {
@@ -164,7 +165,9 @@ void App::DrawSlotsWindow() {
             if (!slot.info.name.empty()) {
                 ImGui::SetItemTooltip("%s: %s", number_text.c_str(), slot.info.name.c_str());
             }
-            ImGui::TextDisabled("%s", slot.info.used ? LocalTime(slot.info.time, "%Y-%m-%d %H:%M").c_str() : "-");
+            ImGui::TextDisabled("%s", slot.info.used ? LocalTime(slot.info.time, kTimeFormat).c_str() : "-");
+            ImGui::TextDisabled("%s", !slot.info.used ? "" : slot.info.played == 0u ? "Playing time not known"
+                : ("Played " + PlaytimeText(slot.info.played)).c_str());
             if (ImGui::SmallButton(("Save###save" + std::to_string(number)).c_str())) {
                 if (slot.info.used) {
                     AskAboutSlot(SlotAction::Overwrite, number);

@@ -38,6 +38,8 @@ emugbds.exe Game.gba --script play.txt --script-out shots
 emugbds.exe Game.gba --script play.txt --script-out shots --load-state shots/map.state --script-from 5801
 ```
 
+`--script-out` is created if it is missing.
+
 ## Save States Between Builds
 
 Do this before and after a change to the cores or the state format:

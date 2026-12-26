@@ -4,6 +4,27 @@ Target: full speed (60 FPS) on a 2010s PC (e.g. 4-core Sandy Bridge i5-2400 or d
 
 Host machine: **13th Gen Intel Core i5-13450HX** (10 cores / 16 logical CPUs), Windows x64, MSVC 19.44 Release (`/O2 /Ob3 /LTCG`).
 
+## 0.6.0 candidate compared with 0.5.1
+
+On 2026-12-27, the two profile-guided Windows builds ran in turn on the plugged-in
+i5-13450HX. Each result is the median of five runs from startup through frame 1200.
+These headless runs measure emulation throughput. They exclude the window, overlay,
+audio device and battery power limits.
+
+| Game | 0.5.1 FPS | 0.6.0 FPS | Change |
+| --- | ---: | ---: | ---: |
+| Fire Emblem | 1070.7 | 1054.9 | −1.5% |
+| Pokémon Emerald | 870.8 | 860.9 | −1.1% |
+| Fire Emblem Shadow Dragon | 515.9 | 521.8 | +1.1% |
+| Pokémon Black | 370.0 | 373.3 | +0.9% |
+| Devil Survivor | 541.0 | 548.6 | +1.4% |
+
+The largest slowdown was 1.5%. Small differences can vary with background load and CPU clocks.
+
+```powershell
+python tools/bench.py --exe old/emugbds.exe --exe new/emugbds.exe --warmup 0 --end 1200 --runs 5 --max-loss 3
+```
+
 ## How to Run the Tools
 
 ### 1. Headless Benchmark (`tools/bench.py`)

@@ -83,7 +83,9 @@ bool App::TickOnce(bool queue_audio) {
     }
     if (!ticked) {
         paused_ = true;
-        ShowError("Emulation stopped: " + error);
+        const bool bios_call = error.find("BIOS SWI") != std::string::npos; // only the built-in replacement refuses one
+        ShowError("Emulation stopped: " + error + (bios_call ? ".\n\nThe built-in BIOS replacement cannot do this. The game may run with BIOS files." : ""),
+            bios_call ? ErrorAction::BiosSettings : ErrorAction::None);
         return false;
     }
     if (result.status == runtime::TickStatus::Stopped) {
@@ -294,6 +296,7 @@ void App::Render(bool new_picture) {
             draw_list->AddImage(tex_id, p_min, p_max, uv0, uv1);
         }
     }
+    DrawFps();
     ImGui::Render();
     // Handing the same window to the graphics card again costs a weak PC a tenth of its time. Only then is it
     // skipped: some drivers stall for a frame or two on the first picture after a pause, which a PC with time
@@ -355,6 +358,11 @@ void App::UpdateFps() {
         fps_frames_ = 0;
         fps_time_ = now;
         save_status_ = SaveStatus();
+        shown_average_ms_ = frame_count_ != 0u ? frame_sum_ / static_cast<double>(frame_count_) : 0.0;
+        shown_longest_ms_ = std::exchange(frame_longest_, 0.0);
+        frame_sum_ = 0.0;
+        frame_count_ = 0u;
+        WarnAboutBiosCalls();
     }
 }
 

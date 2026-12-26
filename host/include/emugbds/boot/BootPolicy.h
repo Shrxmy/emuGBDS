@@ -27,6 +27,9 @@ struct RomCheck {
 };
 RomCheck CheckRom(const std::filesystem::path& rom, bool nds);
 
+// The same for a BIOS or firmware file of the right size. `error`: a game cannot start with it.
+RomCheck CheckBios(const std::filesystem::path& file, bool gba);
+
 // Why the GBA cartridge `gba` cannot go into Slot-2 next to `nds`; empty when it can.
 std::string CheckSlot2(const std::optional<std::filesystem::path>& nds, const std::filesystem::path& gba);
 

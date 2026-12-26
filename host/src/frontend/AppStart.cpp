@@ -21,11 +21,6 @@ const char* Greeting(size_t pick) {
     return now[pick % now.size()];
 }
 
-std::string PlaytimeText(int64_t seconds) {
-    const int64_t minutes = seconds / 60;
-    return minutes < 60 ? std::to_string(minutes) + " min" : std::to_string(minutes / 60) + " h " + std::to_string(minutes % 60) + " min";
-}
-
 // Sparkles and two cartridges on either side of the logo, `middle` being its centre.
 void DrawStartDecorations(ImDrawList* draw, ImVec2 middle, float em, float pixel, const StartColors& colors) {
     const auto put = [&](const PixelArt& art, float x, float y, float size, const ImVec4& main, const ImVec4& second) {
@@ -270,6 +265,9 @@ void App::DrawRecentMenu(const RecentGame& game) {
     ImGui::SetItemTooltip("To play with a DS card and a GBA cartridge together");
     if (ImGui::MenuItem("Show in folder", nullptr, false, !game.missing) && !ShowInFolder(path)) {
         ShowError("Could not open the folder of " + game.rom);
+    }
+    if (ImGui::MenuItem("Properties...", nullptr, false, !game.missing)) {
+        OpenProperties(path);
     }
     ImGui::Separator();
     if (ImGui::MenuItem("Remove from this list")) {

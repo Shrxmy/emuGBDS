@@ -19,7 +19,7 @@ struct Footer {
     uint32_t width = 0;
     uint32_t height = 0;
     uint32_t name_size = 0;
-    uint32_t reserved = 0;
+    uint32_t played = 0; // 0.5 wrote zero here and ignores it
     std::array<char, 8> magic = kMagic;
 };
 static_assert(sizeof(Footer) == 40u, "part of the file format");
@@ -88,6 +88,7 @@ SlotInfo ReadSlotInfo(const std::filesystem::path& path) {
         return info;
     }
     info.time = footer.time;
+    info.played = footer.played;
     info.pixels.resize(static_cast<size_t>(footer.width) * footer.height);
     info.name.resize(footer.name_size);
     input.seekg(static_cast<std::streamoff>(footer.state_size));
@@ -122,6 +123,7 @@ bool WriteSlot(const std::filesystem::path& path, std::vector<uint8_t> state, co
     Footer footer;
     footer.state_size = state.size();
     footer.time = info.time;
+    footer.played = info.played;
     footer.width = info.width;
     footer.height = info.height;
     std::string name = info.name;

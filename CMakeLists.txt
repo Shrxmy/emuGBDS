@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.20)
 
 # The one place the version lives: shown by --version, the window title, and Help > About.
-project(emuGBDS VERSION 0.5.1 LANGUAGES C CXX)
+project(emuGBDS VERSION 0.6.0 LANGUAGES C CXX)
 
 # Link the C runtime statically so the released exe runs without the VC++ redistributable.
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
@@ -117,6 +117,7 @@ set(EMUGBDS_WINDOW_SOURCES
     host/src/frontend/AppUi.cpp
     host/src/frontend/AppVault.cpp
     host/src/frontend/AppCarts.cpp
+    host/src/frontend/AppInfo.cpp
     host/src/frontend/FileBrowser.cpp
     host/src/frontend/Theme.cpp
     host/src/frontend/WindowsShell.cpp

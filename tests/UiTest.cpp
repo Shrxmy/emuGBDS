@@ -487,6 +487,165 @@ void StartPageLook(const fs::path& gba) {
     ui.app.settings_.theme = Theme::Dark;
 }
 
+// What the graphics card is about to show at a place of the window.
+std::array<uint8_t, 3> PixelAt(Ui& ui, int x, int y) {
+    std::array<uint8_t, 4> pixel{};
+    ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+    glReadPixels(x, ui.WindowSize().second - 1 - y, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixel.data());
+    return {pixel[0], pixel[1], pixel[2]};
+}
+
+void Overlay(const fs::path& gba) {
+    {
+        Ui ui;
+        App& app = ui.app;
+        ui.Drop(gba);
+        app.settings_.integer_scaling = false;
+        SDL_SetWindowSize(app.window_, 720, 480 + 2 * app.menu_height_); // the picture reaches every edge
+        app.paused_ = true;
+        app.status_.clear();
+        ui.Frames(3);
+        app.picture_.assign(240u * 160u, 0xFFFFFFFFu);
+        app.UploadPicture();
+        const int x = 720 - static_cast<int>(ImGui::GetStyle().FramePadding.x * 2.0f);
+        const int y = app.menu_height_ + static_cast<int>(ImGui::GetStyle().FramePadding.y * 1.5f);
+        const auto plain = PixelAt(ui, x, y);
+        Expect(plain[0] == 255u, "the picture is there");
+        ui.Click("##MainMenuBar", "View");
+        ui.Click("##Menu", "Frame times and sound gaps");
+        Expect(app.settings_.show_fps && app.settings_.show_frame_times, "one click shows speed, frame times and sound gaps");
+        app.paused_ = false;
+        app.options_.uncapped = false;
+        app.frame_stats_skip_ = 0u;
+        app.fps_time_ = Clock::now();
+        ui.Frames(65); // a second and a bit, for the numbers
+        Expect(app.shown_average_ms_ > 10.0 && app.shown_average_ms_ < 40.0 && app.shown_longest_ms_ >= app.shown_average_ms_,
+            "the frame times of the last second are measured");
+        ui.Shot("overlay");
+        SDL_SetWindowSize(app.window_, 720, 480 + 2 * app.menu_height_);
+        app.paused_ = true;
+        app.status_.clear();
+        ui.Frames(3);
+        app.picture_.assign(240u * 160u, 0xFFFFFFFFu);
+        app.UploadPicture();
+        Expect(PixelAt(ui, x, y)[0] < 200u, "the overlay is in front of the picture, with the status bar on");
+        ui.Frames(1);
+        Expect(!app.InterfaceChanged(), "and costs no drawing while its numbers stand still");
+        ui.Press(SDL_SCANCODE_F3);
+        app.picture_.assign(240u * 160u, 0xFFFFFFFFu);
+        app.UploadPicture();
+        Expect(!app.settings_.show_fps && PixelAt(ui, x, y)[0] == 255u, "F3 takes all of it away");
+        ui.Press(SDL_SCANCODE_F3);
+        Expect(app.settings_.show_fps && app.settings_.show_frame_times, "and brings it back as it was");
+        app.settings_.integer_scaling = false;
+    }
+    Ui ui;
+    Expect(ui.app.settings_.show_frame_times, "the overlay is remembered");
+    ui.app.settings_ = {};
+}
+
+bool HasRow(const App& app, const std::string& name, const std::string& value) {
+    return std::any_of(app.properties_.begin(), app.properties_.end(), [&](const App::InfoRow& row) { return row.name == name && row.value.find(value) != std::string::npos; });
+}
+
+void PropertiesAndReport(const fs::path& gba, const fs::path& nds) {
+    const fs::path folder = gba.parent_path() / "Zebediah Quill";
+    fs::create_directories(folder);
+    const fs::path rom = folder / "Hidden Treasure.gba";
+    const fs::path card = folder / "Hidden Card.nds";
+    fs::copy_file(gba, rom);
+    fs::copy_file(nds, card);
+    Write(folder / "seven.bin", std::vector<uint8_t>(100u));
+    Write(folder / "nine.bin", std::vector<uint8_t>(0x1000u, 0xFFu));
+
+    Ui ui;
+    App& app = ui.app;
+    app.settings_.nds_bios7 = (folder / "seven.bin").u8string();
+    app.settings_.nds_bios9 = (folder / "nine.bin").u8string();
+    app.settings_.playtime[rom.u8string()] = 7265;
+    app.settings_.AddRecentRom(rom.u8string());
+    app.recents_stale_ = true;
+    ui.Room();
+
+    // From the start page, with nothing running.
+    if (const Item* item = ui.Find("##start_content", "Hidden Treasure")) {
+        ui.PressMouse(static_cast<int>(item->box.GetCenter().x), static_cast<int>(item->box.GetCenter().y), SDL_BUTTON_RIGHT);
+    }
+    ui.Click("##Popup", "Properties...");
+    Expect(app.show_properties_ && !ui.session && HasRow(app, "Title", "TESTGBADEMO") && HasRow(app, "Game code", "EGBD (Germany)") && HasRow(app, "Save chip", "SRAM") &&
+        HasRow(app, "Header", "changed") && HasRow(app, "ROM size", "64 KB (65536 bytes)") && HasRow(app, "Played", "2 h 1 min") && HasRow(app, "In-game save", "none yet") &&
+        HasRow(app, "Folder", "Zebediah Quill"), "the properties of a game that is not running");
+    ui.Shot("properties");
+    ui.Press(SDL_SCANCODE_ESCAPE);
+    Expect(!app.show_properties_ && !app.quit_, "Esc closes them");
+
+    // The BIOS page says what each file is.
+    ui.Settings("BIOS files");
+    Expect(!app.bios_[0].bad && app.bios_[1].bad && app.bios_[1].text.find("100 bytes") != std::string::npos && app.bios_[2].bad &&
+        app.bios_[2].text.find("blank") != std::string::npos && !app.bios_[3].bad && app.bios_[3].text.find("built-in") != std::string::npos,
+        "a wrong, a blank and a missing BIOS file are told apart");
+    Expect(app.ds_menu_missing_.find("firmware") != std::string::npos, "and what the DS menu lacks is named");
+    ui.Shot("settings-bios-status");
+    ui.Press(SDL_SCANCODE_ESCAPE);
+    ui.Drop(rom);
+    Expect(ui.session && app.notices_.empty(), "a GBA game says nothing about DS files");
+    ui.Drop(card);
+    Expect(ui.session && app.notices_.size() == 2u, "a DS game does");
+    ui.Shot("bios-notices");
+    ui.Drop(rom);
+
+    // The report: nothing that says who, where or which game, until asked for.
+    const auto finds = [&app](const char* word) { return app.report_.find(word) != std::string::npos; };
+    const auto is_private = [&] {
+        bool clean = !finds("Zebediah") && !finds("Hidden") && !finds(":\\") && !finds("roms") && !finds("seven.bin") && !finds(".sav") && !finds("emugbds-ui-");
+        for (const char* name : {"USERNAME", "USERPROFILE", "COMPUTERNAME"}) {
+            const char* value = std::getenv(name);
+            clean = clean && (value == nullptr || std::string(value).size() < 3u || !finds(value));
+        }
+        return clean;
+    };
+    ui.Click("##MainMenuBar", "Tools");
+    ui.Click("##Menu", "Diagnostic report...");
+    Expect(app.show_report_ && is_private() && !finds("TESTGBADEMO") && !finds("EGBD"), "the report names no person, folder, file or game");
+    Expect(finds("Running: GBA") && finds("Save chip: 32 KB SRAM") && finds("DS ARM7 BIOS: file refused, built in") && finds("DS ARM9 BIOS: in use, but blank") &&
+        finds("sound gaps") && finds("Gamepads: "), "and has what a bug report needs");
+    Expect(!fs::exists(g_home / "reports"), "nothing is written before Save");
+    ui.Shot("report");
+    ui.Click("Diagnostic report", "Save report");
+    Expect(!app.report_path_.empty() && app.report_path_.parent_path() == g_home / "reports", "Save writes it to the reports folder");
+    std::vector<uint8_t> saved = Bytes(app.report_path_);
+    Expect(std::string(saved.begin(), saved.end()) == app.report_, "exactly as it was shown");
+    ui.Click("Diagnostic report", "Name the game (title and code from its header)");
+    Expect(is_private() && finds("TESTGBADEMO") && finds("EGBD"), "the game is named only when asked for, and still no file or folder");
+    app.OpenReport();
+    Expect(!app.report_names_game_ && !finds("TESTGBADEMO") && !finds("EGBD"), "each new report starts anonymous");
+    app.CloseGame();
+    app.OpenReport();
+    Expect(finds("Running: no game") && is_private(), "it works with no game running, too");
+    app.show_report_ = false;
+    ui.Click("##MainMenuBar", "Tools");
+    ui.Click("##Menu", "About emuGBDS");
+    ui.Click("About emuGBDS", "Diagnostic report...");
+    Expect(app.show_report_ && ui.Find("About emuGBDS", "Close") == nullptr, "About leads to it");
+    app.settings_ = {};
+
+    // The built-in BIOS lacks the sound driver: said once.
+    std::vector<uint8_t> music = Bytes(gba);
+    const std::array<uint32_t, 2> code = {0xEF1C0000u, 0xEAFFFFFDu}; // SWI 1Ch (SoundDriverMain), for ever
+    std::memcpy(music.data(), code.data(), sizeof(code));
+    Write(folder / "music.gba", music);
+    ui.Drop(folder / "music.gba");
+    app.fps_time_ -= std::chrono::seconds(2);
+    ui.Frames(2);
+    Expect(ui.session && app.notices_.size() == 1u && app.notices_[0].find("built-in replacement lacks") != std::string::npos, "a game that needs the real BIOS says so");
+    app.notices_.clear();
+    app.fps_time_ -= std::chrono::seconds(2);
+    ui.Frames(2);
+    Expect(app.notices_.empty(), "once");
+    app.CloseGame();
+    app.settings_ = {};
+}
+
 void SaveStates(const fs::path& gba, const fs::path& other) {
     Ui ui;
     ui.Drop(gba);
@@ -504,7 +663,14 @@ void SaveStates(const fs::path& gba, const fs::path& other) {
     Expect(ReadSlotInfo(first).used == false, "no state yet");
     ui.Press(SDL_SCANCODE_F5);
     SlotInfo info = ReadSlotInfo(first);
-    Expect(info.used && info.width == 120u && info.height == 80u && info.time != 0, "F5 writes slot 1 with a picture and a time");
+    Expect(info.used && info.width == 120u && info.height == 80u && info.time != 0 && info.played >= 1u, "F5 writes slot 1 with a picture, a time and the playing time");
+    ui.app.settings_.playtime[ui.app.game_key_] = 7200;
+    ui.app.played_ = 65.5;
+    ui.Press(SDL_SCANCODE_F5);
+    const uint32_t played = ReadSlotInfo(first).played;
+    Expect(played >= 7265u && played <= 7270u, "which counts earlier sessions and this one");
+    ui.app.settings_.playtime.clear();
+    ui.app.played_ = 0.0;
 
     const uint8_t save_then = SaveByte(ui);
     const uint64_t frame_then = ui.session->gba().core().frame_counter();
@@ -1383,7 +1549,89 @@ void Gamepads(const fs::path& gba) {
         ui.Frames(1);
         SDL_Delay(10);
     }
-    Expect(app.pad_ == nullptr, "one that is unplugged is let go");
+    Expect(app.pad_ == nullptr && app.pads_.empty(), "one that is unplugged is let go");
+    Expect(app.paused_ && app.pad_paused_, "and the game waits, as it was being played with it");
+    SDL_Event stale{};
+    stale.type = SDL_CONTROLLERBUTTONDOWN;
+    stale.cbutton.which = 42;
+    app.HandleEvent(stale);
+    Expect(app.pad_paused_ && app.paused_, "a stale button event cannot resume the game");
+    app.status_.clear();
+    app.fullscreen_ = true;
+    ui.Frames(2);
+    ui.Shot("gamepad-gone");
+    app.fullscreen_ = false;
+
+    const auto attach = [] { return SDL_JoystickAttachVirtual(SDL_JOYSTICK_TYPE_GAMECONTROLLER, SDL_CONTROLLER_AXIS_MAX, SDL_CONTROLLER_BUTTON_MAX, 0); };
+    const auto until = [&ui](const auto& done) {
+        for (int i = 0; i < 100 && !done(); ++i) {
+            ui.Frames(1);
+            SDL_Delay(10);
+        }
+        return done();
+    };
+    const auto press = [&ui](SDL_GameController* pad, Uint8 down) {
+        SDL_JoystickSetVirtualButton(SDL_GameControllerGetJoystick(pad), SDL_CONTROLLER_BUTTON_A, down);
+        ui.Frames(1);
+    };
+    const auto index_of = [](SDL_GameController* pad) {
+        const SDL_JoystickID id = SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(pad));
+        for (int i = 0; i < SDL_NumJoysticks(); ++i) {
+            if (SDL_JoystickGetDeviceInstanceID(i) == id) {
+                return i;
+            }
+        }
+        return -1;
+    };
+    attach();
+    Expect(until([&] { return app.pad_ != nullptr; }) && !app.paused_ && !app.pad_paused_, "it goes on when the gamepad is back");
+
+    // A second one: heard only once a button is pressed on it.
+    attach();
+    Expect(until([&] { return app.pads_.size() == 2u; }), "a second gamepad is opened as well");
+    if (app.pads_.size() == 2u) {
+        SDL_GameController* const one = app.pads_[0];
+        SDL_GameController* const two = app.pads_[1];
+        Expect(app.pad_ == one, "but the first one plays on");
+        SDL_JoystickSetVirtualAxis(SDL_GameControllerGetJoystick(two), SDL_CONTROLLER_AXIS_LEFTX, 32000);
+        ui.Frames(2);
+        Expect(app.pad_ == one && app.stick_mask_ == 0u, "a worn stick on the second changes nothing");
+        press(one, 1);
+        press(two, 1);
+        Expect(app.pad_ == two && app.pad_mask_ != 0u && app.stick_mask_ != 0u, "a button on it hands over");
+        press(one, 0);
+        Expect(app.pad_mask_ != 0u, "letting go of the first is not letting go of the second");
+        press(two, 0);
+        Expect(app.pad_mask_ == 0u && !app.paused_, "and the second lets go by itself");
+        ui.Settings("Controls");
+        ui.Shot("settings-two-gamepads");
+        app.show_settings_ = false;
+
+        SDL_JoystickDetachVirtual(index_of(two));
+        Expect(until([&] { return app.pads_.size() == 1u; }) && app.pad_ == one && app.paused_, "losing the one in use pauses, with another one at hand");
+        press(one, 1);
+        Expect(!app.paused_ && app.pad_mask_ == 0u, "a button there goes on, and is not pressed in the game");
+        press(one, 0);
+
+        // Someone at the keyboard does not care.
+        ui.Press(SDL_SCANCODE_Z);
+        SDL_JoystickDetachVirtual(index_of(one));
+        Expect(until([&] { return app.pads_.empty(); }) && !app.paused_, "unplugging one that is not in use pauses nothing");
+
+        // Paused for the gamepad, then by hand: only the player's own choice counts.
+        attach();
+        until([&] { return app.pad_ != nullptr; });
+        press(app.pad_, 1);
+        SDL_JoystickDetachVirtual(index_of(app.pad_));
+        Expect(until([&] { return app.pad_paused_; }), "paused again");
+        ui.Press(SDL_SCANCODE_P);
+        Expect(!app.paused_ && !app.pad_paused_, "P goes on without it");
+        app.SetPaused(true);
+        attach();
+        Expect(until([&] { return app.pad_ != nullptr; }) && app.paused_, "a pause by hand outlasts a new gamepad");
+        SDL_JoystickDetachVirtual(index_of(app.pad_));
+        until([&] { return app.pads_.empty(); });
+    }
     SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "0");
 }
 #endif
@@ -1569,6 +1817,8 @@ int main(int argc, char** argv) {
             {"start_page_look", [&] { StartPageLook(roms / "ui.gba"); }},
             {"save_states", [&] { SaveStates(roms / "ui.gba", roms / "other.gba"); }},
             {"per_game_settings", [&] { PerGameSettings(roms / "ui.gba", roms / "other.gba"); }},
+            {"overlay", [&] { Overlay(roms / "ui.gba"); }},
+            {"properties_and_report", [&] { PropertiesAndReport(roms / "ui.gba", roms / "ds.nds"); }},
             {"settings_pages", [&] { SettingsPages(roms / "ui.gba"); }},
             {"ds_and_menus", [&] { DsAndMenus(roms / "ds.nds"); }},
             {"vault", [&] { Vault(roms / "ui.gba"); }},

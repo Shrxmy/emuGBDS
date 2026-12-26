@@ -5,6 +5,7 @@
 #include "emugbds/frontend/FrameStats.h"
 #include "emugbds/frontend/LogFile.h"
 #include "emugbds/frontend/Session.h"
+#include "emugbds/frontend/Text.h"
 
 #include <sstream>
 
@@ -255,6 +256,11 @@ void TestFileChecks(TestContext& t) {
     t.Expect(check(nds, true).error.find("cut short") != std::string::npos, "one without its whole program is refused");
     gba[0xB2u] = 0u;
     t.Expect(check(gba, false).error.empty() && !check(gba, false).warning.empty(), "a missing GBA header mark is a warning");
+    nds = BuildSyntheticNdsRom();
+    nds[0x12u] = 2u;
+    t.Expect(check(nds, true).warning.empty(), "a DS game with DSi extras is fine");
+    nds[0x12u] = 3u;
+    t.Expect(check(nds, true).error.empty() && check(nds, true).warning.find("DSi only") != std::string::npos, "a DSi-only game gets a warning");
     std::vector<uint8_t> zip(0x1000u);
     std::copy_n("PK\x03\x04", 4, zip.begin());
     t.Expect(check(zip, true).error.find("archive") != std::string::npos, "an archive is recognised");
@@ -276,6 +282,23 @@ void TestFileChecks(TestContext& t) {
     boot::ResolveDefaultBootPaths(config, {}, &problems);
     t.Expect(config.gba_bios_path == bios && std::none_of(problems.begin(), problems.end(), [](const std::string& problem) {
         return problem.rfind("GBA", 0) == 0; }), "a good one stays");
+
+    // Of the right size, but is it the right file?
+    t.Expect(boot::CheckBios(bios, true).error.find("blank") != std::string::npos && boot::CheckBios(bios, false).error.find("blank") != std::string::npos,
+        "a blank BIOS file is an error");
+    t.Expect(!boot::CheckBios(dir / "none.bin", true).error.empty(), "so is a missing one");
+    std::vector<uint8_t> image(0x4000u);
+    WriteLe32(image, 0x100u, 0xBAAE187Fu); // the words' sum is all that is looked at
+    WriteFile(bios, image);
+    t.Expect(boot::CheckBios(bios, true).error.empty() && boot::CheckBios(bios, true).warning.empty(), "a GBA BIOS is known by its checksum");
+    t.Expect(boot::CheckBios(bios, false).error.find("BIOS of a GBA") != std::string::npos, "and does not pass for a DS one");
+    WriteLe32(image, 0x3F0Cu, 1u); // as a DS has it in GBA mode
+    WriteFile(bios, image);
+    t.Expect(boot::CheckBios(bios, true).warning.empty(), "the DS's own GBA BIOS is fine as well");
+    WriteLe32(image, 0x3F0Cu, 2u);
+    WriteFile(bios, image);
+    t.Expect(boot::CheckBios(bios, true).error.empty() && !boot::CheckBios(bios, true).warning.empty() && boot::CheckBios(bios, false).error.empty(),
+        "another BIOS may be used, with a word about it");
 }
 
 void TestFrameStats(TestContext& t) {
@@ -387,6 +410,7 @@ void TestFrontendSettings(TestContext& t) {
     settings.hotkeys[0] = "Ctrl+Shift+Keypad +";
     settings.hotkeys[1].clear();
     settings.show_status_bar = false;
+    settings.show_frame_times = true;
     emugbds::frontend::GameOverrides& quiet = settings.games["D:/roms/dp.nds"];
     quiet.volume = 0;
     quiet.muted = false; // false is a choice too: this game stays on when the rest is muted
@@ -409,7 +433,8 @@ void TestFrontendSettings(TestContext& t) {
         reloaded.volume == 35 && reloaded.muted && reloaded.pause_on_focus_loss &&
         reloaded.slot2_carts == settings.slot2_carts && reloaded.theme == emugbds::frontend::Theme::Light && reloaded.pinned_roms == settings.pinned_roms &&
         reloaded.playtime == settings.playtime && reloaded.window_position == settings.window_position && reloaded.ds_gap == 90 &&
-        reloaded.ds_swap && reloaded.integer_scaling && reloaded.vault_size == 12 && reloaded.hotkeys == settings.hotkeys && !reloaded.show_status_bar,
+        reloaded.ds_swap && reloaded.integer_scaling && reloaded.vault_size == 12 && reloaded.hotkeys == settings.hotkeys && !reloaded.show_status_bar &&
+        reloaded.show_frame_times && !reloaded.show_fps,
         "every setting survives a save and load");
     t.Expect(reloaded.games.size() == 2u, "only games with their own settings are kept");
     const auto& game = reloaded.games["D:/roms/dp.nds"];
@@ -481,6 +506,7 @@ void TestSaveSlots(TestContext& t) {
     SlotInfo info = ReadSlotInfo(first);
     std::vector<uint8_t> loaded;
     const int64_t now = static_cast<int64_t>(std::time(nullptr));
+    t.Expect(info.played == 0u, "a 0.4.0 state says nothing about playing time");
     t.Expect(info.used && info.name.empty() && info.pixels.empty() && std::abs(info.time - now) < 60,
         "a 0.4.0 state shows its file time and no picture");
     t.Expect(ReadSlotState(first, loaded, error) && loaded == state, "a 0.4.0 state reads back whole");
@@ -493,6 +519,7 @@ void TestSaveSlots(TestContext& t) {
                                          0xFF000001u, 0xFF000001u, 0xFF303030u, 0xFF303030u};
     SlotInfo fresh;
     fresh.time = 1234567890;
+    fresh.played = 7265u;
     SetSlotPicture(fresh, frame.data(), 4u, 2u);
     t.Expect(fresh.width == 2u && fresh.height == 1u && fresh.pixels == std::vector<uint32_t>{0xFF000080u, 0xFF202020u},
         "the picture is a half-size copy of the frame");
@@ -504,6 +531,17 @@ void TestSaveSlots(TestContext& t) {
     t.Expect(info.time == 1234567890 && info.pixels == fresh.pixels && info.name == std::string(kMaxSlotName - 1u, 'x'),
         "picture, time and name come back, the name cut between characters");
     t.Expect(ReadSlotInfo(first).name == "Before the boss", "slots do not touch each other");
+    t.Expect(info.played == 7265u && RenameSlot(third, "later", error) && ReadSlotInfo(third).played == 7265u && ReadSlotInfo(third).time == 1234567890,
+        "the playing time comes back, and a new name leaves it alone");
+    // 0.5 wrote zero where the playing time is now. The footer keeps its size and everything else its place.
+    std::vector<uint8_t> older = ReadBytes(third);
+    t.Expect(older.size() == state.size() + 4u * fresh.pixels.size() + 5u + 40u && older[older.size() - 12u] == (7265u & 0xFFu), "the file has the layout 0.5 reads");
+    std::fill_n(older.end() - 12, 4, uint8_t{0});
+    WriteFile(third, older);
+    info = ReadSlotInfo(third);
+    t.Expect(info.played == 0u && info.name == "later" && info.pixels == fresh.pixels && ReadSlotState(third, loaded, error) && loaded == state,
+        "a 0.5 slot loads whole, without a playing time");
+    t.Expect(PlaytimeText(59) == "under 1 min" && PlaytimeText(3599) == "59 min" && PlaytimeText(7265) == "2 h 1 min", "playing time in words");
 
     // A torn file: no footer, so the core sees the bytes as they are and its checksum refuses them.
     std::vector<uint8_t> bytes;

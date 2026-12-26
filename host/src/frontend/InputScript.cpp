@@ -10,6 +10,7 @@
 #include <optional>
 #include <sstream>
 #include <string_view>
+#include <system_error>
 #include <utility>
 
 namespace emugbds::frontend {
@@ -193,6 +194,14 @@ bool RunScript(std::unique_ptr<Session>& session, const InputScript& script, uin
     const uint64_t end = last != 0u ? last : script.last_frame();
     if (first == 0u || first > end || end > kMaxFrame) {
         error = "script frame range must start at 1 or later and end between the start and " + std::to_string(kMaxFrame);
+        return false;
+    }
+    std::error_code folder_error; // now, not after an hour of play
+    if (!folder.empty()) {
+        std::filesystem::create_directories(folder, folder_error);
+    }
+    if (folder_error) {
+        error = "cannot create the output folder " + folder.u8string() + ": " + folder_error.message();
         return false;
     }
     struct RestoreClock {

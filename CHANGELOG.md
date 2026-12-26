@@ -37,6 +37,22 @@ DS accuracy
   and the power chip keeps only the bits it has.
 - Loading a state no longer leaves local wireless silent or makes it send in a burst.
 
+App
+- Game > Properties (also in the menu of a recent game) shows what the ROM's header says, its save chip and
+  save file, backups, playing time and folder.
+- Save-state slots show how long the game had been played, under the picture and the date. Slots from
+  earlier versions say that the time is not known.
+- Tools > Diagnostic report replaces "Copy diagnostics". It shows the whole report before you save or copy it. File
+  names, folders and game data are never in it, and the game's title and code only if you tick the box.
+- Settings > BIOS files says for each file whether it is used, and what the DS menu still lacks. Blank dumps and
+  dumps of another console are named, a game only warns about the files it uses, and a game that calls a BIOS
+  function missing without a BIOS file says so. DSi-only games are named too.
+- All connected gamepads work: press a button on one to play with it. The game pauses when the one in use
+  disconnects, and goes on when it is back or you press a button on another.
+- View > Frame times and sound gaps adds the average and longest frame of the last second, and the gaps in the
+  sound, to the speed display. The speed is no longer hidden behind the picture in fullscreen.
+- `--script-out` creates the folder if it is missing.
+
 Save states
 - New states preserve CPU fetch timing and pending instructions. The emulator still reads states
   from 0.4 and 0.5. Keep a copy of older states if you plan to go back, since older builds cannot

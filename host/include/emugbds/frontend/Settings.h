@@ -104,6 +104,7 @@ struct Settings {
     Theme theme = Theme::System;
     bool show_status_bar = true;
     bool show_fps = false; // over the picture, where there is no status bar
+    bool show_frame_times = false; // with show_fps: frame times and sound gaps as well, also with a status bar
     int vault_size = core::kDefaultVaultSize; // previous saves kept per game
     std::optional<std::pair<int, int>> window_position; // of the last window closed
     HotkeyNames hotkeys = DefaultHotkeys();

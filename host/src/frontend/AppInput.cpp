@@ -9,6 +9,9 @@ namespace {
 constexpr std::array<std::pair<std::string_view, Uint16>, 3> kModifiers = {{
     {"Ctrl+", static_cast<Uint16>(KMOD_CTRL)}, {"Alt+", static_cast<Uint16>(KMOD_ALT)}, {"Shift+", static_cast<Uint16>(KMOD_SHIFT)}}};
 
+// -1 for no gamepad, which no event has.
+SDL_JoystickID PadId(SDL_GameController* pad) { return pad ? SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(pad)) : -1; }
+
 bool IsModifier(SDL_Scancode key) { return key >= SDL_SCANCODE_LCTRL && key <= SDL_SCANCODE_RGUI; }
 
 } // namespace
@@ -49,6 +52,7 @@ void App::HandleEvent(const SDL_Event& event) {
             }
         } else if (event.window.event == SDL_WINDOWEVENT_FOCUS_GAINED) {
             recents_stale_ = true; // a game may have come back, or gone
+            bios_stale_ = true;
             if (auto_paused_) {
                 paused_ = false;
                 auto_paused_ = false;
@@ -56,9 +60,7 @@ void App::HandleEvent(const SDL_Event& event) {
         }
         break;
     case SDL_CONTROLLERDEVICEADDED:
-        if (!pad_) {
-            OpenNextPad(true);
-        }
+        OpenPads();
         break;
     case SDL_AUDIODEVICEREMOVED:
         // The open devices are closed here and opened again, on whatever is the default now, by the next frame.
@@ -74,17 +76,20 @@ void App::HandleEvent(const SDL_Event& event) {
         (event.adevice.iscapture != 0 ? mic_failed_ : audio_failed_) = false; // worth another try
         break;
     case SDL_CONTROLLERDEVICEREMOVED:
-        if (pad_ && event.cdevice.which == SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(pad_))) {
-            SDL_GameControllerClose(pad_);
-            pad_ = nullptr;
-            pad_mask_ = 0u;
-            stick_mask_ = 0u;
-            trigger_fast_forward_ = false;
-            ShowStatus("Gamepad disconnected");
-            OpenNextPad(true); // another one may be plugged in
-        }
+        ClosePad(event.cdevice.which);
         break;
     case SDL_CONTROLLERBUTTONDOWN:
+        if (const auto pressed = std::find_if(pads_.begin(), pads_.end(), [&](SDL_GameController* pad) { return PadId(pad) == event.cbutton.which; });
+            pressed == pads_.end()) {
+            break; // A queued button press can outlive the controller.
+        } else if (*pressed != pad_) {
+            UsePad(*pressed); // whoever picks one up wants to play with it
+        }
+        pad_used_ = true;
+        if (pad_paused_) {
+            ResumeWithPad();
+            break; // the button was for that, not for the game
+        }
         if (capture_pad_button_ >= 0) {
             const char* name = SDL_GameControllerGetStringForButton(static_cast<SDL_GameControllerButton>(event.cbutton.button));
             if (name != nullptr) {
@@ -102,6 +107,9 @@ void App::HandleEvent(const SDL_Event& event) {
         }
         break;
     case SDL_CONTROLLERBUTTONUP:
+        if (event.cbutton.which != PadId(pad_)) {
+            break;
+        }
         for (size_t i = 0; i < Settings::kButtonCount; ++i) {
             if (pad_bindings_[i] == event.cbutton.button) {
                 pad_mask_ &= ~(1u << i);
@@ -154,6 +162,7 @@ void App::HandleEvent(const SDL_Event& event) {
         for (size_t i = 0; i < Settings::kButtonCount; ++i) {
             if (bindings_[i] != SDL_SCANCODE_UNKNOWN && bindings_[i] == event.key.keysym.scancode) {
                 held_mask_ |= 1u << i;
+                pad_used_ = false;
             }
         }
         break;
@@ -235,6 +244,7 @@ void App::SetHotkey(size_t index, const std::string& name) {
 void App::SetPaused(bool paused) {
     paused_ = session_ && paused;
     auto_paused_ = false;
+    pad_paused_ = false;
 }
 
 
@@ -316,16 +326,71 @@ void App::HandleHotkey(const SDL_KeyboardEvent& key) {
 }
 
 
-void App::OpenNextPad(bool announce) {
-    for (int i = 0; i < SDL_NumJoysticks() && !pad_; ++i) {
-        if (SDL_IsGameController(i)) {
-            pad_ = SDL_GameControllerOpen(i);
+// All of them, or a button on the second one would say nothing. Only pad_ plays.
+void App::OpenPads() {
+    const size_t before = pads_.size();
+    for (int i = 0; i < SDL_NumJoysticks(); ++i) {
+        const SDL_JoystickID id = SDL_JoystickGetDeviceInstanceID(i);
+        if (!SDL_IsGameController(i) || std::any_of(pads_.begin(), pads_.end(), [id](SDL_GameController* pad) { return PadId(pad) == id; })) {
+            continue;
+        }
+        if (SDL_GameController* pad = SDL_GameControllerOpen(i)) {
+            pads_.push_back(pad);
         }
     }
-    if (pad_ && announce) {
+    if (pads_.size() == before) {
+        return;
+    }
+    if (!pad_) {
+        UsePad(pads_.front());
+    }
+    if (pad_paused_) {
+        ResumeWithPad();
+    }
+}
+
+
+void App::UsePad(SDL_GameController* pad) {
+    pad_ = pad;
+    pad_mask_ = 0u; // what was held on the other one
+    UpdateStick();
+    if (pad_) {
         const char* name = SDL_GameControllerName(pad_);
         ShowStatus(std::string("Gamepad: ") + (name != nullptr ? name : "connected"));
     }
+}
+
+
+void App::ClosePad(SDL_JoystickID which) {
+    const auto gone = std::find_if(pads_.begin(), pads_.end(), [which](SDL_GameController* pad) { return PadId(pad) == which; });
+    if (gone == pads_.end()) {
+        return;
+    }
+    SDL_GameController* const pad = *gone;
+    pads_.erase(gone);
+    if (pad == pad_) {
+        // An empty battery must not cost a life. Someone at the keyboard is not disturbed.
+        if (session_ && !paused_ && pad_used_) {
+            paused_ = true;
+            pad_paused_ = true;
+        }
+        UsePad(pads_.empty() ? nullptr : pads_.front());
+        if (!pad_) {
+            ShowStatus("Gamepad disconnected");
+        }
+        if (pad_paused_) {
+            status_.clear(); // the status bar says why it is paused, for as long as it is
+        }
+    }
+    SDL_GameControllerClose(pad);
+}
+
+
+void App::ResumeWithPad() {
+    pad_paused_ = false;
+    // Not behind the player's back, where the window should be paused anyway.
+    auto_paused_ = settings_.pause_on_focus_loss && (SDL_GetWindowFlags(window_) & SDL_WINDOW_INPUT_FOCUS) == 0u;
+    paused_ = auto_paused_;
 }
 
 
@@ -344,6 +409,7 @@ void App::UpdateStick() {
     stick_mask_ |= x > kThreshold ? GbaKeyMask(GbaKey::Right) : x < -kThreshold ? GbaKeyMask(GbaKey::Left) : 0u;
     stick_mask_ |= y > kThreshold ? GbaKeyMask(GbaKey::Down) : y < -kThreshold ? GbaKeyMask(GbaKey::Up) : 0u;
     trigger_fast_forward_ = SDL_GameControllerGetAxis(pad_, SDL_CONTROLLER_AXIS_TRIGGERRIGHT) > kThreshold;
+    pad_used_ = pad_used_ || stick_mask_ != 0u;
 }
 
 

@@ -31,6 +31,19 @@ inline void CopyToBuffer(const std::string& text, char* buffer, size_t size) {
     std::snprintf(buffer, size, "%s", text.c_str());
 }
 
+inline std::string PlaytimeText(int64_t seconds) {
+    const int64_t minutes = seconds / 60;
+    return minutes < 1 ? "under 1 min" : minutes < 60 ? std::to_string(minutes) + " min"
+        : std::to_string(minutes / 60) + " h " + std::to_string(minutes % 60) + " min";
+}
+
+inline std::string SizeText(uint64_t bytes) {
+    if (bytes < 1024u) {
+        return std::to_string(bytes) + " bytes";
+    }
+    return bytes < 1024u * 1024u ? std::to_string(bytes / 1024u) + " KB" : std::to_string(bytes / (1024u * 1024u)) + " MB";
+}
+
 inline std::string LocalTime(int64_t time, const char* format) {
     const std::time_t when = static_cast<std::time_t>(time);
     char text[64] = "";

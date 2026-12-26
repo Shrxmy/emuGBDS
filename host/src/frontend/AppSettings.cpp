@@ -3,7 +3,6 @@
 namespace emugbds::frontend {
 namespace {
 
-constexpr std::array<const char*, 4> kPathLabels = {"GBA BIOS", "DS ARM7 BIOS", "DS ARM9 BIOS", "DS firmware"};
 constexpr std::array<int, 5> kFastForwardSpeeds = {2, 3, 4, 8, 0};
 
 } // namespace
@@ -11,6 +10,7 @@ constexpr std::array<int, 5> kFastForwardSpeeds = {2, 3, 4, 8, 0};
 void App::OpenSettings(Page page) {
     settings_page_ = page;
     show_settings_ = true;
+    bios_stale_ = true;
     for (int i = 0; i < 4; ++i) {
         CopyToBuffer(*PathSetting(i), path_edit_[static_cast<size_t>(i)].data(), path_edit_[0].size());
     }
@@ -37,6 +37,7 @@ void App::DrawSettingsWindow() {
             }
             if (ImGui::Selectable(name, settings_page_ == page)) {
                 settings_page_ = page;
+                bios_stale_ = true;
                 StopCapturing();
             }
             if (page == Page::Game) {
@@ -196,6 +197,12 @@ void App::DrawVideoPage() {
         SaveSettings();
     }
     ImGui::TextDisabled("In fullscreen, or without the status bar.");
+    ImGui::BeginDisabled(!settings_.show_fps);
+    if (ImGui::Checkbox("With frame times and sound gaps", &settings_.show_frame_times)) {
+        SaveSettings();
+    }
+    ImGui::EndDisabled();
+    ImGui::TextDisabled("Also with the status bar. Long frames look like stutter; sound gaps are heard as crackle.");
     bool fullscreen = fullscreen_;
     if (ImGui::Checkbox("Fullscreen", &fullscreen)) {
         ToggleFullscreen();
@@ -219,7 +226,15 @@ void App::DrawSoundPage() {
 
 void App::DrawControlsPage() {
     ImGui::TextWrapped("Click a key or gamepad button, then press the new one (Esc cancels).");
-    ImGui::TextDisabled("%s", pad_ ? SDL_GameControllerName(pad_) : "No gamepad connected");
+    if (pad_ == nullptr) {
+        ImGui::TextDisabled("No gamepad connected");
+    } else {
+        const char* name = SDL_GameControllerName(pad_);
+        ImGui::TextDisabled("Playing with: %s", name != nullptr ? name : "gamepad");
+        if (pads_.size() > 1u) {
+            ImGui::TextDisabled("%d are connected. Press a button on another one to play with it.", static_cast<int>(pads_.size()));
+        }
+    }
     const GameOverrides game = Overrides();
     NoteOverride(game.keys || game.pad);
     DrawBindings(settings_.keys, settings_.pad, false);
@@ -346,23 +361,40 @@ void App::DrawDsPage() {
 void App::DrawBiosPage() {
     ImGui::TextWrapped("Leave a path empty to use the file under bios/ in the working folder or next to the app. "
                        "Changes apply the next time a game starts.");
+    if (bios_stale_) {
+        RefreshBios();
+    }
+    if (ds_menu_missing_.empty()) {
+        ImGui::TextDisabled("The DS menu has the three files it needs.");
+    } else {
+        ImGui::PushTextWrapPos(0.0f);
+        ImGui::TextDisabled("DS games run without files. The DS menu still needs: %s.", ds_menu_missing_.c_str());
+        ImGui::PopTextWrapPos();
+    }
+    ImGui::Spacing();
     for (int i = 0; i < 4; ++i) {
         ImGui::PushID(i);
-        ImGui::TextUnformatted(kPathLabels[static_cast<size_t>(i)]);
+        ImGui::TextUnformatted(kBiosNames[static_cast<size_t>(i)]);
         ImGui::SetNextItemWidth(-Px(90.0f));
         auto& buffer = path_edit_[static_cast<size_t>(i)];
         ImGui::InputText("##path", buffer.data(), buffer.size());
         if (ImGui::IsItemDeactivatedAfterEdit()) {
             *PathSetting(i) = buffer.data();
+            bios_stale_ = true;
             SaveSettings();
         }
         ImGui::SameLine();
         if (ImGui::Button("Browse...")) {
             browse_ = static_cast<Browse>(static_cast<int>(Browse::GbaBios) + i);
             const std::filesystem::path current = std::filesystem::u8path(*PathSetting(i));
-            browser_.Open(kPathLabels[static_cast<size_t>(i)],
+            browser_.Open(kBiosNames[static_cast<size_t>(i)],
                 current.empty() ? std::filesystem::path("bios") : current.parent_path(), {});
         }
+        const BiosView& view = bios_[static_cast<size_t>(i)];
+        ImGui::PushStyleColor(ImGuiCol_Text, view.bad ? ErrorColor() : ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+        ImGui::TextWrapped("%s", view.text.c_str());
+        ImGui::PopStyleColor();
+        ImGui::Spacing();
         ImGui::PopID();
     }
 }

@@ -6,13 +6,6 @@
 namespace emugbds::frontend {
 namespace {
 
-std::string SizeText(uint64_t bytes) {
-    if (bytes < 1024u) {
-        return std::to_string(bytes) + " bytes";
-    }
-    return bytes < 1024u * 1024u ? std::to_string(bytes / 1024u) + " KB" : std::to_string(bytes / (1024u * 1024u)) + " MB";
-}
-
 bool Blank(const std::vector<uint8_t>& bytes) {
     return !bytes.empty() && (bytes[0] == 0xFFu || bytes[0] == 0u) &&
         std::all_of(bytes.begin(), bytes.end(), [&bytes](uint8_t byte) { return byte == bytes[0]; });
@@ -29,6 +22,8 @@ std::vector<uint8_t> ReadSave(const std::filesystem::path& path) {
     return bytes;
 }
 
+} // namespace
+
 const char* ChipName(ingba::BackupType type) {
     switch (type) {
     case ingba::BackupType::Sram: return "32 KB SRAM";
@@ -38,10 +33,6 @@ const char* ChipName(ingba::BackupType type) {
     default: return "no";
     }
 }
-
-constexpr const char* kTimeFormat = "%Y-%m-%d %H:%M";
-
-} // namespace
 
 void App::OpenVault(const std::filesystem::path& rom) {
     vault_rom_ = rom;

@@ -196,9 +196,15 @@ void App::Frame() {
         parts_.emulate = Milliseconds(present_begin - emulate_begin).count();
         parts_.present = Milliseconds(present_end - present_begin).count();
         parts_.on_cpu = OnCpu(cpu_begin, cpu_end) * Milliseconds(present_end - frame_begin).count();
-        frame_stats_skip_ > 0u ? static_cast<void>(--frame_stats_skip_)
-                               : frame_stats_.Add(Milliseconds(now - last_frame_).count(), parts_,
-                                     std::chrono::duration<double>(now.time_since_epoch()).count());
+        if (frame_stats_skip_ > 0u) {
+            --frame_stats_skip_;
+        } else {
+            const double length = Milliseconds(now - last_frame_).count();
+            frame_stats_.Add(length, parts_, std::chrono::duration<double>(now.time_since_epoch()).count());
+            frame_sum_ += length;
+            frame_longest_ = std::max(frame_longest_, length);
+            ++frame_count_;
+        }
     }
     last_frame_ = even ? now : Clock::time_point{};
     frame_ratio_ = even ? frame_ratio_ : 1.0;
@@ -419,10 +425,11 @@ void App::PlaceWindow() {
 
 
 void App::ShutdownSdl() {
-    if (pad_) {
-        SDL_GameControllerClose(pad_);
-        pad_ = nullptr;
+    for (SDL_GameController* pad : pads_) {
+        SDL_GameControllerClose(pad);
     }
+    pads_.clear();
+    pad_ = nullptr;
     if (imgui_ready_) {
         ImGui_ImplOpenGL3_Shutdown();
         ImGui_ImplSDL2_Shutdown();

@@ -113,6 +113,8 @@ RomCheck CheckRom(const std::filesystem::path& rom, bool nds) {
         if (needed > size) {
             check.error = name + " is damaged or cut short: its programs end at byte " + std::to_string(needed) +
                 ", but the file has only " + std::to_string(size) + ". Copy it again from your own cartridge.";
+        } else if (header.unit_code == 3u) { // GBATEK "DS Cartridge Header", 012h
+            check.warning = name + " is made for the Nintendo DSi only. emuGBDS is a DS, so it will most likely not start.";
         } else if (header.used_size > size) {
             check.warning = name + " is shorter than its header says, so it may stop or misbehave later on.";
         }
@@ -124,6 +126,31 @@ RomCheck CheckRom(const std::filesystem::path& rom, bool nds) {
         check.error = name + " is a DS ROM, not a GBA one. Give it the ending .nds to play it.";
     } else if (!gba_header.fixed_byte_valid) {
         check.warning = name + " has no valid GBA header, so it may be damaged or not a GBA game.";
+    }
+    return check;
+}
+
+
+RomCheck CheckBios(const std::filesystem::path& file, bool gba) {
+    // GBATEK, SWI 0Dh: the sum of all words of the BIOS, on a GBA and on a DS in GBA mode.
+    constexpr uint32_t kGbaSum = 0xBAAE187Fu;
+    RomCheck check;
+    std::vector<uint8_t> bytes;
+    if (!core::ReadWholeFile(file, bytes, check.error, sizeof(uint32_t))) {
+        return check;
+    }
+    const std::string name = file.filename().u8string();
+    uint32_t sum = 0u;
+    for (size_t i = 0u; i < bytes.size(); ++i) {
+        sum += static_cast<uint32_t>(bytes[i]) << (i % 4u * 8u);
+    }
+    const bool gba_bios = sum == kGbaSum || sum == kGbaSum + 1u;
+    if (std::all_of(bytes.begin(), bytes.end(), [&bytes](uint8_t byte) { return byte == bytes[0]; })) {
+        check.error = name + " is blank. Dump it again, or remove it to use the built-in replacement.";
+    } else if (!gba && gba_bios) {
+        check.error = name + " is the BIOS of a GBA, not of a DS.";
+    } else if (gba && !gba_bios) {
+        check.warning = name + " is not a known GBA BIOS. If games do not start, remove it to use the built-in replacement.";
     }
     return check;
 }
