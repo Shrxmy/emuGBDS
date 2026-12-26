@@ -15,6 +15,8 @@ the files are checked first, then the previous session writes its saves and ends
 before the new one reads them (`AppSession.cpp`). Settings live in `emugbds.ini` next to the executable
 (`Settings.h`, unit-tested in `frontend_settings`), including what single games
 do differently (`GameOverrides`; `App::InEffect` picks the value to use).
+Code between an `Away` and the end of its block must not touch the session: `App::CoverStalls`
+(`AppThreads.cpp`) may be running frames of it right then.
 `tests/UiTest.cpp` clicks through the real `App` in a hidden window. Debug hooks it uses on the
 cores: `set_hidden_layers` (GBA `ingba::Core`, DS `Engine2d`) and
 `inds::MemoryBus::DebugRead8`.

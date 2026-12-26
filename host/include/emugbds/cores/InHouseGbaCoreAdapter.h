@@ -53,6 +53,11 @@ public:
             core_->set_hidden_layers(mask);
         }
     }
+    void SetUnseen(bool unseen) noexcept {
+        if (core_) {
+            core_->set_unseen(unseen);
+        }
+    }
 
 private:
     // Heap-owned: the core is large and holds a CPU bound to its own bus, so Initialize replaces it instead of assigning.

@@ -41,6 +41,12 @@ void App::CloseAudio() {
 }
 
 
+void App::SetUnseen(bool unseen) {
+    session_->gba().SetUnseen(unseen);
+    session_->ds().SetUnseen(unseen);
+}
+
+
 void App::RunEmulation(Clock::time_point frame_begin) {
     session_->gba().SetHiddenLayers(hidden_layers_[0]);
     session_->ds().SetHiddenLayers(0, hidden_layers_[1]);
@@ -181,7 +187,7 @@ void App::FadeOutAudio() {
 }
 
 
-bool App::UpdateTexture() {
+bool App::UpdatePicture() {
     if (!session_) {
         return false;
     }
@@ -197,21 +203,28 @@ bool App::UpdateTexture() {
         return false;
     }
     picture_.assign(frame.pixels, frame.pixels + pixels);
-    glBindTexture(GL_TEXTURE_2D, texture_);
-    glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
     if (frame.width != texture_width_ || frame.height != texture_height_) {
         texture_width_ = frame.width;
         texture_height_ = frame.height;
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, static_cast<GLsizei>(texture_width_), static_cast<GLsizei>(texture_height_),
-            0, GL_RGBA, GL_UNSIGNED_BYTE, frame.pixels);
+        new_shape_ = true;
         ResizeWindow();
-    } else {
-        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, static_cast<GLsizei>(texture_width_), static_cast<GLsizei>(texture_height_),
-            GL_RGBA, GL_UNSIGNED_BYTE, frame.pixels);
     }
-    glBindTexture(GL_TEXTURE_2D, 0);
     have_frame_ = true;
     return true;
+}
+
+
+void App::UploadPicture() {
+    const GLsizei width = static_cast<GLsizei>(texture_width_);
+    const GLsizei height = static_cast<GLsizei>(texture_height_);
+    glBindTexture(GL_TEXTURE_2D, texture_);
+    glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+    if (std::exchange(new_shape_, false)) {
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, picture_.data());
+    } else {
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, picture_.data());
+    }
+    glBindTexture(GL_TEXTURE_2D, 0);
 }
 
 
@@ -235,6 +248,21 @@ bool App::InterfaceChanged() {
     }
     interface_.swap(interface_now_);
     return interface_ != interface_now_;
+}
+
+
+// The graphics card is still busy with the last pictures (another program's work, or its clock is low). One more
+// would have to wait in line, and we with it, inside the driver.
+bool App::DriverBusy() {
+    if (glFenceSync_ == nullptr) {
+        return false;
+    }
+    void*& oldest = fences_[fence_];
+    if (oldest != nullptr && glClientWaitSync_(oldest, 0u, 0u) == GL_TIMEOUT_EXPIRED) {
+        return true;
+    }
+    glDeleteSync_(std::exchange(oldest, nullptr)); // ignores null
+    return false;
 }
 
 
@@ -268,11 +296,22 @@ void App::Render(bool new_picture) {
     // to spare would show as a stutter. Once a second it happens anyway, whatever we failed to think of. The
     // windows outside this one and the slots' little pictures are not compared.
     const Clock::time_point now = Clock::now();
+    if (now - presented_ < std::chrono::seconds(1) && ImGui::GetPlatformIO().Viewports.Size <= 1 && DriverBusy()) {
+        owed_ = owed_ || new_picture;
+        ++pictures_not_ready_;
+        return;
+    }
+    new_picture = std::exchange(owed_, false) || new_picture;
     if (!InterfaceChanged() && !new_picture && behind_ && !show_slots_ && now - presented_ < std::chrono::seconds(1) &&
         ImGui::GetPlatformIO().Viewports.Size <= 1) {
+        shown_ = now; // as good as drawn
         return;
     }
     presented_ = now;
+    const Away away(*this); // any of the calls below may wait for the driver
+    if (new_picture) {
+        UploadPicture();
+    }
     const ImGuiIO& io = ImGui::GetIO();
     glViewport(0, 0, static_cast<GLsizei>(io.DisplaySize.x * io.DisplayFramebufferScale.x),
         static_cast<GLsizei>(io.DisplaySize.y * io.DisplayFramebufferScale.y));
@@ -288,7 +327,19 @@ void App::Render(bool new_picture) {
         SDL_GL_MakeCurrent(backup_current_window, backup_current_context);
     }
 
+    if (glFenceSync_ != nullptr) {
+        glDeleteSync_(fences_[fence_]); // still there when a second was up
+        fences_[fence_] = glFenceSync_(GL_SYNC_GPU_COMMANDS_COMPLETE, 0u);
+        fence_ = (fence_ + 1u) % fences_.size();
+    }
+    const Clock::time_point swap_begin = Clock::now();
     SDL_GL_SwapWindow(window_);
+    const Clock::time_point end = Clock::now();
+    parts_.swap = std::chrono::duration<double, std::milli>(end - swap_begin).count();
+    if (shown_ != Clock::time_point{} && frame_stats_skip_ == 0u) {
+        frame_stats_.AddPicture(std::chrono::duration<double, std::milli>(end - shown_).count());
+    }
+    shown_ = end;
 }
 
 
@@ -305,6 +356,7 @@ void App::UpdateFps() {
 
 
 void App::Pace(Clock::time_point frame_begin, bool emulated, bool fast) {
+    ticked_ = false;
     if (options_.uncapped && emulated) {
         return;
     }
@@ -313,9 +365,11 @@ void App::Pace(Clock::time_point frame_begin, bool emulated, bool fast) {
         // the queue's length bends the spacing by up to half a percent to stay where it should be. (The
         // device takes sound in gulps, hence the smoothing. Waiting for the gulps would make frames uneven.)
         std::chrono::duration<double> length = frame_time_;
+        double missing = 0.0; // seconds of sound, from what the queue should hold
         if (audio_device_ != 0 && audio_fed_) {
             constexpr double kTarget = static_cast<double>(kAudioQueueTargetBytes) / (kSampleBytes * kSampleRate);
             const double queued = static_cast<double>(SDL_GetQueuedAudioSize(audio_device_)) / (kSampleBytes * kSampleRate);
+            missing = queued > 0.0 ? std::clamp(kTarget - queued, 0.0, 0.05) : 0.0; // an empty one starts over, see QueueAudio
             audio_level_ += (queued - audio_level_) * 0.05;
             length *= 1.0 + std::clamp((audio_level_ - kTarget) * 0.2, -0.005, 0.005);
         }
@@ -323,7 +377,9 @@ void App::Pace(Clock::time_point frame_begin, bool emulated, bool fast) {
         behind_ = Overloaded() && now > next_frame_ + length;
         next_frame_ += std::chrono::duration_cast<Clock::duration>(length);
         if (next_frame_ < now - std::chrono::milliseconds(50) || next_frame_ > now + std::chrono::milliseconds(50)) {
-            next_frame_ = now; // just started, or fell behind: go on from here instead of rushing after it
+            // Just started, or fell behind: go on from here instead of rushing after it. Only what the sound queue
+            // lost is made up for at once, or the next short delay would find it nearly empty.
+            next_frame_ = now - std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(missing));
         }
         std::this_thread::sleep_until(next_frame_);
         return;

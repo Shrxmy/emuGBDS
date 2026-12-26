@@ -2,6 +2,7 @@
 
 // What the window wants from Windows that SDL does not offer.
 
+#include <chrono>
 #include <cstdint>
 #include <filesystem>
 #include <vector>
@@ -19,6 +20,33 @@ std::vector<uint8_t> LoadAppIcon(int size);
 void WatchFileDrags(SDL_Window* window);
 void UnwatchFileDrags(SDL_Window* window);
 bool FileDragOver() noexcept;
+
+// Hands out what Windows sent to the calling thread's own windows.
+void PumpThreadMessages();
+
+// Wakes one thread unless another puts it off again in time, which costs no thread switch.
+class Alarm {
+public:
+    Alarm();
+    ~Alarm();
+    Alarm(const Alarm&) = delete;
+    Alarm& operator=(const Alarm&) = delete;
+    void Set(std::chrono::milliseconds from_now) noexcept; // in place of the time set before
+    void Wait() noexcept; // until it goes off, or a little for nothing where the system has no such thing
+
+private:
+    void* timer_ = nullptr;
+};
+
+// Tells computing from waiting: OnCpu is the share of the time between two readings that the calling thread ran.
+struct CpuClock {
+    uint64_t thread = 0u;
+    uint64_t all = 0u;
+};
+CpuClock ReadCpuClock() noexcept;
+inline double OnCpu(const CpuClock& begin, const CpuClock& end) noexcept {
+    return end.all > begin.all ? static_cast<double>(end.thread - begin.thread) / static_cast<double>(end.all - begin.all) : 0.0;
+}
 
 bool SystemUsesLightTheme(); // Settings > Personalization > Colors, for apps
 bool AnimationsEnabled();    // Settings > Accessibility > Visual effects

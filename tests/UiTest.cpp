@@ -939,6 +939,7 @@ void FewerPictures(const fs::path& nds) {
         ui.Frames(1);
         return ui.app.presented_ != before;
     };
+    const auto fence = std::exchange(ui.app.glFenceSync_, nullptr); // other tests may keep the graphics card busy
     Expect(drawn() && drawn() && drawn(), "a PC that keeps up draws every frame");
     ui.app.behind_ = true; // uncapped: nothing sets it again
     int repeats = 0;
@@ -966,6 +967,32 @@ void FewerPictures(const fs::path& nds) {
     ui.app.behind_ = false;
     ui.Frames(2);
     Expect(ui.app.pictures_left_out_ == left_out + 2u && !ui.app.unseen_, "until it has caught up");
+
+    // The graphics card has not drawn the last pictures yet: the game does not wait for it.
+    if (fence == nullptr) {
+        std::cout << "  (no fences here)\n";
+        return;
+    }
+    ui.app.glFenceSync_ = fence;
+    ui.Frames(3);
+    ui.app.presented_ = Clock::now();
+    const auto real = std::exchange(ui.app.glClientWaitSync_, [](void*, GLbitfield, uint64_t) -> GLenum { return GL_TIMEOUT_EXPIRED; });
+    const Clock::time_point presented = ui.app.presented_;
+    const uint64_t begun = ui.app.executed_frames_;
+    ui.app.picture_.at(5) ^= 1u;
+    ui.Frames(3);
+    Expect(ui.app.presented_ == presented && ui.app.pictures_not_ready_ >= 3u && ui.app.owed_, "a busy graphics card gets no more pictures");
+    Expect(ui.app.executed_frames_ == begun + 3u, "and the game goes on");
+    ui.app.presented_ = Clock::now() - std::chrono::seconds(2);
+    ui.Frames(1);
+    Expect(SecondsSince(ui.app.presented_) < 1.0 && !ui.app.owed_, "but one a second, whatever it says");
+    ui.app.picture_.at(5) ^= 1u;
+    ui.Frames(1);
+    Expect(ui.app.owed_, "a picture it had no time for is remembered");
+    ui.app.glClientWaitSync_ = [](void*, GLbitfield, uint64_t) -> GLenum { return GL_ALREADY_SIGNALED; };
+    ui.Frames(1);
+    Expect(!ui.app.owed_, "and shown as soon as it has");
+    ui.app.glClientWaitSync_ = real;
 }
 
 void Sound(const fs::path& gba) {
@@ -1008,6 +1035,130 @@ void Sound(const fs::path& gba) {
     ui.Frames(1);
     Expect(ui.app.audio_device_ != 0 && ui.session->kernel().state() == runtime::RuntimeState::Running, "and the game goes on with the next one");
 }
+
+#ifdef _WIN32
+int g_stall = 0; // milliseconds, once
+
+void Stall() { std::this_thread::sleep_for(std::chrono::milliseconds(std::exchange(g_stall, 0))); }
+
+// Windows or the graphics driver keeps the window's thread: the game and its sound go on, for a while.
+void Stalls(const fs::path& rom) {
+    Ui ui;
+    App& app = ui.app;
+    ui.Drop(rom);
+    app.options_.uncapped = false;
+    app.frame_stats_skip_ = 0u;
+    ui.Frames(20);
+    Expect(app.covered_ == 0u && app.underruns_ == 0u, "nobody steps in while frames come in time");
+
+    SDL_SetWindowsMessageHook([](void*, void*, unsigned int message, Uint64, Sint64) {
+        if (message == WM_APP) {
+            Stall();
+        }
+    }, nullptr);
+    ImGuiContextHook hook;
+    hook.Type = ImGuiContextHookType_RenderPre;
+    hook.Callback = [](ImGuiContext*, ImGuiContextHook*) {
+        ImGui::GetForegroundDrawList(ImGui::GetMainViewport())->AddCallback([](const ImDrawList*, const ImDrawCmd*) { Stall(); }, nullptr);
+    };
+    const auto stall = [&](bool drawing, int milliseconds) {
+        const uint64_t covered = app.covered_;
+        const ImGuiID id = drawing ? ImGui::AddContextHook(ImGui::GetCurrentContext(), &hook) : 0u;
+        if (!drawing) {
+            PostThreadMessageW(GetCurrentThreadId(), WM_APP, 0u, 0);
+        }
+        g_stall = milliseconds;
+        ui.Frames(1);
+        if (drawing) {
+            ImGui::RemoveContextHook(ImGui::GetCurrentContext(), id);
+        }
+        Expect(g_stall == 0, "the stall happened");
+        return app.covered_ - covered;
+    };
+    for (const bool drawing : {false, true}) {
+        const std::string where = drawing ? "the graphics driver" : "Windows";
+        const uint64_t before = app.executed_frames_;
+        const Clock::time_point begin = Clock::now();
+        const uint64_t covered = stall(drawing, 200);
+        ui.Frames(20);
+        const double due = std::chrono::duration<double>(Clock::now() - begin) / app.frame_time_;
+        Expect(covered >= 8u && covered <= 13u, "the game plays on while " + where + " keeps the window (" + std::to_string(covered) + " frames)");
+        Expect(std::abs(static_cast<double>(app.executed_frames_ - before) - due) < 3.0, "at its own speed, no frame lost or added");
+        Expect(app.underruns_ == 0u, "and without a gap in the sound");
+    }
+    const FrameParts& parts = app.frame_stats_.worst_parts();
+    Expect(app.frame_stats_.worst_ms() >= 200.0 && std::max(parts.events, parts.present) >= 200.0 && parts.on_cpu < 100.0,
+        "the statistics still show the stall, and that it was waiting");
+
+    Expect(stall(true, 900) == static_cast<uint64_t>(kMostCovered) && app.underruns_ == 1u, "a long one becomes a pause, and counts as a gap");
+    ui.Frames(5);
+    Expect(app.audio_fed_ && app.audio_gain_ > 0.0f && app.underruns_ == 1u, "from which the sound comes back");
+    app.paused_ = true;
+    ui.Frames(1);
+    Expect(stall(false, 100) == 0u && stall(true, 100) == 0u, "a paused game stays paused");
+    app.paused_ = false;
+    ui.Frames(3);
+    app.fast_forward_toggle_ = true;
+    Expect(stall(false, 100) == 0u, "and fast-forward is left alone");
+    app.fast_forward_toggle_ = false;
+    SDL_SetWindowsMessageHook(nullptr, nullptr);
+}
+
+// After a delay the queue fills up again at once, not over the next ten seconds.
+void SoundRefills(const fs::path& gba) {
+    Ui ui;
+    App& app = ui.app;
+    ui.Drop(gba);
+    app.options_.uncapped = false;
+    ui.Frames(20);
+    const auto queued = [&app] { return SDL_GetQueuedAudioSize(app.audio_device_); };
+    std::vector<uint8_t> played(kAudioQueueTargetBytes);
+    SDL_PauseAudioDevice(app.audio_device_, 1); // so that the queue changes only as the test wants
+    SDL_ClearQueuedAudio(app.audio_device_);
+    SDL_QueueAudio(app.audio_device_, played.data(), kAudioQueueTargetBytes / 4u);
+    app.next_frame_ = Clock::now() - std::chrono::milliseconds(80);
+    const Clock::time_point begin = Clock::now();
+    app.Pace(begin, true, false);
+    const double behind = std::chrono::duration<double>(Clock::now() - app.next_frame_).count();
+    Expect(queued() == kAudioQueueTargetBytes / 4u && behind > 0.040 && behind < 0.055, "a drained queue is made up for by the next frames");
+    SDL_QueueAudio(app.audio_device_, played.data(), kAudioQueueTargetBytes);
+    app.next_frame_ = Clock::now() - std::chrono::milliseconds(80);
+    app.Pace(Clock::now(), true, false);
+    Expect(std::chrono::duration<double>(Clock::now() - app.next_frame_).count() < 0.010, "a full one is not: no rush, and no added delay");
+}
+
+// Gamepads are looked for on a thread of their own.
+void Gamepads(const fs::path& gba) {
+    Ui ui;
+    App& app = ui.app;
+    ui.Drop(gba);
+    const int index = SDL_JoystickAttachVirtual(SDL_JOYSTICK_TYPE_GAMECONTROLLER, SDL_CONTROLLER_AXIS_MAX, SDL_CONTROLLER_BUTTON_MAX, 0);
+    Expect(index >= 0, "a virtual gamepad");
+    SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1"); // the window is hidden
+    for (int i = 0; i < 100 && !app.pad_; ++i) {
+        ui.Frames(1);
+        SDL_Delay(10);
+    }
+    Expect(app.pad_ != nullptr, "a new gamepad is found");
+    if (app.pad_) {
+        SDL_Joystick* stick = SDL_GameControllerGetJoystick(app.pad_);
+        const uint32_t button = 1u << static_cast<uint32_t>(std::find(app.pad_bindings_.begin(), app.pad_bindings_.end(), SDL_CONTROLLER_BUTTON_A) - app.pad_bindings_.begin());
+        SDL_JoystickSetVirtualButton(stick, SDL_CONTROLLER_BUTTON_A, 1);
+        ui.Frames(1);
+        Expect((app.pad_mask_ & button) != 0u, "a button counts in the very next frame");
+        SDL_JoystickSetVirtualButton(stick, SDL_CONTROLLER_BUTTON_A, 0);
+        ui.Frames(1);
+        Expect((app.pad_mask_ & button) == 0u, "and so does letting go");
+    }
+    SDL_JoystickDetachVirtual(index);
+    for (int i = 0; i < 100 && app.pad_; ++i) {
+        ui.Frames(1);
+        SDL_Delay(10);
+    }
+    Expect(app.pad_ == nullptr, "one that is unplugged is let go");
+    SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "0");
+}
+#endif
 
 void HighDpi(const fs::path& gba) {
     g_scale = 2.0f;
@@ -1184,7 +1335,7 @@ int main(int argc, char** argv) {
     }
     fs::remove(g_home / "emugbds.ini");
     if (result == 0) {
-        const std::array<std::pair<const char*, std::function<void()>>, 12> tests = {{
+        const std::vector<std::pair<const char*, std::function<void()>>> tests = {
             {"start_page_and_migration", [&] { StartPageAndMigration(roms / "ui.gba"); }},
             {"start_page_look", [&] { StartPageLook(roms / "ui.gba"); }},
             {"save_states", [&] { SaveStates(roms / "ui.gba", roms / "other.gba"); }},
@@ -1197,7 +1348,13 @@ int main(int argc, char** argv) {
             {"sound", [&] { Sound(roms / "ui.gba"); }},
             {"fewer_pictures", [&] { FewerPictures(roms / "ui.nds"); }},
             {"high_dpi", [&] { HighDpi(roms / "ui.gba"); }},
-        }};
+#ifdef _WIN32
+            {"stalls_gba", [&] { Stalls(roms / "ui.gba"); }},
+            {"stalls_ds", [&] { Stalls(roms / "ui.nds"); }},
+            {"sound_refills", [&] { SoundRefills(roms / "ui.gba"); }},
+            {"gamepads", [&] { Gamepads(roms / "ui.gba"); }},
+#endif
+        };
         for (const auto& [name, run] : tests) {
             std::cout << "[ RUN ] " << name << std::endl;
             run();

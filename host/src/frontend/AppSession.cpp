@@ -161,8 +161,10 @@ void App::Boot(const runtime::BootConfig& config, const std::vector<std::string>
     quit_warned_ = false;
     notices_.clear();
     frame_stats_ = {};
+    frame_stats_.KeepSeconds(!options_.frame_stats.empty());
     frame_stats_skip_ = 60u;
     underruns_ = 0u;
+    covered_ = 0u;
     std::string error;
     runtime::BootConfig boot = config;
     boot.local_wireless = settings_.local_wireless;

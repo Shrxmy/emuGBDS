@@ -435,6 +435,46 @@ void TestIndsEngine2dMosaic(TestContext& t) {
         "OBJ mosaic samples each block's first screen pixel");
 }
 
+// A direct-colour bitmap shown 1:1 is drawn a line at a time. One 1/256 step per pixel in PC never reaches
+// the next line of the bitmap, so it must give the same picture through the general pixel-by-pixel path.
+void TestIndsEngine2dDirectBitmap(TestContext& t) {
+    emugbds::inds::MemoryBus bus;
+    auto& arm9 = bus.arm9();
+    auto& engine = bus.engine(0);
+    std::array<uint32_t, 256> fast{};
+    std::array<uint32_t, 256> general{};
+    arm9.Write8(0x04000240u, 0x81u);                  // VRAM A: engine A BG at 6000000h, nothing after 128 KiB
+    for (uint32_t i = 0u; i < 0x10000u; ++i) {
+        arm9.Write16(0x06000000u + i * 2u, static_cast<uint16_t>((i * 40503u) >> 4u)); // about half have the opaque bit
+    }
+    arm9.Write16(0x05000000u, 0x03E0u);               // backdrop: green
+    arm9.Write32(0x04000000u, 0x00010805u);           // mode 5, BG3 only
+    arm9.Write16(0x04000030u, 0x0100u);               // PA = 1.0; PB = PD = 0 keep the reference still
+    uint32_t different = 0u;
+    uint32_t drawn = 0u;
+    for (uint32_t size = 0u; size < 4u; ++size) {
+        for (const uint32_t wrap : {0u, 0x2000u}) {
+            for (const uint32_t base : {0u, 1u}) {
+                arm9.Write16(0x0400000Eu, static_cast<uint16_t>(0x0084u | (base << 8u) | wrap | (size << 14u)));
+                for (const int32_t x : {0, 1, 100, 300, 511, 700, -1, -100, -300, -600}) {
+                    for (const int32_t y : {0, 15, 16, 127, 128, 200, 300, 511, 600, -1, -200}) {
+                        arm9.Write32(0x04000038u, static_cast<uint32_t>(x * 256 + 128));
+                        arm9.Write32(0x0400003Cu, static_cast<uint32_t>(y * 256));
+                        arm9.Write16(0x04000034u, 0u);
+                        engine.RenderLine(1u, true, fast.data());
+                        arm9.Write16(0x04000034u, 1u);
+                        engine.RenderLine(1u, true, general.data());
+                        different += fast != general ? 1u : 0u;
+                        drawn += std::count(fast.begin(), fast.end(), 0xFF00FF00u) != 256 ? 1u : 0u;
+                    }
+                }
+            }
+        }
+    }
+    t.Expect(different == 0u, "a 1:1 direct-colour bitmap matches the general path at every edge and wrap");
+    t.Expect(drawn > 100u && drawn < 1760u, "the cases cover drawn and empty lines");
+}
+
 void TestIndsEngine2dRendering(TestContext& t) {
     emugbds::inds::MemoryBus bus;
     auto& arm9 = bus.arm9();
@@ -511,6 +551,7 @@ std::vector<NamedTest> DsVideoTests() {
         {"inds_gpu3d", &TestIndsGpu3d},
         {"inds_gpu3d_effects", &TestIndsGpu3dEffects},
         {"inds_engine2d_mosaic", &TestIndsEngine2dMosaic},
+        {"inds_engine2d_direct_bitmap", &TestIndsEngine2dDirectBitmap},
         {"inds_main_memory_display", &TestIndsMainMemoryDisplay},
         {"inds_geometry_fifo_timing", &TestIndsGeometryFifoTiming},
         {"inds_engine2d_rendering", &TestIndsEngine2dRendering},

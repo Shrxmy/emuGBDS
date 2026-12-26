@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.20)
 
 # The one place the version lives: shown by --version, the window title, and Help > About.
-project(emuGBDS VERSION 0.5.0 LANGUAGES C CXX)
+project(emuGBDS VERSION 0.5.1 LANGUAGES C CXX)
 
 # Link the C runtime statically so the released exe runs without the VC++ redistributable.
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
@@ -113,6 +113,7 @@ set(EMUGBDS_WINDOW_SOURCES
     host/src/frontend/AppSession.cpp
     host/src/frontend/AppSettings.cpp
     host/src/frontend/AppStart.cpp
+    host/src/frontend/AppThreads.cpp
     host/src/frontend/AppUi.cpp
     host/src/frontend/AppVault.cpp
     host/src/frontend/FileBrowser.cpp
@@ -216,6 +217,7 @@ if(BUILD_TESTING)
         # which report where each labelled widget is.
         add_executable(emugbds_ui_tests
             tests/UiTest.cpp
+            host/src/core/HostPerformance.cpp
             ${EMUGBDS_WINDOW_SOURCES}
             ${EMUGBDS_IMGUI_DIR}/imgui.cpp
             ${EMUGBDS_IMGUI_DIR}/imgui_draw.cpp

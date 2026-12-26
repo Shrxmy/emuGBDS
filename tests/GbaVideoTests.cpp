@@ -533,6 +533,30 @@ void TestIngbaAffineAndMosaic(TestContext& t) {
     }
 }
 
+// Pictures nobody will see are not drawn, and afterwards the console is exactly where it would have been.
+void TestIngbaUnseen(TestContext& t) {
+    const auto path = MakeTempRoot() / "ingba-timed-stores" / "unseen.gba";
+    WriteFile(path, BuildTimedStoreRom({{kNow, 0x04000000u, 0x1403u}, {kNow, 0x04000020u, 0x0100u}, {kNow, 0x04000026u, 0x0080u}, {kNow, 0x06000000u, 0x03E0u},
+        {kNow, 0x04000028u, 0x0010u}}, {{0u, 0x05000000u, 0x001Fu}, {40u, 0x0400002Cu, 0x0100u}, {80u, 0x05000000u, 0x7C00u}, {90u, 0x07000000u, 20u}}));
+    std::array<emugbds::ingba::Core, 2> cores;
+    std::array<std::vector<uint8_t>, 2> states;
+    std::string error;
+    for (auto& core : cores) {
+        t.Expect(core.Initialize(error) && core.LoadRom(path, error) && core.RunFrame(error) && core.RunFrame(error), "ingba unseen: the ROM runs");
+    }
+    const std::vector<uint32_t> shown(cores[1].video_pixels(), cores[1].video_pixels() + 240u * 160u);
+    cores[1].set_unseen(true);
+    for (int frame = 0; frame < 5; ++frame) {
+        t.Expect(cores[0].RunFrame(error) && cores[1].RunFrame(error), "ingba unseen: the frame runs");
+    }
+    t.Expect(std::equal(shown.begin(), shown.end(), cores[1].video_pixels()), "ingba an unseen frame leaves the last picture");
+    cores[1].set_unseen(false);
+    for (size_t i = 0u; i < 2u; ++i) {
+        t.Expect(cores[i].RunFrame(error) && cores[i].SaveState(states[i], error), "ingba unseen: the next frame is shown");
+    }
+    t.Expect(!states[0].empty() && states[0] == states[1], "ingba after unseen frames the picture and the whole state are the same");
+}
+
 void TestIngbaObjectEffects(TestContext& t) {
     const auto at = [](const std::vector<uint32_t>& pixels, uint32_t x, uint32_t y) { return pixels[y * 240u + x]; };
     // One 8x8 blue object at 0,0 over a green BG0.
@@ -785,6 +809,7 @@ std::vector<NamedTest> GbaVideoTests() {
         {"ingba_video_mode2_render", &TestIngbaVideoMode2Render},
         {"ingba_registers_change_per_scanline", &TestIngbaRegistersChangePerScanline},
         {"ingba_affine_and_mosaic", &TestIngbaAffineAndMosaic},
+        {"ingba_unseen", &TestIngbaUnseen},
         {"ingba_object_effects", &TestIngbaObjectEffects},
         {"ingba_open_bus", &TestIngbaOpenBus},
         {"ingba_hle_bios_irq", &TestIngbaHleBiosIrq},

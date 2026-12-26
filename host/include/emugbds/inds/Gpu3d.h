@@ -68,6 +68,8 @@ public:
     // The rendered picture: 15-bit colour and 5-bit alpha (0 = transparent) per pixel, top line first.
     uint16_t color(uint32_t x, uint32_t y) const noexcept { return color_[y * kWidth + x]; }
     uint8_t alpha(uint32_t x, uint32_t y) const noexcept { return alpha_[y * kWidth + x]; }
+    const uint16_t* color_row(uint32_t y) const noexcept { return &color_[y * kWidth]; }
+    const uint8_t* alpha_row(uint32_t y) const noexcept { return &alpha_[y * kWidth]; }
 
     // GXSTAT FIFO state, for the geometry FIFO IRQ and DMA.
     size_t fifo_entries() const noexcept { return fifo_.size() > kPipeEntries ? fifo_.size() - kPipeEntries : 0u; }

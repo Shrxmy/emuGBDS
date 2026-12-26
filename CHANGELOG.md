@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.5.1
+
+- Controller detection runs in the background. During brief window or graphics
+  stalls, emulation and sound can continue for up to a third of a second.
+- On supported graphics drivers, the emulator skips a picture when the GPU
+  is still busy. Sound can stay in sync even when the display stutters.
+- Faster DS background rendering and less work on GBA frames that won't be shown.
+- The pacing test now records CPU clock estimates, background load and gaps
+  between displayed pictures.
+
+Battery tests on one Windows laptop showed similar average frame rates to
+0.5.0. Heavy CPU or GPU load can still cause stutter and audio gaps.
+The save-state format is unchanged from 0.5.0.
+
 ## 0.5.0
 
 App

@@ -252,6 +252,33 @@ void TestFrameStats(TestContext& t) {
     }
     t.Expect(std::abs(stats.average_fps() - 1000.0 * 1000.0 / (990.0 * 16.0 + 860.0)) < 0.01 && stats.worst_ms() == 500.0, "average and worst are exact");
     t.Expect(stats.low_fps(0.01) > 15.0 && stats.low_fps(0.01) < 20.0 && stats.low_fps(0.5) > 55.0, "the slowest 1% are the ten long frames");
+    emugbds::frontend::FrameParts parts;
+    parts.events = 90.0;
+    stats.Add(100.0, parts);
+    const auto& slowest = stats.slowest();
+    t.Expect(slowest[0].milliseconds == 500.0 && slowest[1].milliseconds == 100.0 && slowest[1].parts.events == 90.0 && slowest[7].milliseconds == 40.0,
+        "the longest frames are listed in order, with their parts");
+    t.Expect(std::abs(slowest[1].at_seconds - 16.8) < 0.001, "and when they were");
+    t.Expect(stats.seconds().empty(), "seconds are only kept when asked for");
+    stats.AddPicture(16.0);
+    stats.AddPicture(300.0);
+    stats.AddPicture(20.0);
+    t.Expect(stats.longest_gap_ms() == 300.0 && stats.long_gaps() == 1u, "an old picture left on the screen counts, however fast the game ran");
+
+    emugbds::frontend::FrameStats timed;
+    timed.KeepSeconds(true);
+    double clock = 100.0;
+    for (int i = 0; i < 25; ++i) {
+        clock += i == 20 ? 5.0 : 0.0; // paused
+        clock += i == 3 ? 0.25 : 0.125;
+        parts.emulate = i == 3 ? 8.0 : 0.0;
+        timed.Add(i == 3 ? 250.0 : 125.0, parts, clock);
+    }
+    const auto& seconds = timed.seconds();
+    t.Expect(seconds.size() == 4u && seconds[0].begin == 100.0 && seconds[0].end == 101.0 && seconds[1].begin == 101.0 && seconds[2].end == 102.625 &&
+        seconds[3].begin == 107.625, "seconds follow each other, and a pause is in none");
+    t.Expect(seconds[0].frames == 7u && seconds[0].worst_ms == 250.0 && seconds[1].worst_ms == 125.0 && seconds[0].sum.Per(seconds[0].frames).emulate == 8.0 / 7.0,
+        "each with its own frames and parts");
 }
 
 void TestLogFile(TestContext& t) {

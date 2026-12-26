@@ -272,20 +272,27 @@ void Engine2d::ComposeLine(uint32_t y, uint32_t control) noexcept {
             }
             // 3D BG0 scrolls horizontally only, over 512 pixels: the 3D picture, then 256 transparent ones.
             const uint32_t hofs = Reg16(kBgOfs) & 0x1FFu;
-            bool any_opaque = false;
-            for (uint32_t x = 0u; x < kWidth; ++x) {
-                const uint32_t sx = (x + hofs) & 0x1FFu;
-                const uint8_t alpha = sx < kWidth ? gpu3d_->alpha(sx, y) : 0u;
-                if (alpha == 0u) {
-                    line[x] = -1;
-                } else {
-                    line[x] = static_cast<int16_t>(gpu3d_->color(sx, y) & 0x7FFFu);
-                    any_opaque = true;
-                    bg0_translucent_ = bg0_translucent_ || (alpha != 31u);
-                }
-                bg0_alpha_[x] = alpha;
+            const uint32_t from = hofs < kWidth ? hofs : 0u; // the part of the picture that is in view
+            const uint32_t to = hofs < kWidth ? 0u : 2u * kWidth - hofs;
+            const uint32_t count = kWidth - std::max(from, to);
+            if (count != kWidth) {
+                line.fill(-1);
+                bg0_alpha_.fill(0u);
             }
-            bg_active_[bg] = any_opaque;
+            const uint16_t* colors = gpu3d_->color_row(y) + from;
+            const uint8_t* alphas = gpu3d_->alpha_row(y) + from;
+            int16_t* out = line.data() + to;
+            uint32_t seen = 0u; // plain locals: the compiler does many pixels at a time
+            uint32_t translucent = 0u;
+            for (uint32_t x = 0u; x < count; ++x) {
+                const uint32_t alpha = alphas[x];
+                out[x] = static_cast<int16_t>(alpha == 0u ? 0xFFFFu : colors[x] & 0x7FFFu);
+                seen |= alpha;
+                translucent |= alpha != 0u && alpha != 31u ? 1u : 0u;
+            }
+            std::copy_n(alphas, count, bg0_alpha_.data() + to);
+            bg0_translucent_ = translucent != 0u;
+            bg_active_[bg] = seen != 0u;
             continue;
         }
         const uint16_t bgcnt = Reg16(kBgCnt + bg * 2u);
@@ -848,6 +855,31 @@ bool Engine2d::RenderAffineBg(uint32_t bg, uint32_t kind, uint32_t y, std::array
     default: { // Direct colour: bit 15 is the alpha (opaque) flag.
         (void)iwidth;
         (void)iheight;
+        if (pa == 0x100 && pc == 0) { // neither turned nor scaled, as games show a captured 3D picture: whole runs at once
+            const uint32_t v = static_cast<uint32_t>(ty >> 8) & (wrap ? h_mask : ~0u);
+            uint32_t seen = 0u;
+            for (uint32_t x = 0u; x < kWidth;) {
+                const uint32_t u = (static_cast<uint32_t>(tx >> 8) + x) & (wrap ? w_mask : ~0u);
+                if (u >= width || v >= height) {
+                    dst[x++] = -1;
+                    continue;
+                }
+                const uint32_t offset = bitmap_base + (v * width + u) * 2u;
+                const uint32_t count = std::min(kWidth - x, width - u);
+                const uint8_t* row = memory_.Row(area, offset); // a bitmap line never crosses a page
+                if (row == nullptr) {
+                    std::fill_n(dst + x, count, static_cast<int16_t>(-1));
+                } else {
+                    for (uint32_t i = 0u; i < count; ++i) {
+                        const uint32_t color = row[i * 2u] | (static_cast<uint32_t>(row[i * 2u + 1u]) << 8u);
+                        dst[x + i] = static_cast<int16_t>((color & 0x8000u) != 0u ? color & 0x7FFFu : 0xFFFFu);
+                        seen |= color;
+                    }
+                }
+                x += count;
+            }
+            return (seen & 0x8000u) != 0u;
+        }
         for (uint32_t x = 0u; x < kWidth; ++x, tx += pa, ty += pc) {
             int32_t u = tx >> 8;
             int32_t v = ty >> 8;

@@ -62,6 +62,8 @@ public:
     const MemoryBus& bus() const noexcept { return bus_; }
     // Debug: layers to leave out (bits 0-3 BG0-BG3, bit 4 OBJ).
     void set_hidden_layers(uint8_t mask) noexcept { hidden_layers_ = mask; }
+    // The next frames' pictures will not be shown: video_pixels keeps the last one drawn. The console cannot tell.
+    void set_unseen(bool unseen) noexcept { unseen_ = unseen; }
     uint64_t frame_counter() const noexcept { return frame_counter_; }
     uint64_t unknown_arm_instruction_count() const noexcept { return cpu_.unknown_arm_instruction_count(); }
     const UnsupportedArmStats& unsupported_arm_stats() const noexcept { return cpu_.unsupported_arm_stats(); }
@@ -123,6 +125,7 @@ private:
     uint32_t object_count_ = 0u;
     MemoryBus bus_{};
     arm::ArmCpu cpu_{bus_, *this, arm::ArmArchitecture::V4T, true}; // Declared after bus_, which it references.
+    bool unseen_ = false;
     bool initialized_ = false;
     bool rom_loaded_ = false;
     bool halted_ = false;

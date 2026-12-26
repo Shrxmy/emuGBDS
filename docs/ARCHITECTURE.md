@@ -22,6 +22,11 @@ main.cpp
   `AppGameplay.cpp` (pacing, sound, picture), `AppInput.cpp`, `AppStart.cpp` (start page),
   `AppSaves.cpp` (save states), `AppVault.cpp` (save backups), `AppSettings.cpp` and `AppUi.cpp`
   (menus, questions, panels). It is built only when SDL2 is found.
+  `AppThreads.cpp` has two helper threads: one asks SDL about gamepads, and one runs the console while
+  Windows or the graphics driver keeps the window's thread. That thread owns everything in `App` and holds
+  `game_mutex_`, except inside an `Away` block (`AppWindow.h`) around calls that may not return for a while.
+  `App::Render` asks the graphics card (fences) whether the last two pictures are drawn, and leaves one out
+  instead of waiting for them inside the driver.
   `SaveSlots` reads and writes the save-state files: the core's state, then the
   picture, name and time for the gallery, in one file.
 - `host/third_party/imgui/`: vendored Dear ImGui (see `VERSION.txt`).

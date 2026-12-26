@@ -4,6 +4,7 @@
 //   App.cpp          start-up, the main loop, sleeping while idle, settings
 //   AppInput.cpp     events, shortcuts, gamepad, microphone, what the core gets
 //   AppGameplay.cpp  running frames: sound, picture, pacing, layout
+//   AppThreads.cpp   the helpers: gamepads, and the game while the window is stuck
 //   AppSession.cpp   opening, closing and restarting games, cartridge slots
 //   AppSaves.cpp     save states
 //   AppVault.cpp     the backups of battery saves (Save Vault)
@@ -34,15 +35,20 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
+#include <future>
 #include <iostream>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <system_error>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -62,6 +68,8 @@ constexpr double kStatusSeconds = 4.0;
 constexpr double kPointerSeconds = 2.0; // in fullscreen, until a still pointer hides
 // How long the UI goes on drawing after an event: past ImGui's slowest reaction, a tooltip at 0.55 s.
 constexpr auto kAwakeTime = std::chrono::milliseconds(700);
+constexpr auto kFrameLate = std::chrono::milliseconds(25); // longer than any frame with time to spare; well within the sound queue
+constexpr int kMostCovered = 20; // frames the game plays on, about a third of a second, while the window is stuck
 constexpr int kLogoPixels = 128;
 constexpr const char* kTitle = "emuGBDS " EMUGBDS_VERSION;
 
@@ -139,6 +147,34 @@ private:
         SlotInfo info;
         GLuint texture = 0u;
     };
+
+    // The window's thread owns everything here and holds game_mutex_, except while one of these exists: around calls
+    // into Windows and the graphics driver that may not come back for a while. Inside, touch only what CoverStalls
+    // does not: the window, OpenGL, ImGui and the picture already copied.
+    class Away {
+    public:
+        explicit Away(App& app) : app_(app) {
+            app_.away_since_ = Clock::now().time_since_epoch().count();
+            app_.game_lock_.unlock();
+        }
+        ~Away() {
+            app_.away_since_ = 0; // first, so that CoverStalls gives way
+            app_.game_lock_.lock();
+        }
+        Away(const Away&) = delete;
+        Away& operator=(const Away&) = delete;
+
+    private:
+        App& app_;
+    };
+
+    bool StartPads(std::string& error);
+    void WatchPads(std::promise<std::string>& ready); // a thread of its own
+    void AskPads(); // for what is held right now; the events are in SDL's queue afterwards
+    void CoverStalls(); // a thread of its own
+    bool MayCover() const;
+    void StopThreads();
+    bool NextEvent(SDL_Event& event);
 
     void Frame();
     // With no game running, or a paused one, the picture only changes when something happens: sleep until then.
@@ -218,16 +254,19 @@ private:
     void CloseAudio();
     // Opens or closes the PC microphone to match the setting and what is running.
     void UpdateMicrophone();
+    void SetUnseen(bool unseen); // whether the next frames' pictures are left out
     void RunEmulation(Clock::time_point frame_begin);
     bool TickOnce(bool queue_audio);
     void QueueAudio(const runtime::AudioChunk& audio);
     void StretchAudio(); // audio_tail_ to the game's real speed, when the PC cannot hold the full one
     void FadeOutAudio(); // plays the last moment backwards into silence: a cut would click
-    // True when the picture is another one than before; only then the graphics card gets it.
-    bool UpdateTexture();
+    // Copies the picture. True when it is another one than before; only then the graphics card gets it.
+    bool UpdatePicture();
+    void UploadPicture();
     // Puts the window on the screen, unless it would look exactly as it does.
     void Render(bool new_picture);
     bool InterfaceChanged(); // since it was last drawn
+    bool DriverBusy(); // drawing now would only wait
     void UpdateFps();
     void Pace(Clock::time_point frame_begin, bool emulated, bool fast);
 
@@ -358,10 +397,20 @@ private:
     uint32_t texture_width_ = 240u;
     uint32_t texture_height_ = 160u;
     bool have_frame_ = false;
+    bool new_shape_ = false;              // the texture needs another size first
     std::vector<uint32_t> picture_;       // what the texture holds
     std::vector<unsigned char> interface_; // everything ImGui drew last, to compare with
     std::vector<unsigned char> interface_now_;
     Clock::time_point presented_{};       // when the window last went to the screen; reset: draw it again
+    // OpenGL 3.2 or ARB_sync; null where the driver has neither. A fence passes when the card has drawn all before it.
+    void*(APIENTRY* glFenceSync_)(GLenum, GLbitfield) = nullptr;
+    GLenum(APIENTRY* glClientWaitSync_)(void*, GLbitfield, uint64_t) = nullptr;
+    void(APIENTRY* glDeleteSync_)(void*) = nullptr;
+    std::array<void*, 2> fences_{};       // of the last pictures: this many may be on their way
+    size_t fence_ = 0u;                   // the oldest
+    bool owed_ = false;                   // a new picture is not in the texture yet
+    uint64_t pictures_not_ready_ = 0;     // times the graphics card had no time for one
+    Clock::time_point shown_{};           // when the window was last up to date, while playing at normal speed
     bool Overloaded() const { return busy_ > 0.75; } // a late frame is more than a hiccup of the driver or Windows
     bool behind_ = false;                 // overloaded, and the last frame at normal speed ended too late
     bool unseen_ = false;                 // this frame's picture is left out to catch up
@@ -456,7 +505,8 @@ private:
     double fps_ = 0.0;
     std::string save_status_;
     FrameStats frame_stats_;               // of the running game at normal speed
-    bool ahead_ = false;                   // our thread has priority over other programs
+    std::atomic<bool> ahead_ = false;      // a game runs at normal speed: our thread has priority over other programs
+    FrameParts parts_;                     // of this frame, as far as Render and the event loop fill it in
     uint64_t frame_stats_skip_ = 0;        // frames to leave out: a start is never even
     Clock::time_point last_frame_{};       // when the last such frame ended
     std::chrono::duration<double> frame_time_ = kFrameTarget; // the last frame's length on the console
@@ -466,6 +516,22 @@ private:
     double busy_ = 0.0;            // the part of its time a frame needs, smoothed the same way
     uint64_t slowed_chunks_ = 0;   // frames whose sound was stretched
     double played_ = 0.0;      // seconds not in settings_.playtime yet
+
+    std::mutex game_mutex_; // see Away
+    std::unique_lock<std::mutex> game_lock_{game_mutex_};
+    std::atomic<Clock::rep> away_since_ = 0; // 0: not away
+    std::atomic<Clock::rep> frame_begin_ = 0;
+    Alarm cover_alarm_;     // goes off when a frame takes kFrameLate
+    std::atomic<bool> cover_quit_ = false;
+    std::thread cover_thread_;
+    bool ticked_ = false;   // the console's frame that began at next_frame_ has run
+    uint64_t covered_ = 0;  // frames that ran while the window was stuck
+
+    std::mutex pads_mutex_;
+    std::condition_variable pads_wake_;
+    bool pads_asked_ = false;
+    bool pads_quit_ = false;
+    std::thread pads_thread_;
 };
 
 } // namespace emugbds::frontend

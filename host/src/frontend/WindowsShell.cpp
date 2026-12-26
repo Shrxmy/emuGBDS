@@ -1,5 +1,7 @@
 #include "WindowsShell.h"
 
+#include <thread>
+
 #ifdef _WIN32
 
 #ifndef NOMINMAX
@@ -13,6 +15,8 @@
 #define SDL_MAIN_HANDLED
 #include <SDL.h>
 #include <SDL_syswm.h>
+
+#include <intrin.h>
 
 #include <algorithm>
 #include <filesystem>
@@ -172,6 +176,47 @@ void UnwatchFileDrags(SDL_Window* window) {
 bool FileDragOver() noexcept { return g_drag_over; }
 
 
+void PumpThreadMessages() {
+    MSG message;
+    while (PeekMessageW(&message, nullptr, 0u, 0u, PM_REMOVE)) {
+        DispatchMessageW(&message);
+    }
+}
+
+
+Alarm::Alarm() : timer_(CreateWaitableTimerW(nullptr, FALSE, nullptr)) {}
+
+
+Alarm::~Alarm() {
+    if (timer_ != nullptr) {
+        CloseHandle(timer_);
+    }
+}
+
+
+void Alarm::Set(std::chrono::milliseconds from_now) noexcept {
+    LARGE_INTEGER due;
+    due.QuadPart = -from_now.count() * 10000; // negative: from now, in units of 100 ns
+    if (timer_ != nullptr) {
+        SetWaitableTimer(timer_, &due, 0, nullptr, nullptr, FALSE);
+    }
+}
+
+
+void Alarm::Wait() noexcept {
+    if (timer_ == nullptr || WaitForSingleObject(timer_, INFINITE) != WAIT_OBJECT_0) {
+        Sleep(10);
+    }
+}
+
+
+CpuClock ReadCpuClock() noexcept {
+    ULONG64 thread = 0u; // counted by the same clock as __rdtsc
+    QueryThreadCycleTime(GetCurrentThread(), &thread);
+    return {thread, __rdtsc()};
+}
+
+
 bool SystemUsesLightTheme() {
     DWORD light = 0u; // dark where Windows has no such setting
     DWORD size = sizeof(light);
@@ -223,6 +268,12 @@ std::vector<uint8_t> LoadAppIcon(int) { return {}; }
 void WatchFileDrags(SDL_Window*) {}
 void UnwatchFileDrags(SDL_Window*) {}
 bool FileDragOver() noexcept { return false; }
+void PumpThreadMessages() {}
+Alarm::Alarm() = default;
+Alarm::~Alarm() = default;
+void Alarm::Set(std::chrono::milliseconds) noexcept {}
+void Alarm::Wait() noexcept { std::this_thread::sleep_for(std::chrono::milliseconds(10)); }
+CpuClock ReadCpuClock() noexcept { return {}; }
 bool SystemUsesLightTheme() { return false; }
 bool AnimationsEnabled() { return true; }
 void SetDarkTitleBar(SDL_Window*, bool) {}

@@ -52,6 +52,28 @@ table is the frame pacing: average, slowest 1%, longest frame and audible sound 
 python tools/endurance-test.py --exe new\emugbds.exe --minutes 0.75 --every 5 --cores 1 --busy 1 --state roms/Game.nds
 ```
 
+Use `--stall 250` to hold the window for 250 ms about every two seconds. This test moves the pointer.
+In `slowest_frames`, `events` includes event processing and `swap` measures the graphics buffer swap.
+`on_cpu` estimates the time the window thread spent on the CPU. `covered_frames` counts frames
+the emulator ran in the background during stalls.
+
+Check `longest_picture_gap_ms` and `picture_gaps_over_50_ms` alongside FPS to spot visible freezes.
+`pictures_not_ready` counts updates skipped while the GPU was busy.
+
+```powershell
+python tools/pacing-test.py --exe old/emugbds.exe --exe new/emugbds.exe --rom roms/Pokemon_Emerald.gba --stall 250 --json build/stalls.json
+```
+
+The pacing report records estimated performance-core frequency, background CPU load and battery
+power when available. See `host.samples` for the readings and `host.with_frames` for matching frame
+timings. Compare runs at similar clock speeds and background loads. Treat `mcycles_per_frame` as
+an estimate because other processes contribute to the clock reading and memory speed can vary
+independently. To check which counters your PC supports, run the sampler.
+
+```powershell
+python tools/cpu-sampler.py
+```
+
 Restoring a real save, on a copy: `emugbds_ui_tests --recover roms\Game.nds`. Memory after opening
 two games in turn many times: `emugbds_ui_tests --switch 200 roms\A.gba roms\B.nds`.
 

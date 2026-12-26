@@ -270,6 +270,9 @@ void Core::RenderScanline(uint32_t y) {
         affine_x_[i] += affine_parameter(i, 1u);
         affine_y_[i] += affine_parameter(i, 3u);
     }
+    if (unseen_) {
+        return; // the rest only makes pixels
+    }
 
     uint32_t* const dst = video_buffer_.data() + static_cast<size_t>(y) * kWidth;
     const uint32_t dispcnt = bus_.Io16(kDispCntAddress) & ~(static_cast<uint32_t>(hidden_layers_) << 8u);

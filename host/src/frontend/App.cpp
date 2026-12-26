@@ -4,6 +4,7 @@
 #include <cstdlib>
 #include <fstream>
 #include <random>
+#include <sstream>
 
 namespace emugbds::frontend {
 
@@ -44,14 +45,30 @@ bool App::Run(uint64_t& executed_frames, std::string& error) {
     if (!options_.frame_stats.empty()) {
         const auto parts = [](const FrameParts& p) {
             return "{\"ui\": " + std::to_string(p.ui) + ", \"emulate\": " + std::to_string(p.emulate) +
-                ", \"present\": " + std::to_string(p.present) + "}";
+                ", \"present\": " + std::to_string(p.present) + ", \"events\": " + std::to_string(p.events) +
+                ", \"swap\": " + std::to_string(p.swap) + ", \"on_cpu\": " + std::to_string(p.on_cpu) + "}";
         };
+        std::ostringstream slowest;
+        for (const FrameStats::SlowFrame& frame : frame_stats_.slowest()) {
+            if (frame.milliseconds > 0.0) {
+                slowest << (slowest.tellp() > 0 ? ", " : "") << "{\"at_s\": " << frame.at_seconds << ", \"clock\": " << std::to_string(frame.clock) << ", \"ms\": " << frame.milliseconds
+                    << ", \"parts\": " << parts(frame.parts) << "}";
+            }
+        }
+        std::ostringstream seconds;
+        for (const FrameStats::Second& second : frame_stats_.seconds()) {
+            seconds << (seconds.tellp() > 0 ? ", " : "") << "{\"begin\": " << std::to_string(second.begin) << ", \"end\": " << std::to_string(second.end)
+                << ", \"frames\": " << second.frames << ", \"worst_ms\": " << second.worst_ms << ", \"average_ms\": " << parts(second.sum.Per(second.frames)) << "}";
+        }
         const GLubyte* renderer = glGetString(GL_RENDERER);
         std::ofstream(options_.frame_stats) << "{\"frames\": " << frame_stats_.frames() << ", \"average_fps\": " << frame_stats_.average_fps()
             << ", \"low_1_percent_fps\": " << frame_stats_.low_fps(0.01) << ", \"worst_ms\": " << frame_stats_.worst_ms()
             << ", \"audio_underruns\": " << underruns_ << ", \"sound_slowed_frames\": " << slowed_chunks_ << ", \"pictures\": " << pictures_
             << ", \"pictures_left_out\": " << pictures_left_out_ << ", \"average_ms\": " << parts(frame_stats_.average_parts())
             << ", \"worst_frame_ms\": " << parts(frame_stats_.worst_parts())
+            << ", \"pictures_not_ready\": " << pictures_not_ready_
+            << ", \"longest_picture_gap_ms\": " << frame_stats_.longest_gap_ms() << ", \"picture_gaps_over_50_ms\": " << frame_stats_.long_gaps()
+            << ", \"covered_frames\": " << covered_ << ", \"slowest_frames\": [" << slowest.str() << "], \"seconds\": [" << seconds.str() << "]"
             << ", \"graphics\": \"" << (renderer != nullptr ? reinterpret_cast<const char*>(renderer) : "") << "\"}\n";
     }
     ShutdownSdl();
@@ -72,12 +89,27 @@ bool App::MayQuit() {
 }
 
 
+bool App::NextEvent(SDL_Event& event) {
+    const Away away(*this);
+    return SDL_PollEvent(&event) != 0;
+}
+
+
 void App::Frame() {
     const Clock::time_point frame_begin = Clock::now();
+    const CpuClock cpu_begin = ReadCpuClock();
+    const uint64_t covered_before = covered_;
+    if (ahead_) {
+        frame_begin_ = frame_begin.time_since_epoch().count();
+        cover_alarm_.Set(kFrameLate);
+    }
+    AskPads();
     SDL_Event event{};
-    while (SDL_PollEvent(&event) != 0) {
+    while (NextEvent(event)) {
         HandleEvent(event);
     }
+    parts_ = {};
+    parts_.events = std::chrono::duration<double, std::milli>(Clock::now() - frame_begin).count();
     if (quit_) {
         return;
     }
@@ -118,20 +150,31 @@ void App::Frame() {
     // Too slow for this PC just now: the game and its sound go on at full speed, and every other picture at
     // most is left out. The console never notices.
     unseen_ = even && behind_ && !unseen_;
+    if (even) {
+        if (ticked_) { // a stall this frame was covered: this is the frame after
+            next_frame_ += std::chrono::duration_cast<Clock::duration>(frame_time_);
+        }
+        ticked_ = true;
+    }
     if (emulate) {
-        session_->ds().SetUnseen(unseen_);
+        SetUnseen(unseen_);
         RunEmulation(frame_begin);
+    }
+    if (!even || hidden) {
+        shown_ = {};
     }
     const Clock::time_point present_begin = Clock::now();
     if (!hidden && unseen_) {
         ImGui::EndFrame();
         ++pictures_left_out_;
     } else if (!hidden) {
-        Render(UpdateTexture());
+        Render(UpdatePicture());
         pictures_ += even && presented_ >= present_begin ? 1u : 0u;
     }
     const Clock::time_point present_end = Clock::now();
-    if (even) {
+    const CpuClock cpu_end = ReadCpuClock();
+    const uint64_t covered = covered_ - covered_before;
+    if (even && covered == 0u) { // waiting is not work
         const double busy = std::chrono::duration<double>(present_end - frame_begin) / frame_time_;
         busy_ += (std::min(busy, 1.4) - busy_) * 0.05;
     }
@@ -143,13 +186,16 @@ void App::Frame() {
         played_ += std::min(1.0, std::chrono::duration<double>(now - frame_begin).count());
     }
     if (even && last_frame_ != Clock::time_point{}) {
-        const double ratio = std::chrono::duration<double>(now - last_frame_) / frame_time_;
+        const double ratio = std::chrono::duration<double>(now - last_frame_) / (frame_time_ * static_cast<double>(1u + covered));
         frame_ratio_ += (std::clamp(ratio, 0.5, 1.4) - frame_ratio_) * 0.05;
         using Milliseconds = std::chrono::duration<double, std::milli>;
-        const FrameParts parts{Milliseconds(emulate_begin - frame_begin).count(),
-            Milliseconds(present_begin - emulate_begin).count(), Milliseconds(present_end - present_begin).count()};
+        parts_.ui = Milliseconds(emulate_begin - frame_begin).count();
+        parts_.emulate = Milliseconds(present_begin - emulate_begin).count();
+        parts_.present = Milliseconds(present_end - present_begin).count();
+        parts_.on_cpu = OnCpu(cpu_begin, cpu_end) * Milliseconds(present_end - frame_begin).count();
         frame_stats_skip_ > 0u ? static_cast<void>(--frame_stats_skip_)
-                               : frame_stats_.Add(Milliseconds(now - last_frame_).count(), parts);
+                               : frame_stats_.Add(Milliseconds(now - last_frame_).count(), parts_,
+                                     std::chrono::duration<double>(now.time_since_epoch()).count());
     }
     last_frame_ = even ? now : Clock::time_point{};
     frame_ratio_ = even ? frame_ratio_ : 1.0;
@@ -187,6 +233,7 @@ void App::WaitWhileIdle() {
     }
     // SDL would look at the gamepad every millisecond. Stick movement does not count: a worn one never rests.
     while (SecondsSince(now) < seconds) {
+        AskPads();
         SDL_PumpEvents();
         SDL_FlushEvent(SDL_JOYAXISMOTION);
         SDL_FlushEvent(SDL_CONTROLLERAXISMOTION);
@@ -201,6 +248,7 @@ void App::WaitWhileIdle() {
 
 bool App::InitSdl(std::string& error) {
     SDL_SetHint(SDL_HINT_WINDOWS_DPI_AWARENESS, "permonitorv2"); // sharp at any scale: sizes here are real pixels
+    SDL_SetHint(SDL_HINT_AUTO_UPDATE_JOYSTICKS, "0"); // WatchPads does
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS) != 0) {
         error = std::string("SDL_Init failed: ") + SDL_GetError();
         return false;
@@ -225,6 +273,11 @@ bool App::InitSdl(std::string& error) {
     }
     SDL_GL_MakeCurrent(window_, gl_context_);
     SDL_GL_SetSwapInterval(0);
+    glClientWaitSync_ = reinterpret_cast<decltype(glClientWaitSync_)>(SDL_GL_GetProcAddress("glClientWaitSync"));
+    glDeleteSync_ = reinterpret_cast<decltype(glDeleteSync_)>(SDL_GL_GetProcAddress("glDeleteSync"));
+    if (glClientWaitSync_ != nullptr && glDeleteSync_ != nullptr) {
+        glFenceSync_ = reinterpret_cast<decltype(glFenceSync_)>(SDL_GL_GetProcAddress("glFenceSync"));
+    }
 
     texture_ = NewTexture();
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, static_cast<GLsizei>(texture_width_), static_cast<GLsizei>(texture_height_),
@@ -234,8 +287,8 @@ bool App::InitSdl(std::string& error) {
     ui_scale_ = DisplayScale();
 
     // Gamepads are optional; connected ones arrive as SDL_CONTROLLERDEVICEADDED events.
-    if (SDL_InitSubSystem(SDL_INIT_GAMECONTROLLER) != 0) {
-        std::cerr << "[gamepad] disabled: " << SDL_GetError() << "\n";
+    if (std::string problem; !StartPads(problem)) {
+        std::cerr << "[gamepad] disabled: " << problem << "\n";
     }
 
     IMGUI_CHECKVERSION();
@@ -270,6 +323,7 @@ bool App::InitSdl(std::string& error) {
     }
     greeting_ = std::random_device{}();
     WatchFileDrags(window_);
+    cover_thread_ = std::thread([this] { CoverStalls(); });
     return true;
 }
 
@@ -362,6 +416,10 @@ void App::PlaceWindow() {
 
 
 void App::ShutdownSdl() {
+    if (pad_) {
+        SDL_GameControllerClose(pad_);
+        pad_ = nullptr;
+    }
     if (imgui_ready_) {
         ImGui_ImplOpenGL3_Shutdown();
         ImGui_ImplSDL2_Shutdown();
@@ -376,10 +434,7 @@ void App::ShutdownSdl() {
         SDL_CloseAudioDevice(mic_device_);
         mic_device_ = 0;
     }
-    if (pad_) {
-        SDL_GameControllerClose(pad_);
-        pad_ = nullptr;
-    }
+    StopThreads(); // after ImGui, which holds gamepads of its own
     if (texture_ != 0u && gl_context_) {
         SDL_GL_MakeCurrent(window_, gl_context_);
         for (SlotView& slot : slots_) {
