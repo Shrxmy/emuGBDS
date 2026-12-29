@@ -964,6 +964,8 @@ void TestIndsRtcInterrupts(TestContext& t) {
         bus.io().AdvanceClock(261828u);
     };
     const auto start = [&]() {
+        write({0x46u, 0x00u}); // a reset leaves the interrupts on
+        status1();
         bus.io().Reset();
         emugbds::core::fixed_console_time = noon;
         arm7.Write16(0x04000134u, 0x8100u); // general-purpose mode, interrupt from SI
@@ -1062,6 +1064,27 @@ void TestIndsRtcInterrupts(TestContext& t) {
     t.Expect(emugbds::core::StateStream::Load(sync, waiting, error) && !low(), "the alarm is set: " + error);
     at(7200);
     t.Expect(raised() && low(), "and was missed while the emulator was closed");
+
+    // The battery keeps the chip going while the console is switched off and on.
+    start();
+    write({0x46u, 0x44u});
+    write({0x16u, 0x00u, 0xD2u, 0x81u}); // 12:01
+    write({0x56u, 0x00u, 0xD2u, 0x82u}); // 12:02
+    write({0x36u, 0x5Au});
+    write({0x76u, 0xA5u});
+    lines(0x76u); // switched off in the middle of a command
+    bus.io().Reset();
+    arm7.Write16(0x04000134u, 0x8100u);
+    t.Expect(transfer({0xC6u}, 1u)[0] == 0x44u && transfer({0x96u}, 3u) == Bytes{0x00u, 0xD2u, 0x81u} &&
+        transfer({0xD6u}, 3u) == Bytes{0x00u, 0xD2u, 0x82u}, "a console reset keeps the alarms");
+    t.Expect(transfer({0xB6u}, 1u)[0] == 0x5Au && transfer({0xF6u}, 1u)[0] == 0xA5u, "and the clock's other settings");
+    at(60);
+    t.Expect(raised() && low(), "the alarm still comes");
+    bus.io().Reset();
+    arm7.Write16(0x04000134u, 0x8100u);
+    t.Expect(low() && !raised() && status1() == 0x12u, "one that rang before the reset is still there to be read");
+    write({0x46u, 0x00u});
+    t.Expect(!low(), "and to be turned off");
     emugbds::core::fixed_console_time = 0;
 }
 

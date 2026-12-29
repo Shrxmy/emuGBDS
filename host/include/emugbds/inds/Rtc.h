@@ -5,7 +5,7 @@
 // accepted too. What a program sets, usually the console's own menu, goes to <firmware>.rtc (see core/SettableClock.h).
 // Its interrupts (alarms, minutes, frequencies) follow Seiko's S-35190A data sheet, "Interrupts". They pull /INT low, which is
 // the SI line of the ARM7's RCNT.
-// shortcut: they come on a grid of 1/128 s, and a console reset forgets them, though the battery would keep them.
+// shortcut: they come on a grid of 1/128 s, and are not in the .rtc file: closing the game forgets them, a console reset does not.
 
 #include "emugbds/core/SettableClock.h"
 
@@ -21,7 +21,7 @@ namespace emugbds::inds {
 class Rtc {
 public:
     void SyncState(core::StateStream& s);
-    void Reset() noexcept; // the battery keeps the clock itself
+    void Reset() noexcept; // the battery keeps the clock, its alarms and settings
     core::SettableClock& clock() noexcept { return clock_; }
     const core::SettableClock& clock() const noexcept { return clock_; }
     uint16_t Read() const noexcept;

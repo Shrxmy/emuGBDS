@@ -3,7 +3,6 @@
 #include "emugbds/core/StateStream.h"
 
 #include <algorithm>
-#include <utility>
 
 namespace emugbds::inds {
 namespace {
@@ -43,11 +42,18 @@ uint8_t ReverseBits(uint8_t value) noexcept {
 
 } // namespace
 
+// Only the console's side starts over. The chip runs on its battery, with its alarms and an /INT that may be low.
 void Rtc::Reset() noexcept {
-    core::SettableClock clock = std::move(clock_);
-    *this = Rtc{};
-    clock_ = std::move(clock);
-    status1_ = k24Hour;
+    lines_ = 0u;
+    data_out_ = false;
+    selected_ = false;
+    bit_index_ = 0u;
+    byte_index_ = 0u;
+    shift_ = 0u;
+    register_ = Register::None;
+    reading_ = false;
+    fell_ = false;
+    status1_ |= k24Hour; // as the firmware leaves it
 }
 
 
