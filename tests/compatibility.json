@@ -6,7 +6,7 @@
     "sha256": "f1200d19771b366b6ead15dec0eee4a7785b538d894c069c36f7592321ee799b",
     "status": "In-game",
     "build": "0.6.0 in development",
-    "date": "2026-12-28",
+    "date": "2026-12-29",
     "evidence": "Script: new game, settings, all of Lyn's prologue (two fights with the right damage shown, an item, the gate), saving in the game, console off and on, chapter 1 from that save.",
     "limits": "The prologue and the start of chapter 1 only. Later chapters, link play and sound were not checked.",
     "pictures": {
@@ -30,8 +30,8 @@
     "system": "GBA",
     "sha256": "a9dec84dfe7f62ab2220bafaef7479da0929d066ece16a6885f6226db19085af",
     "status": "In-game",
-    "build": "0.5.1 emulation",
-    "date": "2026-12-28",
+    "build": "0.6.0 in development",
+    "date": "2026-12-29",
     "evidence": "Script: new game, name, the truck, the new house, walking, saving in the game, console off and on, Continue.",
     "limits": "The first minutes only. Battles, the clock's events, link play and sound were not checked.",
     "pictures": {
@@ -51,7 +51,7 @@
     "sha256": "734c95b1abecd41e997136e118b417443cb32bee32237dc210d80a65ca35a87c",
     "status": "In-game",
     "build": "0.6.0 in development",
-    "date": "2026-12-27",
+    "date": "2026-12-29",
     "evidence": "Script: new game, prologue 1, moving Marth, ending turns, suspending, console off and on, resuming the map. Then with the pen only: moving, waiting, and a fight won with the damage the forecast shows.",
     "limits": "Four turns and one fight of the first map. Chapter saves, wireless and sound were not checked.",
     "pictures": {
@@ -75,7 +75,7 @@
     "sha256": "2e40416b8e8183d936084c7be0adeaab4fa3f786a68f90d7291ab77d340f0c1d",
     "status": "In-game",
     "build": "0.6.0 in development",
-    "date": "2026-12-28",
+    "date": "2026-12-29",
     "evidence": "Script: new game, the 3D town and room, choosing Tepig, the first two battles won, a save from the touch menu, console off and on, Continue, walking in the room.",
     "limits": "The first room only. Walking outside, wireless and sound were not checked. The fights turn on the console's timing, so a timing fix can change how they go.",
     "pictures": {
@@ -98,8 +98,8 @@
     "system": "DS",
     "sha256": "df72364a1d6aa034c227b3b7a73e4e5c1107f3437d9d1833e72db99c31266c4a",
     "status": "In-game",
-    "build": "0.5.1 emulation",
-    "date": "2026-12-27",
+    "build": "0.6.0 in development",
+    "date": "2026-12-29",
     "evidence": "Script: new game, names, story and a choice, the mail, picking places and actions on the map.",
     "limits": "No battle was reached, which is most of the game. Saving in the game, touch control and sound were not checked.",
     "pictures": {
@@ -493,8 +493,8 @@
     "test_rom": true,
     "sha256": "9f08d807c03ef296d38ef73e9b827a3d8c77cead9ced44b07d64c10f5f7d0746",
     "status": "Verified",
-    "build": "0.5.1 emulation",
-    "date": "2026-12-27",
+    "build": "0.6.0 in development",
+    "date": "2026-12-29",
     "evidence": "Script: all 8 result pages (ARM and Thumb ALU, load/store, block transfer) say OK on every line.",
     "limits": "Instruction results only, not their timing.",
     "pictures": {
@@ -516,7 +516,7 @@
     "sha256": "f905e16510b00500d432b62dbfafc33e9a7179187475981fe74d9e691a96069a",
     "status": "Verified",
     "build": "0.6.0 in development",
-    "date": "2026-12-27",
+    "date": "2026-12-29",
     "evidence": "Script: all 23 tests that judge themselves (ARMv4, ARMv5, IPC, math unit, WRAM, VRAM, TCM) say OK.",
     "limits": "Its two initial-state pages only list values. The TCM places and sizes, IPC and interrupt values are what the hardware documentation says or plain zeros; nobody compared the rest, such as the ITCM enable bit (CP15 control 52078h), with a console. The ROM calls itself unfinished.",
     "pictures": {
