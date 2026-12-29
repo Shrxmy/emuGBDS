@@ -1,17 +1,19 @@
 #include "emugbds/ingba/MemoryBus.h"
 #include "emugbds/arm/ArmCpu.h"
 #include "emugbds/core/StateStream.h"
+#include "emugbds/ingba/Core.h"
 #include "emugbds/ingba/MemoryConstants.h"
 #include "emugbds/ingba/VideoConstants.h"
 
 #include <algorithm>
 #include <cstring>
+#include <initializer_list>
 #include <limits>
 
 namespace emugbds::ingba {
 namespace {
 
-// Timer prescalers 1/64/256/1024 as shifts; timers advance once per CPU step.
+// Timer prescalers 1/64/256/1024 as shifts.
 constexpr std::array<uint32_t, 4u> kPrescalerShifts = {0u, 6u, 8u, 10u};
 
 // Runs from the clock, not from the timer below. Timer 0 has none below, so its count-up bit does nothing (GBATEK).
@@ -71,10 +73,16 @@ constexpr std::array<uint16_t, 0x200u> BuildIoReadMask() {
 }
 constexpr std::array<uint16_t, 0x200u> kIoReadMask = BuildIoReadMask();
 constexpr uint16_t kKeypadInterrupt = 1u << 12;
+constexpr uint32_t kInterruptDelay = 3u; // from a flag in IF to the CPU's interrupt line
+constexpr uint32_t kTimerWriteDelay = 1u; // nba-emu hw-test timer/start-stop and timer/reload
+constexpr uint32_t kTimerStartDelay = 2u;
 
-// Without a BIOS file, calls are emulated in Core and interrupts run this: the IRQ entry and exit
+// Without a BIOS file, most calls are emulated in Core and interrupts run this: the IRQ entry and exit
 // that GBATEK documents ("BIOS Interrupt handling"), at its real addresses, so the handler sees the
 // usual registers and stack and protected reads return the usual opcodes.
+// The two copy calls run here too. A big one takes many lines on a console, interrupts and H-Blank DMA cut into it, and
+// games count on that. mGBA's built-in BIOS does it this way as well; the code is our own, timed against a real BIOS.
+// A save state may be in the middle of this: code that is here must stay at its address. Add behind it.
 std::vector<uint8_t> HleBiosImage() {
     std::vector<uint8_t> image(kBiosSize, 0u);
     const auto word = [&image](uint32_t address, uint32_t value) { std::memcpy(&image[address], &value, sizeof(value)); };
@@ -86,6 +94,133 @@ std::vector<uint8_t> HleBiosImage() {
     word(0x138u, 0xE8BD500Fu); // ldmfd  r13!,r0-r3,r12,r14
     word(0x13Cu, 0xE25EF004u); // subs   r15,r14,4h
     word(0x144u, 0xE55EC002u); // only ever prefetched: what BIOS reads return after an interrupt
+    const auto code = [&word](uint32_t address, std::initializer_list<uint32_t> opcodes) {
+        for (const uint32_t opcode : opcodes) {
+            word(address, opcode);
+            address += 4u;
+        }
+    };
+    // Core::RunInBios comes here in supervisor mode with r11, r12 and r14 on the stack, and in r12 what to do.
+    code(kHleCallAddress, {
+        0xE14FB000u, // mrs    r11,spsr
+        0xE92D0800u, // stmfd  r13!,{r11}
+        0xE20BB080u, // and    r11,r11,80h
+        0xE38BB01Fu, // orr    r11,r11,1Fh
+        0xE121F00Bu, // msr    cpsr_c,r11       ; system mode, interrupts as the caller had them
+        0xE92D4004u, // stmfd  r13!,{r2,r14}
+        0xEB000060u, // bl     2F4h
+        0xE8BD4004u, // ldmfd  r13!,{r2,r14}
+        0xE3A0C0D3u, // mov    r12,0D3h
+        0xE121F00Cu, // msr    cpsr_c,r12
+        0xE8BD0800u, // ldmfd  r13!,{r11}
+        0xE16FF00Bu, // msr    spsr,r11
+        0xE8BD5800u, // ldmfd  r13!,{r11,r12,r14}
+        0xE1B0F00Eu, // movs   r15,r14          ; at 188h, as in a real one
+    });
+    word(0x190u, 0xE3A02004u); // only ever prefetched: what BIOS reads return after a call
+    code(0x200u, {
+        0xE35C0000u, // cmp    r12,0
+        0xCA000037u, // bgt    wait
+        0xE1A03582u, // mov    r3,r2,lsl 11     ; the count, on top
+        0xBA000020u, // blt    fast
+        0xE3120301u, // tst    r2,4000000h
+        0x1A000010u, // bne    words
+        0xE3A0B000u, // mov    r11,0            ; CpuSet leaves r0 and r1 alone for halfwords only
+        0xE3120401u, // tst    r2,1000000h
+        0x1A000006u, // bne    fill16
+        0xE190C0BBu, // ldrh   r12,[r0,r11]     ; copy16
+        0xE181C0BBu, // strh   r12,[r1,r11]
+        0xE28BB002u, // add    r11,r11,2
+        0xE2433B02u, // sub    r3,r3,800h
+        0xE3530000u, // cmp    r3,0
+        0x1AFFFFF9u, // bne    copy16
+        0xE12FFF1Eu, // bx     r14
+        0xE1D0C0B0u, // ldrh   r12,[r0]         ; fill16
+        0xE181C0BBu, // strh   r12,[r1,r11]
+        0xE28BB002u, // add    r11,r11,2
+        0xE2433B02u, // sub    r3,r3,800h
+        0xE3530000u, // cmp    r3,0
+        0x1AFFFFFAu, // bne    fill16+4
+        0xE12FFF1Eu, // bx     r14
+        0xE3120401u, // tst    r2,1000000h      ; words
+        0x1A000005u, // bne    fill32
+        0xE8B01000u, // ldmia  r0!,{r12}        ; copy32
+        0xE8A11000u, // stmia  r1!,{r12}
+        0xE2433B02u, // sub    r3,r3,800h
+        0xE3530000u, // cmp    r3,0
+        0x1AFFFFFAu, // bne    copy32
+        0xE12FFF1Eu, // bx     r14
+        0xE590C000u, // ldr    r12,[r0]         ; fill32
+        0xE8A11000u, // stmia  r1!,{r12}
+        0xE2433B02u, // sub    r3,r3,800h
+        0xE3530000u, // cmp    r3,0
+        0x1AFFFFFBu, // bne    fill32+4
+        0xE12FFF1Eu, // bx     r14
+        0xE92D07F0u, // stmfd  r13!,{r4-r10}    ; fast: 8 words at a time
+        0xE3120401u, // tst    r2,1000000h
+        0x1A000004u, // bne    fastfill
+        0xE8B017F0u, // ldmia  r0!,{r4-r10,r12} ; fastcopy
+        0xE8A117F0u, // stmia  r1!,{r4-r10,r12}
+        0xE2533901u, // subs   r3,r3,4000h
+        0x8AFFFFFBu, // bhi    fastcopy
+        0xEA00000Au, // b      done
+        0xE5904000u, // ldr    r4,[r0]          ; fastfill
+        0xE1A05004u, // mov    r5,r4
+        0xE1A06004u, // mov    r6,r4
+        0xE1A07004u, // mov    r7,r4
+        0xE1A08004u, // mov    r8,r4
+        0xE1A09004u, // mov    r9,r4
+        0xE1A0A004u, // mov    r10,r4
+        0xE1A0C004u, // mov    r12,r4
+        0xE8A117F0u, // stmia  r1!,{r4-r10,r12}
+        0xE2533901u, // subs   r3,r3,4000h
+        0x8AFFFFFCu, // bhi    fastfill+20h
+        0xE8BD07F0u, // ldmfd  r13!,{r4-r10}    ; done
+        0xE12FFF1Eu, // bx     r14
+        0xE25CC001u, // subs   r12,r12,1        ; wait
+        0x1AFFFFFDu, // bne    wait
+        0xE12FFF1Eu, // bx     r14
+    });
+    // How long a console's BIOS takes to get to the first word of a copy, longer than ours.
+    code(0x2F4u, {
+        0xE35C0000u, // cmp    r12,0
+        0xCAFFFFC0u, // bgt    200h
+        0xA3A0300Bu, // movge  r3,0Bh           ; CpuSet
+        0xB3A03006u, // movlt  r3,6             ; CpuFastSet
+        0xE2533001u, // subs   r3,r3,1
+        0x1AFFFFFDu, // bne    .-4
+        0xEAFFFFBBu, // b      200h
+    });
+    word(kHleMusicPlayerAddress, 0x4770DF20u); // Thumb: swi 20h / bx r14
+    // IntrWait as GBATEK describes it, entered and left like the calls above. It sleeps at least once unless r0 says
+    // that an old flag will do.
+    code(kHleIntrWaitAddress, {
+        0xE14FB000u, // mrs    r11,spsr
+        0xE92D0800u, // stmfd  r13!,{r11}
+        0xE20BB080u, // and    r11,r11,80h
+        0xE38BB01Fu, // orr    r11,r11,1Fh
+        0xE121F00Bu, // msr    cpsr_c,r11
+        0xE92D4004u, // stmfd  r13!,{r2,r14}
+        0xE3A0C301u, // mov    r12,4000000h
+        0xEB000008u, // bl     check
+        0x0A000001u, // beq    halt
+        0xE3100001u, // tst    r0,1
+        0x0A000003u, // beq    done
+        0xE5CCC301u, // strb   r12,[r12,301h]   ; halt: HALTCNT
+        0xEAFFFFFFu, // b      .+4              ; a console's BIOS takes 3 cycles longer
+        0xEB000002u, // bl     check
+        0x0AFFFFFBu, // beq    halt
+        0xE3A0EF5Cu, // mov    r14,170h         ; done: the way out is the one above
+        0xE12FFF1Eu, // bx     r14
+        0xE5CCC208u, // strb   r12,[r12,208h]   ; check: IME off, or the handler could add a flag in between
+        0xE15C20B8u, // ldrh   r2,[r12,-8h]     ; the flags at 3007FF8h, which IWRAM repeats here
+        0xE1120001u, // tst    r2,r1
+        0x11C22001u, // bicne  r2,r2,r1
+        0x114C20B8u, // strneh r2,[r12,-8h]
+        0xE3A02001u, // mov    r2,1
+        0xE5CC2208u, // strb   r2,[r12,208h]
+        0xE12FFF1Eu, // bx     r14
+    });
     return image;
 }
 
@@ -93,7 +228,7 @@ std::vector<uint8_t> HleBiosImage() {
 
 bool MemoryBus::LoadBios(const std::filesystem::path& bios_path, std::string& error) {
     std::vector<uint8_t> bios_image;
-    if (!core::ReadWholeFile(bios_path, bios_image, error)) {
+    if (!core::ReadWholeFile(bios_path, bios_image, error, 1u, core::kMaxBiosSize)) {
         return false;
     }
     if (bios_image.size() != kBiosSize) {
@@ -101,8 +236,8 @@ bool MemoryBus::LoadBios(const std::filesystem::path& bios_path, std::string& er
         return false;
     }
 
-    bios_ = std::move(bios_image);
-    bios_loaded_ = true;
+    bios_file_ = std::move(bios_image);
+    UseBiosFile(true);
     if (ewram_.empty()) {
         ewram_.assign(kEwramSize, 0);
     }
@@ -111,6 +246,12 @@ bool MemoryBus::LoadBios(const std::filesystem::path& bios_path, std::string& er
     }
     RefreshFastPages();
     return true;
+}
+
+
+void MemoryBus::UseBiosFile(bool use) {
+    bios_loaded_ = use && !bios_file_.empty();
+    bios_ = bios_loaded_ ? bios_file_ : HleBiosImage();
 }
 
 
@@ -129,13 +270,16 @@ bool MemoryBus::LoadRom(const std::filesystem::path& rom_path, std::string& erro
     backup_ = std::move(backup);
     rom_image.ReleasePages(); // looking for the save chip read all of it
     rom_ = std::move(rom_image);
-    rtc_.Reset();
+    rtc_.Load(save_path.replace_extension(".rtc"));
+    solar_ = {};
+    gyro_ = {};
+    tilt_ = {};
     gpio_data_ = 0u;
     gpio_direction_ = 0u;
     gpio_control_ = 0u;
     apu_.Reset();
-    pending_timer_cycles_ = 0u;
-    RefreshTimerOverflow();
+    timers_synced_ = now_;
+    RefreshTimerEvent();
     if (ewram_.empty()) {
         ewram_.assign(kEwramSize, 0);
     }
@@ -203,7 +347,11 @@ void MemoryBus::SetLcdStatus(uint16_t vcount, bool vblank, bool hblank, bool vco
 
 
 uint32_t MemoryBus::OpenBus() const {
-    return open_bus_cpu_ != nullptr ? open_bus_cpu_->PrefetchedOpcode() : 0u;
+    CatchUp();
+    if (dma_drives_bus_) {
+        return dma_latch_[dma_last_ & 3u];
+    }
+    return cpu_ != nullptr ? cpu_->PrefetchedOpcode() : 0u;
 }
 
 
@@ -282,7 +430,7 @@ void MemoryBus::IncrementTimer(uint32_t timer, uint32_t increments) noexcept {
         remaining -= until_overflow;
         timer_counters_[timer] = timer_reload_[timer];
         if ((timer_control_[timer] & 0x0040u) != 0u) {
-            SetInterruptRequest(static_cast<uint16_t>(1u << (3u + timer)));
+            SetInterruptRequest(static_cast<uint16_t>(1u << (3u + timer)), timers_synced_ + 1u);
         }
         if (timer < 2u) {
             const uint32_t refill = apu_.OnTimerOverflow(timer, ReadIo16Direct(kSoundCntHAddress));
@@ -299,49 +447,106 @@ void MemoryBus::IncrementTimer(uint32_t timer, uint32_t increments) noexcept {
     }
 }
 
-void MemoryBus::FlushTimersImpl() {
-    const uint32_t cycles = pending_timer_cycles_;
-    pending_timer_cycles_ = 0u;
-    if (cycles != 0u) {
-        AdvanceTimersNow(cycles);
+void MemoryBus::CatchUp() const {
+    if (cpu_ == nullptr) {
+        return;
+    }
+    auto& self = const_cast<MemoryBus&>(*this);
+    if (const uint32_t cycles = cpu_->TakeCyclesBeforeAccess()) {
+        self.dma_drives_bus_ = false;
+        self.Elapse(cycles);
+        if (dma_ready_ != 0u && !dma_running_) {
+            self.RunDma();
+        }
     }
 }
 
-void MemoryBus::AdvanceTimers(uint32_t cycles) {
-    const uint32_t total = pending_timer_cycles_ + cycles;
-    pending_timer_cycles_ = 0u;
-    if (total != 0u) {
-        AdvanceTimersNow(total);
+
+void MemoryBus::RunEvents() {
+    const uint64_t end = now_;
+    while (next_event_ <= end) {
+        now_ = next_event_;
+        if (now_ >= lcd_event_) {
+            core_->OnLcdEvent();
+        }
+        if (now_ >= timer_event_) {
+            SyncTimers(now_);
+        }
+        if (now_ >= dma_event_) {
+            for (uint32_t channel = 0u; channel < dma_due_.size(); ++channel) {
+                if (now_ >= dma_due_[channel]) {
+                    dma_due_[channel] = kNever;
+                    dma_ready_ = static_cast<uint8_t>(dma_ready_ | (1u << channel));
+                    attention_ = true;
+                }
+            }
+            RefreshDmaEvent();
+        }
+        if (now_ >= interrupt_changes_[0]) {
+            std::copy(interrupt_changes_.begin() + 1, interrupt_changes_.end(), interrupt_changes_.begin());
+            interrupt_changes_.back() = kNever;
+            interrupt_line_ = !interrupt_line_;
+            attention_ = true;
+        }
+        RefreshNextEvent();
     }
+    now_ = end;
 }
 
-void MemoryBus::AdvanceTimersNow(uint32_t cycles) {
-    // An instruction can run past an overflow: stop there, so that sound samples after it have the new FIFO byte.
-    while (cycles > cycles_to_next_timer_overflow_) {
-        const uint32_t first = cycles_to_next_timer_overflow_;
+
+void MemoryBus::RefreshNextEvent() noexcept {
+    next_event_ = std::min({lcd_event_, timer_event_, dma_event_, interrupt_changes_[0]});
+}
+
+
+// Every change reaches the CPU, also one that is taken back before the first has arrived (hw-test irq/cancel-irq-*).
+void MemoryBus::RefreshInterruptLine(uint64_t time) noexcept {
+    const bool requested = PendingInterrupts() != 0u;
+    attention_ = true; // a halted CPU wakes up without IME
+    if (requested == interrupt_requested_) {
+        return;
+    }
+    interrupt_requested_ = requested;
+    const auto free = std::find(interrupt_changes_.begin(), interrupt_changes_.end(), kNever);
+    if (free != interrupt_changes_.end()) {
+        *free = time + kInterruptDelay;
+    } else {
+        interrupt_changes_.back() = kNever; // it cannot follow, and these two cancel out
+    }
+    RefreshNextEvent();
+}
+
+
+void MemoryBus::SyncTimers(uint64_t time) {
+    if (time <= timers_synced_) {
+        return;
+    }
+    auto cycles = static_cast<uint32_t>(time - timers_synced_);
+    // Stop at every overflow, so that sound samples after it have the new FIFO byte.
+    for (uint32_t first = ComputeCyclesUntilTimerOverflow(); cycles > first; first = ComputeCyclesUntilTimerOverflow()) {
         StepTimers(first);
         cycles -= first;
     }
     StepTimers(cycles);
+    RefreshTimerEvent();
 }
 
 // `cycles` do not go past an overflow, so the FIFO output levels are constant across them.
 void MemoryBus::StepTimers(uint32_t cycles) {
     apu_.Advance(cycles, ReadIo16Direct(kSoundCntLAddress), ReadIo16Direct(kSoundCntHAddress),
         ReadIo16Direct(kSoundCntXAddress), Io16(kSoundBiasAddress));
+    const uint64_t from = timers_synced_;
+    timers_synced_ += cycles;
     for (uint32_t timer = 0u; timer < timer_counters_.size(); ++timer) {
         const uint16_t control = timer_control_[timer];
         if (!CountsCycles(timer, control)) {
             continue;
         }
 
+        // One divider serves all timers and never restarts.
         const uint32_t shift = kPrescalerShifts[control & 0x3u];
-        const uint64_t accumulated = static_cast<uint64_t>(timer_prescaler_phase_[timer]) + cycles;
-        const uint32_t increments = static_cast<uint32_t>(accumulated >> shift);
-        timer_prescaler_phase_[timer] = static_cast<uint32_t>(accumulated & ((1u << shift) - 1u));
-        IncrementTimer(timer, increments);
+        IncrementTimer(timer, static_cast<uint32_t>((timers_synced_ >> shift) - (from >> shift)));
     }
-    RefreshTimerOverflow();
 }
 
 // Cascaded timers only tick when a lower timer overflows, so the earliest
@@ -353,185 +558,26 @@ uint32_t MemoryBus::ComputeCyclesUntilTimerOverflow() const noexcept {
         if (!CountsCycles(timer, control)) {
             continue;
         }
+        const uint32_t shift = kPrescalerShifts[control & 0x3u];
         const uint32_t ticks = 0x10000u - timer_counters_[timer];
-        const uint32_t cycles = (ticks << kPrescalerShifts[control & 0x3u]) - timer_prescaler_phase_[timer];
+        const uint32_t cycles = (ticks << shift) - static_cast<uint32_t>(timers_synced_ & ((1u << shift) - 1u));
         earliest = std::min(earliest, cycles);
     }
     return earliest;
 }
 
-uint32_t MemoryBus::CyclesUntilTimerOverflow() const noexcept {
-    FlushTimers();
-    return cycles_to_next_timer_overflow_;
-}
-
-void MemoryBus::TryStartImmediateDma(uint32_t control_high_address, uint8_t previous_control_high) {
-    for (uint32_t channel = 0; channel < kDmaControlHighByteAddresses.size(); ++channel) {
-        if (kDmaControlHighByteAddresses[channel] != control_high_address) {
-            continue;
-        }
-        const uint32_t base = kDmaBaseAddresses[channel];
-        const uint16_t control = ReadIo16Direct(base + 10u);
-        if ((control & kDmaEnableBit) == 0u || (previous_control_high & 0x80u) != 0u) {
-            return; // Only an enable edge (0 -> 1) starts a channel.
-        }
-        // The hardware copies SAD/DAD/CNT_L into internal counters and never writes them back,
-        // so sound engines can restart a buffer just by toggling the enable bit.
-        // Only DMA1-3 can read the cartridge and only DMA3 can write to it: the others lack address bit 27.
-        dma_source_[channel] = ReadIo32Direct(base + 0u) & (channel == 0u ? 0x07FFFFFFu : 0x0FFFFFFFu);
-        dma_destination_[channel] = ReadIo32Direct(base + 4u) & (channel == 3u ? 0x0FFFFFFFu : 0x07FFFFFFu);
-        dma_count_[channel] = ReadIo16Direct(base + 8u);
-        if ((control & kDmaStartTimingMask) != 0u) {
-            return;
-        }
-        ExecuteDmaTransfer(channel, false);
-        return;
-    }
+void MemoryBus::RefreshTimerEvent() noexcept {
+    const uint32_t cycles = ComputeCyclesUntilTimerOverflow();
+    timer_event_ = cycles == std::numeric_limits<uint32_t>::max() ? kNever : timers_synced_ + cycles;
+    RefreshNextEvent();
 }
 
 
-void MemoryBus::TriggerDmaTiming(uint32_t timing_code) {
-    for (uint32_t channel = 0; channel < kDmaBaseAddresses.size(); ++channel) {
-        const uint32_t control_address = kDmaBaseAddresses[channel] + 10u;
-        const uint16_t control = ReadIo16Direct(control_address);
-        if ((control & kDmaEnableBit) == 0u) {
-            continue;
-        }
-        const uint32_t start_timing = (control >> 12u) & 0x3u;
-        if (start_timing != timing_code || (timing_code == 0x3u && channel != 3u)) {
-            continue;
-        }
-        ExecuteDmaTransfer(channel, true);
-    }
-}
-
-
-void MemoryBus::StopVideoCaptureDma() noexcept {
-    const uint32_t control_address = kDmaBaseAddresses[3] + 10u;
-    const uint16_t control = ReadIo16Direct(control_address);
-    if ((control & kDmaStartTimingMask) == kDmaStartTimingMask) {
-        WriteIo16Direct(control_address, static_cast<uint16_t>(control & ~kDmaEnableBit));
-    }
-}
-
-
-// DMA1/DMA2 in "special" timing serve whichever FIFO their destination names.
-void MemoryBus::RequestSoundDma(uint32_t fifo) {
-    const uint32_t fifo_address = fifo == 0u ? kFifoAAddress : kFifoBAddress;
-    for (uint32_t channel = 1u; channel <= 2u; ++channel) {
-        const uint32_t base = kDmaBaseAddresses[channel];
-        const uint16_t control = ReadIo16Direct(base + 10u);
-        if ((control & kDmaEnableBit) != 0u && ((control >> 12u) & 0x3u) == 0x3u &&
-            dma_destination_[channel] == fifo_address) { // FIFO mode never moves the latched destination.
-            ExecuteDmaTransfer(channel, true);
-            return;
-        }
-    }
-}
-
-
-void MemoryBus::SetInterruptRequest(uint16_t flags) noexcept {
+void MemoryBus::SetInterruptRequest(uint16_t flags, uint64_t time) noexcept {
     const uint16_t current = ReadIo16Direct(kInterruptFlagAddress);
     WriteIo16Direct(kInterruptFlagAddress, static_cast<uint16_t>(current | flags));
+    RefreshInterruptLine(time);
 }
-
-void MemoryBus::AcknowledgeInterruptFlags(uint16_t flags) noexcept {
-    const uint16_t current = ReadIo16Direct(kInterruptFlagAddress);
-    WriteIo16Direct(kInterruptFlagAddress, static_cast<uint16_t>(current & ~flags));
-}
-
-
-void MemoryBus::ExecuteDmaTransfer(uint32_t channel, bool timed_trigger) {
-    if (channel >= kDmaBaseAddresses.size()) {
-        return;
-    }
-
-    const uint32_t base = kDmaBaseAddresses[channel];
-    uint32_t source = dma_source_[channel];
-    uint32_t destination = dma_destination_[channel];
-
-    const uint32_t count = dma_count_[channel] & (channel == 3u ? 0xFFFFu : 0x3FFFu);
-    uint16_t control = ReadIo16Direct(base + 10u);
-
-    // Sound FIFO mode always moves 4 words to a fixed destination, ignoring count and width.
-    const bool fifo_mode = timed_trigger && (channel == 1u || channel == 2u) &&
-        ((control >> 12u) & 0x3u) == 0x3u;
-    const bool word_transfer = fifo_mode || (control & kDmaTransfer32Bit) != 0u;
-    const uint32_t unit_size = word_transfer ? 4u : 2u;
-    uint32_t units = fifo_mode ? 4u : count;
-    if (units == 0u) {
-        units = (channel == 3u) ? 0x10000u : 0x4000u;
-    }
-
-    const uint32_t destination_control = (control >> 5u) & 0x3u;
-    const uint32_t source_control = (control >> 7u) & 0x3u;
-    const bool destination_reload = destination_control == 0x3u;
-
-    auto compute_delta = [&](uint32_t mode, bool source_mode) -> int32_t {
-        switch (mode) {
-        case 0x0u:
-            return static_cast<int32_t>(unit_size);
-        case 0x1u:
-            return -static_cast<int32_t>(unit_size);
-        case 0x2u:
-            return 0;
-        case 0x3u:
-            if (source_mode) {
-                return static_cast<int32_t>(unit_size);
-            }
-            return static_cast<int32_t>(unit_size);
-        default:
-            return static_cast<int32_t>(unit_size);
-        }
-    };
-
-    if (channel == 3u && InEepromWindow(destination)) {
-        backup_.BeginEepromStream(units); // the chip decodes the command once all its bits arrive
-    }
-    // GBATEK "Transfer Rate/Timing": 2N+2(n-1)S+xI, x = 2, or 4 when both ends are in the cartridge.
-    // shortcut: the data moves at once and the time passes afterwards, so a higher-priority channel
-    // cannot cut into a running transfer; nothing but another DMA could tell.
-    const auto& source_cost = access_times_.cost[(source >> 24u) & 15u][0];
-    const auto& destination_cost = access_times_.cost[(destination >> 24u) & 15u][0];
-    const auto in_cartridge = [](uint32_t address) { return address >= kRomBase; };
-    dma_cycles_ += source_cost[0][word_transfer] + destination_cost[0][word_transfer] +
-        (units - 1u) * (source_cost[1][word_transfer] + destination_cost[1][word_transfer]) +
-        (in_cartridge(source) && in_cartridge(destination) ? 4u : 2u);
-    const int32_t source_delta = compute_delta(source_control, true);
-    const int32_t destination_delta = fifo_mode ? 0 : compute_delta(destination_control, false);
-
-    for (uint32_t unit = 0u; unit < units; ++unit) {
-        if (word_transfer) {
-            const uint32_t value = Read32(source & ~3u);
-            Write32(destination & ~3u, value);
-        } else {
-            const uint16_t value = Read16(source & ~1u);
-            Write16(destination & ~1u, value);
-        }
-
-        source = static_cast<uint32_t>(static_cast<int64_t>(source) + source_delta);
-        destination = static_cast<uint32_t>(static_cast<int64_t>(destination) + destination_delta);
-    }
-
-    // Repeats reload CNT_L, and DAD only in increment/reload mode.
-    const bool repeat = (control & kDmaRepeatBit) != 0u;
-    dma_source_[channel] = source;
-    dma_destination_[channel] = (destination_reload && repeat) ? ReadIo32Direct(base + 4u) : destination;
-    if (repeat) {
-        dma_count_[channel] = ReadIo16Direct(base + 8u);
-    }
-    if ((control & kDmaIrqBit) != 0u) {
-        SetInterruptRequest(static_cast<uint16_t>(1u << (8u + channel)));
-    }
-
-    const bool keep_enabled = timed_trigger && (control & kDmaRepeatBit) != 0u &&
-        ((control & kDmaStartTimingMask) != 0u);
-    if (!keep_enabled) {
-        control = static_cast<uint16_t>(control & ~kDmaEnableBit);
-    }
-    WriteIo16Direct(base + 10u, control);
-}
-
 
 uint8_t MemoryBus::Read8(uint32_t address) const {
     if ((address >> 28u) == 0u) {
@@ -539,13 +585,6 @@ uint8_t MemoryBus::Read8(uint32_t address) const {
             if ((gpio_control_ & 1u) == 0u || static_cast<uint32_t>(address - 0x080000C0u) >= 0x10u) {
                 return page[address & arm::FastMemory::kPageMask];
             }
-        }
-        const uint32_t region = address >> 24u;
-        if (region == 0x05u) {
-            return palette_[address & (kPaletteSize - 1u)];
-        }
-        if (region == 0x07u) {
-            return oam_[address & (kOamSize - 1u)];
         }
     }
     return Read8Slow(address);
@@ -575,7 +614,8 @@ uint8_t MemoryBus::Read8Slow(uint32_t address) const {
         }
         const uint8_t read_mask = static_cast<uint8_t>(kIoReadMask[offset >> 1u] >> ((offset & 1u) * 8u));
         if (offset >= 0x100u && offset < 0x110u) {
-            FlushTimers();
+            CatchUp();
+            SyncTimers();
             const uint32_t timer = (offset - 0x100u) >> 2u;
             const uint32_t byte_in_register = offset & 0x3u;
             if (byte_in_register < 2u) {
@@ -607,20 +647,26 @@ uint8_t MemoryBus::Read8Slow(uint32_t address) const {
             return static_cast<uint8_t>(io_[offset] & kPsgReadMask[address - kPsgFirstAddress]);
         }
         if (address == kSoundCntXAddress) {
-            FlushTimers();
+            CatchUp();
+            SyncTimers();
             return static_cast<uint8_t>((io_[offset] & 0x80u) | apu_.active_channels());
         }
         if (address >= kWaveRamAddress && address < kWaveRamAddress + 16u) {
-            FlushTimers();
+            CatchUp();
+            SyncTimers();
             return apu_.ReadWave(address - kWaveRamAddress);
         }
+        CatchUp();
         return static_cast<uint8_t>(io_[offset] & read_mask);
     }
     case 0x05u:
+        WaitForVideo(address, 1u);
         return palette_[address & (kPaletteSize - 1u)];
     case 0x06u:
-        return vram_[NormalizeVramOffset(address)];
+        WaitForVideo(address, 1u);
+        return VramAnswers(address) ? vram_[NormalizeVramOffset(address)] : uint8_t{0u};
     case 0x07u:
+        WaitForVideo(address, 1u);
         return oam_[address & (kOamSize - 1u)];
     case 0x08u: case 0x09u: case 0x0Au: case 0x0Bu: case 0x0Cu: case 0x0Du:
         if (InEepromWindow(address)) {
@@ -632,6 +678,9 @@ uint8_t MemoryBus::Read8Slow(uint32_t address) const {
         return ReadRom(address);
     case 0x0Eu:
     case 0x0Fu:
+        if (HasTiltSensor() && TiltSensor::Owns(address - kSaveBase)) {
+            return tilt_.Read(address - kSaveBase);
+        }
         return backup_.Read8(address - kSaveBase);
     default:
         return static_cast<uint8_t>(OpenBus() >> ((address & 3u) * 8u));
@@ -680,14 +729,6 @@ void MemoryBus::RefreshFastPages() noexcept {
             write_pages_[p] = ptr;
         }
     }
-    // VRAM: 96 KiB physical in a 128 KiB repeating aperture (pages 6-7 mirror pages 4-5).
-    for (uint32_t p = 0x06000000u >> kShift; p < (0x07000000u >> kShift); ++p) {
-        uint32_t idx = p & 7u;
-        if (idx >= 6u) {
-            idx -= 2u;
-        }
-        read_pages_[p] = vram_.data() + (idx << kShift);
-    }
     if (!rom_.empty()) {
         const size_t rom_size = rom_.size();
         const bool mirrored_pages = (rom_size & kMask) == 0u && RomMirrors();
@@ -724,15 +765,17 @@ void MemoryBus::RefreshGpioPage() noexcept {
 }
 
 
-// GBATEK "GBA Cart I/O Port (GPIO)": input bits of the data register come from the device (the RTC drives SIO).
+// GBATEK "GBA Cart I/O Port (GPIO)": input bits of the data register come from the devices (the RTC drives SIO, the
+// solar sensor its flag, the gyro its data).
 uint8_t MemoryBus::ReadGpio(uint32_t address) const noexcept {
     if ((address & 1u) != 0u) {
         return 0u; // bits 4-15 read as zero
     }
     switch (address - 0x080000C4u) {
     case 0u: {
-        const uint8_t from_rtc = rtc_.sio() ? CartRtc::kSio : 0u;
-        return static_cast<uint8_t>(((gpio_data_ & gpio_direction_) | (from_rtc & ~gpio_direction_)) & 0x0Fu);
+        const uint32_t input = HasGyroSensor() ? (gyro_.data() ? GyroSensor::kData : 0u)
+            : (rtc_.sio() ? CartRtc::kSio : 0u) | (HasSolarSensor() && solar_.flag() ? SolarSensor::kFlag : 0u);
+        return static_cast<uint8_t>(((gpio_data_ & gpio_direction_) | (input & ~gpio_direction_)) & 0x0Fu);
     }
     case 2u: return gpio_direction_;
     default: return gpio_control_;
@@ -749,7 +792,10 @@ void MemoryBus::WriteGpio(uint32_t address, uint16_t value) noexcept {
         RefreshGpioPage();
         return;
     }
-    rtc_.WritePins(static_cast<uint8_t>(gpio_data_ & gpio_direction_)); // only driven lines reach the RTC
+    const uint8_t pins = static_cast<uint8_t>(gpio_data_ & gpio_direction_); // only driven lines reach the chips
+    rtc_.WritePins(pins); // ignores them while its CS is low
+    solar_.WritePins(pins);
+    gyro_.WritePins(pins);
 }
 
 
@@ -775,11 +821,12 @@ void MemoryBus::RefreshAccessTimes() noexcept {
             }
         }
     }
+    access_times_.cartridge_prefetch = (waitcnt_ & 0x4000u) != 0u;
     ++fast_memory_.revision;
 }
 
 
-uint32_t MemoryBus::AccessCycles(uint32_t address, uint32_t width, bool sequential, bool code) const {
+uint32_t MemoryBus::AccessCycles(uint32_t address, uint32_t width, bool sequential, bool /*code*/) const {
     // WAITCNT first-access (N) waitstates 0-3 -> 4,3,2,8; second-access (S) per waitstate area.
     static constexpr std::array<uint32_t, 4u> kFirstWait = {4u, 3u, 2u, 8u};
     static constexpr std::array<uint32_t, 3u> kSecondWait = {2u, 4u, 8u};
@@ -791,10 +838,6 @@ uint32_t MemoryBus::AccessCycles(uint32_t address, uint32_t width, bool sequenti
         return width == 4u ? 2u : 1u;
     case 0x08u: case 0x09u: case 0x0Au: case 0x0Bu: case 0x0Cu: case 0x0Du: {
         const uint32_t area = ((address >> 24u) - 0x08u) / 2u; // WS0, WS1, WS2
-        if (code && sequential && (waitcnt_ & 0x4000u) != 0u) {
-            // shortcut: the prefetch buffer is modelled as always ahead of sequential opcode fetches.
-            return width == 4u ? 2u : 1u;
-        }
         const uint32_t first = kFirstWait[(waitcnt_ >> (2u + area * 3u)) & 3u];
         const uint32_t second = (waitcnt_ & (1u << (4u + area * 3u))) != 0u ? 1u : kSecondWait[area];
         const uint32_t cycles = 1u + (sequential ? second : first);
@@ -820,11 +863,21 @@ uint16_t MemoryBus::Read16(uint32_t address) const {
         }
         const uint32_t region = address >> 24u;
         if (region == 0x05u) {
+            WaitForVideo(address, 2u);
             uint16_t value;
             std::memcpy(&value, palette_.data() + (address & (kPaletteSize - 1u)), sizeof(value));
             return value;
         }
+        if (region == 0x06u) {
+            WaitForVideo(address, 2u);
+            uint16_t value = 0u;
+            if (VramAnswers(address)) {
+                std::memcpy(&value, vram_.data() + NormalizeVramOffset(address), sizeof(value));
+            }
+            return value;
+        }
         if (region == 0x07u) {
+            WaitForVideo(address, 2u);
             uint16_t value;
             std::memcpy(&value, oam_.data() + (address & (kOamSize - 1u)), sizeof(value));
             return value;
@@ -846,6 +899,7 @@ uint16_t MemoryBus::Read16Slow(uint32_t address) const {
         }
         const uint32_t io_offset = address - kIoBase;
         if (io_offset < 0x60u && kIoReadMask[io_offset >> 1u] != 0u) {
+            CatchUp();
             return static_cast<uint16_t>(Io16(address) & kIoReadMask[io_offset >> 1u]);
         }
     }
@@ -872,11 +926,21 @@ uint32_t MemoryBus::Read32(uint32_t address) const {
         }
         const uint32_t region = address >> 24u;
         if (region == 0x05u) {
+            WaitForVideo(address, 4u);
             uint32_t value;
             std::memcpy(&value, palette_.data() + (address & (kPaletteSize - 1u)), sizeof(value));
             return value;
         }
+        if (region == 0x06u) {
+            WaitForVideo(address, 4u);
+            uint32_t value = 0u;
+            if (VramAnswers(address)) {
+                std::memcpy(&value, vram_.data() + NormalizeVramOffset(address), sizeof(value));
+            }
+            return value;
+        }
         if (region == 0x07u) {
+            WaitForVideo(address, 4u);
             uint32_t value;
             std::memcpy(&value, oam_.data() + (address & (kOamSize - 1u)), sizeof(value));
             return value;
@@ -925,31 +989,27 @@ void MemoryBus::Write8(uint32_t address, uint8_t value) {
         return;
     }
     if (address >= kIoBase && address < kIoBase + kIoSize) {
-        if ((address >= kPsgFirstAddress && address < kFifoBAddress + 4u) ||
-            (address >= kIoBase + 0x100u && address < kIoBase + 0x110u)) {
-            FlushTimers();
+        CatchUp();
+        if (address >= kPsgFirstAddress && address < kFifoBAddress + 4u) {
+            SyncTimers();
         }
         uint32_t timer = 0u;
         bool high_byte = false;
         if (DecodeTimerCountAddress(address, timer, high_byte)) {
             const uint32_t byte_in_register = (address - (kIoBase + 0x100u)) & 0x3u;
             const uint32_t timer_base = kIoBase + 0x100u + (timer * 4u);
+            SyncTimers(now_ + kTimerWriteDelay);
             if (!high_byte) {
                 io_[address - kIoBase] = value;
                 timer_reload_[timer] = ReadIo16Direct(timer_base);
             } else if (byte_in_register == 2u) {
-                const bool was_enabled = (timer_control_[timer] & 0x0080u) != 0u;
+                if ((timer_control_[timer] & 0x0080u) == 0u && (value & 0x0080u) != 0u) {
+                    SyncTimers(now_ + kTimerStartDelay);
+                    timer_counters_[timer] = timer_reload_[timer];
+                }
                 io_[address - kIoBase] = value;
                 timer_control_[timer] = value;
-                const bool is_enabled = (timer_control_[timer] & 0x0080u) != 0u;
-                if (!was_enabled && is_enabled) {
-                    timer_counters_[timer] = timer_reload_[timer];
-                    timer_prescaler_phase_[timer] = 0u;
-                } else if (was_enabled && !is_enabled) {
-                    timer_prescaler_phase_[timer] = 0u;
-                }
-                timer_prescaler_phase_[timer] &= (1u << kPrescalerShifts[value & 3u]) - 1u; // a faster prescaler counts fewer bits
-                RefreshTimerOverflow();
+                RefreshTimerEvent();
             }
             return;
         }
@@ -963,10 +1023,10 @@ void MemoryBus::Write8(uint32_t address, uint8_t value) {
             return;
         }
         if (address == kPostFlgAddress + 1u) {
-            // HALTCNT is write-only. Bit 7 distinguishes STOP from HALT;
-            // both suspend instruction execution while LCD timing continues.
-            halt_requested_ = true;
-            stop_requested_ = (value & 0x80u) != 0u;
+            // HALTCNT is write-only, and out of reach for code outside the BIOS. Bit 7 distinguishes STOP from HALT.
+            if (cpu_in_bios_) {
+                RequestHalt((value & 0x80u) != 0u);
+            }
             return;
         }
         if (address == kInterruptFlagAddress || address == kInterruptFlagAddress + 1u) {
@@ -975,11 +1035,14 @@ void MemoryBus::Write8(uint32_t address, uint8_t value) {
                 ? static_cast<uint16_t>(value)
                 : static_cast<uint16_t>(static_cast<uint16_t>(value) << 8u);
             WriteIo16Direct(kInterruptFlagAddress, static_cast<uint16_t>(current_if & ~clear_mask));
+            RefreshInterruptLine(now_ + 1u);
             return;
         }
 
         if (address == kPostFlgAddress) {
-            postflg_ = value;
+            if (cpu_in_bios_) {
+                postflg_ = static_cast<uint8_t>(postflg_ | (value & 1u)); // once set, it stays
+            }
             return;
         }
         if (address == kWaitCntAddress || address == kWaitCntAddress + 1u) {
@@ -1032,17 +1095,11 @@ void MemoryBus::Write8(uint32_t address, uint8_t value) {
             // DISPSTAT bits 0-2 are LCD status flags owned by the video timing, not the CPU.
             const uint8_t status_mask = kDispStatVBlank | kDispStatHBlank | kDispStatVCounter;
             value = static_cast<uint8_t>((value & ~status_mask) | (io_[address - kIoBase] & status_mask));
-        } else if (address == kDispStatAddress + 1u) {
-            vcount_target_written_ = true;
-            lcd_written_ = true;
         }
         const bool affine_reference = address - kBg2AffineAddress < 0x20u && (address & 8u) != 0u;
-        if (address - kIoBase < previous_video_registers_.size() && (address & ~3u) != kDispStatAddress && !video_written_ &&
+        if (core_ != nullptr && address - kIoBase < 0x58u && (address & ~3u) != kDispStatAddress &&
             (value != io_[address - kIoBase] || affine_reference)) {
-            std::copy_n(io_.begin(), previous_video_registers_.size(), previous_video_registers_.begin());
-            previous_affine_written_ = std::exchange(affine_written_, uint8_t{0u});
-            video_written_ = true;
-            lcd_written_ = true;
+            core_->DrawSoFar();
         }
         if (affine_reference) {
             const uint32_t register_index = ((address >> 3u) & 2u) | ((address >> 2u) & 1u); // BG2X, BG2Y, BG3X, BG3Y
@@ -1054,10 +1111,20 @@ void MemoryBus::Write8(uint32_t address, uint8_t value) {
             ++dispcnt_write_count_;
             last_dispcnt_written_ = ReadIo16Direct(kDispCntAddress);
         }
-        TryStartImmediateDma(address, previous);
+        if (address == kDispStatAddress + 1u && core_ != nullptr) {
+            core_->CompareVCount();
+        } else if (address - kInterruptEnableAddress < 2u || address == kInterruptMasterEnableAddress) {
+            RefreshInterruptLine(now_ + 1u);
+        }
+        for (uint32_t channel = 0u; channel < kDmaControlHighByteAddresses.size(); ++channel) {
+            if (address == kDmaControlHighByteAddresses[channel]) {
+                OnDmaControlWrite(channel, previous);
+            }
+        }
         return;
     }
     if (address >= kPaletteBase && address < kPaletteBase + 0x01000000u) {
+        WaitForVideo(address, 1u);
         palette_written_ = true;
         const size_t offset = static_cast<size_t>((address - kPaletteBase) & (palette_.size() - 1u)) & ~size_t{1u};
         palette_[offset] = value;
@@ -1068,9 +1135,10 @@ void MemoryBus::Write8(uint32_t address, uint8_t value) {
         const uint32_t offset = NormalizeVramOffset(address);
         const uint32_t mode = ReadIo16Direct(kDispCntAddress) & kModeMask;
         const uint32_t object_tile_boundary = mode >= 3u ? 0x00014000u : 0x00010000u;
-        if (offset >= object_tile_boundary) {
+        if (offset >= object_tile_boundary || !VramAnswers(address)) {
             return; // Byte writes to OBJ tile memory are ignored.
         }
+        WaitForVideo(address, 1u);
         const uint32_t aligned_address = address & ~1u;
         vram_[NormalizeVramOffset(aligned_address)] = value;
         vram_[NormalizeVramOffset(aligned_address + 1u)] = value;
@@ -1080,7 +1148,11 @@ void MemoryBus::Write8(uint32_t address, uint8_t value) {
         return; // OAM accepts only halfword and word writes.
     }
     if (address >= kSaveBase && address < kSaveEnd) {
-        backup_.Write8(address - kSaveBase, value);
+        if (HasTiltSensor() && TiltSensor::Owns(address - kSaveBase)) {
+            tilt_.Write(address - kSaveBase, value);
+        } else {
+            backup_.Write8(address - kSaveBase, value);
+        }
         return;
     }
 }
@@ -1095,16 +1167,22 @@ void MemoryBus::Write16(uint32_t address, uint16_t value) {
         }
         const uint32_t region = address >> 24u;
         if (region == 0x05u) {
+            WaitForVideo(address, 2u);
             palette_written_ = true;
             std::memcpy(&palette_[address & (kPaletteSize - 1u)], &value, sizeof(value));
             return;
         }
         if (region == 0x06u) {
-            std::memcpy(&vram_[NormalizeVramOffset(address)], &value, sizeof(value));
+            WaitForVideo(address, 2u);
+            if (VramAnswers(address)) {
+                std::memcpy(&vram_[NormalizeVramOffset(address)], &value, sizeof(value));
+            }
             return;
         }
         if (region == 0x07u) {
+            WaitForVideo(address, 2u);
             oam_written_ = true;
+            object_schedule_.line = 0xFFFFFFFFu;
             std::memcpy(&oam_[address & (kOamSize - 1u)], &value, sizeof(value));
             return;
         }
@@ -1139,16 +1217,22 @@ void MemoryBus::Write32(uint32_t address, uint32_t value) {
         }
         const uint32_t region = address >> 24u;
         if (region == 0x05u) {
+            WaitForVideo(address, 4u);
             palette_written_ = true;
             std::memcpy(&palette_[address & (kPaletteSize - 1u)], &value, sizeof(value));
             return;
         }
         if (region == 0x06u) {
-            std::memcpy(&vram_[NormalizeVramOffset(address)], &value, sizeof(value));
+            WaitForVideo(address, 4u);
+            if (VramAnswers(address)) {
+                std::memcpy(&vram_[NormalizeVramOffset(address)], &value, sizeof(value));
+            }
             return;
         }
         if (region == 0x07u) {
+            WaitForVideo(address, 4u);
             oam_written_ = true;
+            object_schedule_.line = 0xFFFFFFFFu;
             std::memcpy(&oam_[address & (kOamSize - 1u)], &value, sizeof(value));
             return;
         }
@@ -1223,9 +1307,40 @@ uint32_t MemoryBus::Fetch32(uint32_t address) const {
 
 
 
-void MemoryBus::SyncState(core::StateStream& s) {
-    FlushTimers();
-    ForgetVideoWrites();
+bool MemoryBus::RanBuiltInBios(uint32_t pc) const {
+    const std::vector<uint8_t> built_in = HleBiosImage();
+    const auto fetched = [&](const std::vector<uint8_t>& image, uint32_t address) {
+        return address < image.size() && std::memcmp(&image[address], &bios_latch_, sizeof(bios_latch_)) == 0;
+    };
+    for (uint32_t address = pc & ~3u; address <= pc + 8u; address += 4u) { // up to two opcodes ahead
+        if (bios_latch_ != 0u && fetched(built_in, address) && !fetched(bios_file_, address)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+
+// Before version 13 every timer had a prescaler of its own. Now they share one divider, which goes on from the slowest one.
+void MemoryBus::SyncOlderClock(core::StateStream& s) {
+    std::array<uint32_t, 4u> phases{};
+    s.Value(phases);
+    now_ = 0u;
+    uint32_t slowest = 0u;
+    for (size_t timer = 0u; timer < phases.size(); ++timer) {
+        const uint32_t shift = kPrescalerShifts[timer_control_[timer] & 3u];
+        if (CountsCycles(static_cast<uint32_t>(timer), timer_control_[timer]) && shift > slowest) {
+            slowest = shift;
+            now_ = phases[timer] & ((1u << shift) - 1u);
+        }
+    }
+    timers_synced_ = now_;
+}
+
+
+void MemoryBus::SyncState(core::StateStream& s, bool in_bios_call) {
+    SyncTimers();
+    const bool older = s.version() < 13u; // only when loading; their clock was a row of counters
     s.Tag("GBMB");
     s.Identity(rom_);
     s.Buffer(ewram_);
@@ -1241,11 +1356,19 @@ void MemoryBus::SyncState(core::StateStream& s) {
     s.Value(postflg_);
     s.Value(waitcnt_);
     s.Value(halt_requested_);
-    s.Value(vcount_target_written_);
+    if (older) {
+        s.Skip(1u);
+    }
     s.Value(timer_reload_);
     s.Value(timer_counters_);
     s.Value(timer_control_);
-    s.Value(timer_prescaler_phase_);
+    if (older) {
+        SyncOlderClock(s);
+    } else {
+        s.Value(now_);
+        s.Value(timers_synced_);
+        s.Require(now_ < kNever / 2u && timers_synced_ - now_ <= kTimerStartDelay);
+    }
     s.Value(dma_source_);
     s.Value(dma_destination_);
     s.Value(dma_count_);
@@ -1253,25 +1376,89 @@ void MemoryBus::SyncState(core::StateStream& s) {
     s.Value(bios_latch_);
     if (s.version() >= 7u) {
         s.Value(affine_written_);
-        s.Value(dma_cycles_);
-    } else if (s.loading()) {
+    } else {
         affine_written_ = 0u;
-        dma_cycles_ = 0u;
+    }
+    if (older) {
+        uint32_t wait = 0u; // for a DMA that has moved its data already
+        if (s.version() >= 7u) {
+            s.Value(wait);
+        }
+        if (cpu_ != nullptr && s.ok()) {
+            cpu_->Stall(wait);
+        }
     }
     if (s.version() >= 8u) {
         s.Value(stop_requested_);
-    } else if (s.loading()) {
+    } else {
         stop_requested_ = false;
+    }
+    if (!older) {
+        s.Value(dma_remaining_);
+        s.Value(dma_latch_);
+        s.Value(dma_due_);
+        s.Value(dma_ready_);
+        s.Value(dma_timed_);
+        s.Value(dma_last_);
+        s.Value(dma_rom_address_);
+        s.Value(dma_running_);
+        s.Value(video_capture_);
+        s.Value(dma_drives_bus_);
+        s.Require(dma_ready_ < 16u && dma_last_ <= kNoChannel);
+        s.Value(interrupt_changes_);
+        s.Value(interrupt_requested_);
+        s.Value(interrupt_line_);
+    } else {
+        dma_remaining_ = {};
+        dma_latch_ = {};
+        dma_due_.fill(kNever);
+        dma_ready_ = 0u;
+        dma_running_ = false;
+        dma_drives_bus_ = false;
+        StartVideoCapture();
+        interrupt_changes_.fill(kNever);
+        interrupt_line_ = interrupt_requested_ = PendingInterrupts() != 0u;
     }
     apu_.SyncState(s);
     rtc_.SyncState(s);
     backup_.SyncState(s);
+    if (s.version() >= 10u) {
+        solar_.SyncState(s);
+        if (older) {
+            s.Skip(1u);
+        }
+    } else { // none of the older versions had them
+        solar_.WritePins(SolarSensor::kReset);
+    }
+    if (!older) {
+        gyro_.SyncState(s);
+        tilt_.SyncState(s);
+    }
+    if (s.version() >= 11u) {
+        bool from_file = bios_loaded_;
+        s.Value(from_file);
+        const uint64_t own_file = core::StateStream::BiosId(bios_file_);
+        uint64_t file = from_file ? own_file : 0u;
+        if (s.version() >= core::StateStream::kBiosVersion) {
+            s.Value(file);
+        }
+        if (s.loading()) {
+            // An address inside one BIOS has no equivalent in another.
+            if (from_file && in_bios_call && (own_file == 0u || file != own_file)) {
+                s.Fail(kNeedsBiosFile);
+                return;
+            }
+            UseBiosFile(from_file); // it may be in the middle of a call
+        }
+    }
     if (s.loading()) {
-        lcd_written_ = vcount_target_written_;
-        pending_timer_cycles_ = 0u;
+        attention_ = true;
+        dma_paused_ = false;
+        object_schedule_.line = 0xFFFFFFFFu;
         palette_written_ = true;
         oam_written_ = true;
-        RefreshTimerOverflow();
+        RefreshTimerEvent();
+        RefreshDmaEvent();
         RefreshFastPages();
         RefreshAccessTimes(); // WAITCNT
     }

@@ -19,9 +19,10 @@ constexpr uint8_t kReadId = 0x9Fu;
 constexpr uint8_t kRead = 0x03u;      // 0.5K EEPROM: RDLO
 constexpr uint8_t kReadHigh = 0x0Bu;  // 0.5K EEPROM: RDHI; FLASH: fast read (one dummy byte)
 constexpr uint8_t kWrite = 0x02u;     // 0.5K EEPROM: WRLO; FLASH: page program
-constexpr uint8_t kWriteHigh = 0x0Au; // 0.5K EEPROM: WRHI; FLASH: page write
+constexpr uint8_t kWriteHigh = 0x0Au; // 0.5K EEPROM: WRHI; FLASH: page write; no command of other EEPROMs
 constexpr uint8_t kPageErase = 0xDBu; // FLASH only
 constexpr uint8_t kSectorErase = 0xD8u;
+constexpr uint32_t kSmallestFlash = 0x40000u;
 constexpr uint32_t kMaxSize = static_cast<uint32_t>(core::kMaxSaveSize);
 
 bool FlashOnly(uint8_t command) noexcept {
@@ -41,6 +42,10 @@ bool Backup::Load(const std::filesystem::path& path, std::string& error) {
     }
     if (!exists) {
         return true; // New save: blank chip, type found on first write.
+    }
+    if (std::filesystem::file_size(path, exists_error) > core::kMaxSaveSize && !exists_error) { // not worth reading
+        error = "Save file size is not a power of two up to 8 MiB: " + path.u8string();
+        return false;
     }
     std::ifstream input(path, std::ios::binary);
     if (!input.is_open()) {
@@ -74,9 +79,17 @@ void Backup::AssumeFlash(size_t size) {
 }
 
 
-uint8_t Backup::Transfer(uint8_t out) {
+uint8_t Backup::Transfer(uint8_t out, bool busy) {
     session_.push_back(out);
     const uint32_t position = static_cast<uint32_t>(session_.size() - 1u);
+    if (position == 0u && address_bytes_ == 2u && write_enabled_ &&
+        (out == kWriteHigh || out == kPageErase || out == kSectorErase)) {
+        // The save file has the size of an EEPROM, but the game changes a FLASH: earlier versions guessed
+        // wrong and left such files behind. The bytes stay; the file as it was goes to the save vault.
+        address_bytes_ = 3u;
+        flash_ = true;
+        data_.resize(kSmallestFlash, 0xFFu);
+    }
     if (address_bytes_ == 0u) {
         const uint8_t command = session_[0];
         if (FlashOnly(command)) {
@@ -88,24 +101,29 @@ uint8_t Backup::Transfer(uint8_t out) {
             return 0xFFu; // Blank chip: FFh at any address width.
         }
     }
-    return Process(position, out);
+    return Process(position, out, busy);
 }
 
 
-void Backup::Deselect() {
+uint32_t Backup::Deselect() {
+    if (address_bytes_ == 0u && probed_address_bytes_ == 0u && session_.size() >= 3u && session_.size() <= 5u &&
+        session_[0] == kRead && std::count(session_.begin(), session_.end(), uint8_t{0u}) == static_cast<ptrdiff_t>(session_.size()) - 1) {
+        // Nintendo's library first reads the byte at 0, to see whether the chip answers: command, address, data.
+        probed_address_bytes_ = static_cast<uint32_t>(session_.size()) - 2u;
+    }
     if (address_bytes_ == 0u && !session_.empty() && (session_[0] == kWrite || session_[0] == kWriteHigh)) {
-        // Pick the address width that leaves exactly one page of data (16, 32/128, or 256 bytes).
+        // Failing that, pick the address width that leaves exactly one page of data (16 or 256 bytes).
         const size_t length = session_.size();
-        if (length == 1u + 1u + 16u) {
+        if (session_[0] == kWrite && (length == 1u + 2u + 32u || length == 1u + 2u + 128u)) {
+            address_bytes_ = 2u; // a whole EEPROM page, even if the first read looked like a FLASH's: it may have been a longer one
+        } else if (probed_address_bytes_ != 0u && !(probed_address_bytes_ == 2u && session_[0] == kWriteHigh)) {
+            address_bytes_ = probed_address_bytes_;
+            flash_ = address_bytes_ == 3u;
+        } else if (length == 1u + 1u + 16u) {
             address_bytes_ = 1u;
-        } else if (length == 1u + 3u + 256u) {
+        } else if (length == 1u + 3u + 256u || session_[0] == kWriteHigh) {
             address_bytes_ = 3u;
             flash_ = true;
-        } else if (length == 1u + 2u + 32u) {
-            address_bytes_ = 2u;
-        } else if (length == 1u + 2u + 128u) {
-            address_bytes_ = 2u;
-            data_.resize(0x10000u, 0xFFu); // 128-byte pages: a 64K EEPROM
         } else {
             // shortcut: a partial first page is ambiguous between address widths, so this guess can be
             // wrong (e.g. a one-byte write to a 0.5K EEPROM); an existing save file avoids the guess.
@@ -116,18 +134,41 @@ void Backup::Deselect() {
         session_.clear();
         for (uint8_t byte : replay) {
             session_.push_back(byte);
-            Process(static_cast<uint32_t>(session_.size() - 1u), byte);
+            Process(static_cast<uint32_t>(session_.size() - 1u), byte, false);
         }
     }
+    const uint32_t busy = WriteCycles();
     if (!session_.empty() && (session_[0] == kWrite || session_[0] == kWriteHigh || session_[0] == kPageErase ||
                                  session_[0] == kSectorErase)) {
         write_enabled_ = false; // A finished write or erase resets the write-enable latch.
     }
     session_.clear();
+    return busy;
 }
 
 
-uint8_t Backup::Process(uint32_t position, uint8_t out) {
+// How long the write of the session that just ended takes. FLASH: the typical times of the firmware chip's family (GBATEK "DS
+// Firmware Serial Flash Memory"). EEPROM, and any status register: the 5 ms of ST's M95 series.
+uint32_t Backup::WriteCycles() const noexcept {
+    constexpr uint32_t kCyclesPerMs = 33514u;
+    const uint8_t command = session_.empty() ? uint8_t{0u} : session_[0];
+    if (!session_write_enabled_ || address_bytes_ == 0u || data_.size() == 0x8000u) { // 32K chips are all FRAM
+        return 0u;
+    }
+    if (command == kWriteStatus) {
+        return session_.size() > 1u ? 5u * kCyclesPerMs : 0u;
+    }
+    if (flash_ && (command == kPageErase || command == kSectorErase)) {
+        return session_.size() > address_bytes_ ? (command == kPageErase ? 10u : 1000u) * kCyclesPerMs : 0u;
+    }
+    if ((command != kWrite && command != kWriteHigh) || session_.size() <= address_bytes_ + 1u) {
+        return 0u;
+    }
+    return !flash_ ? 5u * kCyclesPerMs : command == kWriteHigh ? 11u * kCyclesPerMs : kCyclesPerMs * 6u / 5u;
+}
+
+
+uint8_t Backup::Process(uint32_t position, uint8_t out, bool busy) {
     const uint8_t command = session_[0];
     if (position == 0u) {
         address_ = 0u;
@@ -142,7 +183,7 @@ uint8_t Backup::Process(uint32_t position, uint8_t out) {
     switch (command) {
     case kReadStatus: {
         const uint8_t fixed = address_bytes_ == 1u ? 0xF0u : 0x00u; // 0.5K EEPROM: bits 4-7 read as ones
-        return static_cast<uint8_t>(fixed | status_ | (write_enabled_ ? 0x02u : 0x00u)); // never busy
+        return static_cast<uint8_t>(fixed | status_ | (busy ? 0x03u : write_enabled_ ? 0x02u : 0x00u)); // the latch goes with the write
     }
     case kWriteStatus:
         if (position == 1u && session_write_enabled_) {
@@ -191,9 +232,13 @@ uint8_t Backup::Process(uint32_t position, uint8_t out) {
             return byte != nullptr ? *byte : 0xFFu;
         }
         if ((command == kWrite || command == kWriteHigh) && session_write_enabled_) {
+            const uint32_t offset = position - address_bytes_ - 1u;
+            if (address_bytes_ == 2u && data_.size() <= 0x2000u && (address_ & 31u) + offset >= 32u) {
+                data_.resize(0x10000u, 0xFFu); // games never wrap a page, so this one is not an 8K EEPROM's
+            }
             // Page writes wrap within their page (16, 32/128, or 256 bytes).
             const uint32_t page = PageSize();
-            const uint32_t target = (address_ & ~(page - 1u)) | ((address_ + position - address_bytes_ - 1u) & (page - 1u));
+            const uint32_t target = (address_ & ~(page - 1u)) | ((address_ + offset) & (page - 1u));
             if (uint8_t* byte = At(target, true)) {
                 // FLASH page program only clears bits; EEPROM writes and FLASH page write replace.
                 *byte = flash_ && command == kWrite ? static_cast<uint8_t>(*byte & out) : out;
@@ -228,7 +273,7 @@ uint8_t* Backup::At(uint32_t address, bool grow) {
         if (!grow) {
             return nullptr; // Never written: blank
         }
-        size_t size = std::max<size_t>(data_.size(), address_bytes_ == 1u ? 0x200u : address_bytes_ == 2u ? 0x2000u : 0x40000u);
+        size_t size = std::max<size_t>(data_.size(), address_bytes_ == 1u ? 0x200u : address_bytes_ == 2u ? 0x2000u : kSmallestFlash);
         while (size <= address) {
             size <<= 1u;
         }
@@ -244,13 +289,22 @@ bool Backup::Flush(std::string& error) {
 
 
 void Backup::SyncState(core::StateStream& s) {
-    // Only the chip's command state: the chip type and save memory stay as they are on disk.
+    // Games remember which blocks they erased and which copy is the newest, so the chip belongs to the moment as
+    // much as the RAM does. The file is not touched here (see BatteryFile::Rewound).
     s.Tag("DBKP");
     s.Value(write_enabled_);
     s.Value(session_write_enabled_);
     s.Value(status_);
     s.Vector(session_);
     s.Value(address_);
+    if (s.version() >= core::StateStream::kSavesVersion) { // else the chip stays as it is
+        s.Vector(data_);
+        s.Value(address_bytes_);
+        s.Value(probed_address_bytes_);
+        s.Value(flash_);
+        s.Require(data_.empty() || (ValidSize(data_.size()) && address_bytes_ != 0u));
+        s.Require(address_bytes_ <= 3u && probed_address_bytes_ <= 3u && (!flash_ || address_bytes_ == 3u));
+    }
 }
 
 } // namespace emugbds::inds

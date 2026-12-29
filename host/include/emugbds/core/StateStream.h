@@ -3,7 +3,8 @@
 // Save-state serialization. Each component has one SyncState(StateStream&) that lists its
 // fields; the same function saves (Writer) and loads (Reader), so the two cannot drift apart.
 // Only plain values go through it: references, ROM/BIOS pointers, and lookup tables derived
-// from other state are left alone and rebuilt by the owner after a load.
+// from other state are left alone and rebuilt by the owner after a load. Nor may a struct have padding:
+// what is in it is left over from other code, and equal machines would give different files.
 
 #include "emugbds/core/RomImage.h"
 
@@ -44,7 +45,19 @@ public:
     template <typename T>
     void Value(T& value) {
         static_assert(std::is_trivially_copyable_v<T> && !std::is_pointer_v<T>, "plain values only");
+        static_assert(std::has_unique_object_representations_v<T> || std::is_floating_point_v<T>, "padding would go into the file");
         Bytes(&value, sizeof(T));
+    }
+
+    // A moment on a machine's own clock, which reads `now`; ~0 is "never". The file has how far away it is, so equal machines
+    // give equal files however long they have run, and a loaded one goes on with the clock it has.
+    void Time(uint64_t& at, uint64_t now) {
+        uint64_t left = at == ~uint64_t{0} ? at : at > now ? at - now : 0u;
+        Value(left);
+        Require(left == ~uint64_t{0} || left < (uint64_t{1} << 26u)); // two seconds: nothing takes longer
+        if (loading_ && ok_) {
+            at = left == ~uint64_t{0} ? left : now + left;
+        }
     }
 
     // A bool goes through a byte, so a damaged file cannot produce an invalid bool.
@@ -69,6 +82,7 @@ public:
     template <typename T>
     void Vector(std::vector<T>& values) {
         static_assert(std::is_trivially_copyable_v<T> && !std::is_pointer_v<T>, "plain values only");
+        static_assert(std::has_unique_object_representations_v<T> || std::is_floating_point_v<T>, "padding would go into the file");
         uint64_t count = values.size();
         Value(count);
         if (loading_) {
@@ -146,9 +160,11 @@ public:
     // Whole-machine save and load around a sync function (one that calls SyncState). The data ends
     // with a checksum, so a damaged file is refused before anything changes; a load that fails
     // later (a range check, memory) restores the machine from a snapshot taken first.
+    // `saves_fit` is false for a machine that itself came from a state without the save chips' contents (see HasSaves).
     template <typename Sync>
-    static bool Save(Sync&& sync, std::vector<uint8_t>& out) {
+    static bool Save(Sync&& sync, std::vector<uint8_t>& out, bool saves_fit = true) {
         StateStream stream = Writer();
+        stream.saves_fit_ = saves_fit;
         stream.Header();
         sync(stream);
         uint64_t checksum = Checksum(stream.output_, stream.output_.size());
@@ -187,15 +203,31 @@ public:
         return false;
     }
 
+    // Whether a state has the save chips' contents that go with it. Those from before 0.6.0 left them out, and one made after
+    // loading such a state has only the chips that happened to be there.
+    static bool HasSaves(const std::vector<uint8_t>& data) noexcept {
+        uint32_t version = 0u;
+        if (data.size() >= 8u) {
+            std::memcpy(&version, data.data() + 4u, sizeof(version)); // behind the "EGST" tag
+        }
+        return version >= kSavesVersion && (version & kSavesUnknown) == 0u;
+    }
+    static constexpr uint32_t kSavesVersion = 9u;
+    static constexpr uint32_t kBiosVersion = 12u; // from here on a state says which BIOS files it needs
+    // Tells BIOS files apart; 0 stands for the built-in replacement.
+    static uint64_t BiosId(const std::vector<uint8_t>& file) noexcept { return file.empty() ? 0u : Checksum(file, file.size()); }
+
 private:
     // Bump when any SyncState layout changes, and gate the change on version() so older files still load.
-    static constexpr uint32_t kVersion = 8u;       // 0.6.0
+    static constexpr uint32_t kVersion = 14u;      // 0.6.0; its development builds also wrote 8 to 13
     static constexpr uint32_t kOldestVersion = 6u; // 0.4.0
+    static constexpr uint32_t kSavesUnknown = 1u << 31; // goes with the version number
 
     void Header() {
         Tag("EGST");
-        version_ = kVersion;
+        version_ = saves_fit_ ? kVersion : kVersion | kSavesUnknown;
         Value(version_);
+        version_ &= ~kSavesUnknown;
         if (loading_ && ok_ && (version_ < kOldestVersion || version_ > kVersion)) {
             Fail(version_ > kVersion ? "a newer emuGBDS made this state; update emuGBDS to load it"
                                      : "a version before 0.4.0 made this state; load it there and use the game's own save to go on here");
@@ -228,6 +260,7 @@ private:
 
     bool loading_ = false;
     bool ok_ = true;
+    bool saves_fit_ = true;
     uint32_t version_ = kVersion;
     std::string error_;
     std::vector<uint8_t> output_;

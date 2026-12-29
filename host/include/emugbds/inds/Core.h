@@ -29,7 +29,7 @@ public:
     // A failed load leaves the machine unchanged.
     bool SaveState(std::vector<uint8_t>& out, std::string& error);
     bool LoadState(const std::vector<uint8_t>& data, std::string& error);
-    Core() = default;
+    Core() { bus_.io().AttachCpus(arm9_, arm7_); }
     // The CPUs are bound to this object's buses and hosts.
     Core(const Core&) = delete;
     Core& operator=(const Core&) = delete;
@@ -127,8 +127,9 @@ private:
     // Runs the CPU for `cycles` of its own clock unless it halts; IRQs are taken between instructions.
     template <int Index>
     bool RunCpu(arm::ArmCpu& cpu, uint32_t cycles, std::string& error);
-    bool BothCpusIdle() const noexcept; // halted, with nothing due that wakes them
-    uint32_t IdleSlice(uint32_t until_lcd_event) const noexcept;
+    bool Idle(int cpu) const noexcept; // halted, with nothing due that wakes it
+    uint32_t IdleSlice() const noexcept;
+    uint32_t NextSlice(bool idle) const noexcept;
     // Raises the LCD line-start and H-Blank events in (from, to] (frame-relative ARM7 cycles).
     void AdvanceLcd(uint32_t from, uint32_t to);
     bool ShouldRequestFirmwareSlot2Transition() const noexcept;
@@ -160,6 +161,7 @@ private:
     core::DsBootMode boot_mode_ = core::DsBootMode::Auto;
     bool menu_boot_ = false;
     uint64_t frame_counter_ = 0;
+    bool saves_fit_ = true; // the save chips belong to this moment of the game (see StateStream::HasSaves)
     uint64_t firmware_menu_frame_counter_ = 0;
     std::array<int64_t, 2> cycle_balance_{}; // ARM9/ARM7 cycles left in (or overdrawn from) the slice
     uint64_t save_revision_ = 0;

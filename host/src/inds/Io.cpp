@@ -1,6 +1,7 @@
 #include "emugbds/inds/Io.h"
 #include "emugbds/core/StateStream.h"
 
+#include "emugbds/arm/ArmCpu.h"
 #include "emugbds/inds/MemoryBus.h"
 
 #include <algorithm>
@@ -25,7 +26,7 @@ constexpr uint32_t kIpcFifoSend = 0x04000188u;
 constexpr uint32_t kIpcFifoRecv = 0x04100000u;
 constexpr uint32_t kCardFirst = 0x040001A0u;  // AUXSPI, ROMCTRL, command, KEY2 seeds
 constexpr uint32_t kCardLast = 0x040001B8u;
-constexpr uint32_t kCardRomCtrl = 0x040001A4u;
+constexpr uint32_t kRomCtrl = 0x040001A4u;
 constexpr uint32_t kCardData = 0x04100010u;
 constexpr uint32_t kSpi = 0x040001C0u;       // SPICNT | SPIDATA << 16 (ARM7)
 constexpr uint32_t kExmem = 0x04000204u;      // EXMEMCNT | WIFIWAITCNT << 16 (ARM7)
@@ -52,10 +53,60 @@ constexpr uint16_t kExtKeysReleased = 0x007Fu; // X, Y, debug, and pen up
 constexpr uint16_t kExtPenUp = 1u << 6;
 constexpr uint16_t kExtLidClosed = 1u << 7;
 constexpr uint32_t kDmaEnable = 1u << 31;
+constexpr uint32_t kDmaStartOfDisplay = 3u; // ARM9 start mode
 
 bool EngineRegister(uint32_t address) noexcept {
     return (address >= kEngineA && address < kEngineA + Engine2d::kRegisterBytes) ||
         (address >= kEngineB && address < kEngineB + Engine2d::kRegisterBytes);
+}
+
+// The length of the loop when the ARM code at the PC, an LDR whose register gets `value`, leads back to itself and does nothing
+// else on the way; else 0.
+// shortcut: knows the tests and branches of Nintendo's card library; a loop that does more, or a Thumb one, runs in full.
+uint32_t LoopBytes(const arm::CpuState& state, const arm::IBus& code, uint32_t value) noexcept {
+    const uint32_t start = state.r[15];
+    const uint32_t load = code.Read32(start);
+    const uint32_t base = (load >> 16u) & 0xFu;
+    const uint32_t loaded = (load >> 12u) & 0xFu;
+    if (state.thumb || (load & 0xFF700000u) != 0xE5100000u || loaded == base || loaded == 15u) {
+        return 0u;
+    }
+    bool tested = false;
+    uint32_t result = 0u;
+    uint32_t pc = start + 4u;
+    for (int i = 0; i < 12; ++i, pc += 4u) {
+        const uint32_t op = code.Read32(pc);
+        const uint32_t condition = op >> 28u;
+        if (condition != 0xEu) {
+            if (!tested || (condition != 0u && condition != 1u)) { // EQ, NE
+                return 0u;
+            }
+            if ((result == 0u) != (condition == 0u)) {
+                continue;
+            }
+        }
+        if ((op & 0x0F000000u) == 0x0A000000u) { // B
+            const uint32_t target = pc + 8u + static_cast<uint32_t>(static_cast<int32_t>(op << 8u) >> 6);
+            if (target <= pc) {
+                return target == start ? pc + 4u - start : 0u;
+            }
+            pc = target - 4u;
+            continue;
+        }
+        const uint32_t to = (op >> 12u) & 0xFu;
+        const bool tst = (op & 0x0FF00000u) == 0x03100000u;
+        const bool ands = (op & 0x0FF00000u) == 0x02100000u;
+        if ((!tst && !ands) || ((op >> 16u) & 0xFu) != loaded || (ands && (to == base || to == 15u))) {
+            return 0u;
+        }
+        const uint32_t rotate = (op >> 7u) & 0x1Eu;
+        result = value & (((op & 0xFFu) >> rotate) | ((op & 0xFFu) << ((32u - rotate) & 31u)));
+        tested = true;
+        if (ands && to == loaded) {
+            value = result;
+        }
+    }
+    return 0u;
 }
 
 } // namespace
@@ -68,6 +119,7 @@ void Io::Reset() {
     cpus_[1].powcnt = 0x0001u; // POWCNT2: speakers on at power-up
     ipc_.Reset();
     card_.Reset();
+    card_polls_ = {};
     spi_.Reset();
     math_.Reset();
     rtc_.Reset();
@@ -86,6 +138,8 @@ void Io::Reset() {
     sleeping_ = false;
     dma_cycles_ = {}; // the lid stays as the player left it
     timer_batches_ = {};
+    time_ = 0u;
+    math_busy_until_ = {};
 }
 
 
@@ -119,22 +173,31 @@ bool Io::ReadWord(int cpu, uint32_t address, uint32_t mask, uint32_t& value) {
         return true;
     }
     if (address >= kCardFirst && address <= kCardLast) {
-        value = cpu == CardOwner() ? card_.ReadWord(address - kCardFirst) : 0u; // EXMEMCNT gives the slot to one CPU
+        SyncCard(cpu);
+        value = cpu == CardOwner() ? card_.ReadWord(address - kCardFirst, Now(cpu)) : 0u; // EXMEMCNT gives the slot to one CPU
+        if (address == kRomCtrl) {
+            SkipCardPolls(cpu, value);
+        }
         return true;
     }
     if (address == kCardData) {
         if (cpu == CardOwner()) {
-            value = card_.ReadData();
+            SyncCard(cpu);
+            value = card_.ReadData(Now(cpu));
             RaiseCardIrq();
         }
         return true;
     }
     if (address == kSpi && cpu == 1) {
-        value = spi_.ReadWord();
+        value = spi_.ReadWord(Now(cpu));
         return true;
     }
     if (cpu == 0 && address >= kMathFirst && address <= kMathLast) {
-        value = math_.ReadWord(address - kMathFirst);
+        const uint32_t offset = address - kMathFirst;
+        value = math_.ReadWord(offset);
+        if ((offset == 0u || offset == MathUnit::kSquareRootFirst) && Now(cpu) < math_busy_until_[offset == 0u ? 0 : 1]) {
+            value |= 0x8000u;
+        }
         return true;
     }
     if (cpu == 1 && address >= kWifiFirst && address <= kWifiLast) {
@@ -241,20 +304,18 @@ bool Io::WriteWord(int cpu, uint32_t address, uint32_t value, uint32_t mask) {
         if (cpu != CardOwner()) {
             return true; // The other CPU has the slot.
         }
-        card_.WriteWord(address - kCardFirst, value, mask);
-        if (address == kCardRomCtrl) {
-            PumpCardDma();
-        }
+        SyncCard(cpu);
+        card_.WriteWord(address - kCardFirst, value, mask, Now(cpu));
         return true;
     }
     if (address == kSpi && cpu == 1) {
-        if (spi_.WriteWord(value, mask, memory_.firmware_image())) {
-            self.iflags |= Spi::kIrq;
-        }
+        spi_.WriteWord(value, mask, Now(cpu), memory_.firmware_image());
         return true;
     }
     if (cpu == 0 && address >= kMathFirst && address <= kMathLast) {
-        math_.WriteWord(address - kMathFirst, value, mask);
+        const uint32_t offset = address - kMathFirst;
+        math_.WriteWord(offset, value, mask);
+        math_busy_until_[offset < MathUnit::kSquareRootFirst ? 0 : 1] = Now(cpu) + math_.Duration(offset);
         return true;
     }
     if (cpu == 1 && address >= kWifiFirst && address <= kWifiLast) {
@@ -378,14 +439,20 @@ void Io::FlushTimers(int cpu) noexcept {
 }
 
 
-void Io::SyncTimers(int cpu) noexcept {
-    SliceClock& clock = slice_clocks_[cpu];
+// How far `cpu` is into its slice, in ARM7 cycles.
+uint32_t Io::SlicePosition(int cpu) const noexcept {
+    const SliceClock& clock = slice_clocks_[cpu];
     if (clock.balance == nullptr) {
-        FlushTimers(cpu);
-        return;
+        return 0u;
     }
     const int64_t position = std::clamp<int64_t>(static_cast<int64_t>(clock.cycles) - *clock.balance, 0, clock.cycles);
-    const uint32_t now = static_cast<uint32_t>(position) >> (cpu == 0 ? 1u : 0u);
+    return static_cast<uint32_t>(position) >> (cpu == 0 ? 1u : 0u);
+}
+
+
+void Io::SyncTimers(int cpu) noexcept {
+    SliceClock& clock = slice_clocks_[cpu];
+    const uint32_t now = SlicePosition(cpu);
     if (now > clock.timers_done) {
         timer_batches_[cpu].pending += now - clock.timers_done;
         clock.timers_done = now;
@@ -394,13 +461,27 @@ void Io::SyncTimers(int cpu) noexcept {
 }
 
 
-void Io::AdvanceTimers(uint32_t cycles) {
+void Io::AdvanceTimers(uint32_t cycles, bool cpus_idle) {
     for (int cpu = 0; cpu < 2; ++cpu) {
         timer_batches_[cpu].pending += cycles - slice_clocks_[cpu].timers_done;
         slice_clocks_[cpu].timers_done = 0u;
         if (timer_batches_[cpu].pending >= timer_batches_[cpu].until_overflow) {
             FlushTimers(cpu);
         }
+    }
+    // Several words may have come since the last slice. Each moves at its own time, so the next one is not late.
+    const uint64_t end = time_ + cycles;
+    while (card_.event_at() <= end) {
+        time_ = card_.event_at();
+        if (cpus_idle) {
+            dma_cycles_ = {}; // nobody was held up by the word before
+        }
+        card_.Advance(time_);
+        PumpCardDma();
+    }
+    time_ = end;
+    if (spi_.ConsumeIrq(time_)) {
+        cpus_[1].iflags |= Spi::kIrq;
     }
     wifi_.Advance(cycles);
     if (wifi_.ConsumeIrq()) {
@@ -456,6 +537,8 @@ void Io::StartLine(uint16_t vcount) {
     if (vcount == 0u) {
         memory_.gpu3d().FinishRender(); // the 3D picture rendered from line 214 is shown from line 0
     }
+    memory_.engine(0).StartLine(vcount);
+    memory_.engine(1).StartLine(vcount);
     const bool vblank = vcount >= kVisibleLines && vcount < kTotalLines - 1u; // Flag clears on the last line.
     for (int cpu = 0; cpu < 2; ++cpu) {
         CpuIo& self = cpus_[cpu];
@@ -466,6 +549,17 @@ void Io::StartLine(uint16_t vcount) {
                 self.iflags |= kIrqVBlank;
             }
             TriggerDma(cpu, 1u); // V-Blank DMA on both CPUs
+        }
+    }
+    // Start mode 3. GBATEK only says "synchronize to start of display". The GBA's mode in its place, video capture, moves
+    // one line at a time from line 2 on and turns itself off two lines after the last: taken to be the same here.
+    if (vcount >= 2u && vcount < kVisibleLines + 2u) {
+        TriggerDma(0, kDmaStartOfDisplay);
+    } else if (vcount == kVisibleLines + 2u) {
+        for (DmaChannel& channel : cpus_[0].dma) {
+            if (DmaStartMode(0, channel.control) == kDmaStartOfDisplay) {
+                channel.control &= ~kDmaEnable;
+            }
         }
     }
     if (vcount < kVisibleLines) {
@@ -506,7 +600,7 @@ void Io::StartHBlank() {
 }
 
 
-uint32_t Io::DmaStartMode(int cpu, uint32_t control) const noexcept {
+uint32_t Io::DmaStartMode(int cpu, uint32_t control) noexcept {
     return cpu == 0 ? (control >> 27u) & 7u : (control >> 28u) & 3u;
 }
 
@@ -521,6 +615,7 @@ void Io::WriteDma(int cpu, uint32_t channel_index, uint32_t field, uint32_t valu
         channel.destination = Merge(channel.destination, value, mask);
         return;
     }
+    SyncCard(cpu);
     const bool was_enabled = (channel.control & kDmaEnable) != 0u;
     channel.control = Merge(channel.control, value, mask);
     if (was_enabled || (channel.control & kDmaEnable) == 0u) {
@@ -582,21 +677,76 @@ void Io::RunDma(int cpu, uint32_t channel_index) {
 }
 
 
+const Io::DmaChannel* Io::CardDma() const noexcept {
+    const int owner = CardOwner();
+    const auto& channels = cpus_[owner].dma;
+    const auto found = std::find_if(channels.begin(), channels.end(), [owner](const DmaChannel& channel) {
+        return (channel.control & kDmaEnable) != 0u && DmaStartMode(owner, channel.control) == (owner == 0 ? 5u : 2u);
+    });
+    return found != channels.end() ? &*found : nullptr;
+}
+
+
+void Io::SyncCard(int cpu) noexcept {
+    if (cpu == CardOwner() && Now(cpu) >= card_.event_at() && CardDma() == nullptr) { // a DMA takes its words at the end of the slice
+        card_.Advance(Now(cpu));
+        RaiseCardIrq();
+    }
+}
+
+
+// Programs wait for each word in a small loop, for a good part of a loading screen. When the last two rounds took equally long
+// and the next one is sure to be the same, this read takes as long as all those that cannot see a change either.
+void Io::SkipCardPolls(int cpu, uint32_t romctrl) noexcept {
+    const SliceClock& clock = slice_clocks_[cpu];
+    if ((romctrl & (GameCard::kBusy | GameCard::kDataReady)) != GameCard::kBusy || clock.balance == nullptr) {
+        return;
+    }
+    const uint32_t shift = cpu == 0 ? 1u : 0u;
+    const int64_t now = static_cast<int64_t>(time_ << shift) + clock.cycles - *clock.balance;
+    const uint32_t pc = attached_cpus_[cpu]->state().r[15];
+    CardPoll& poll = card_polls_[cpu];
+    const uint64_t period = pc == poll.pc ? static_cast<uint64_t>(now) - poll.at : 0u;
+    const bool steady = period != 0u && period == poll.period && period < 0x100u;
+    const bool checked = steady && poll.checked; // it has been in the loop since
+    poll = {pc, static_cast<uint64_t>(now), period, checked ? poll.loop_bytes : 0u, steady};
+    if (steady && !checked) {
+        poll.loop_bytes = LoopBytes(attached_cpus_[cpu]->state(), cpu == 0 ? memory_.arm9() : memory_.arm7(), romctrl);
+    }
+    if (poll.loop_bytes == 0u) {
+        return;
+    }
+    const int64_t change = static_cast<int64_t>(card_.event_at() << shift);
+    const int64_t rounds = (std::min(change - now, *clock.balance) - 1) / static_cast<int64_t>(period);
+    if (rounds > 0) {
+        poll.at += static_cast<uint64_t>(rounds) * period;
+        attached_cpus_[cpu]->Stall(static_cast<uint32_t>(rounds * static_cast<int64_t>(period)));
+    }
+}
+
+
+// Until when nobody but a program that asks can tell that words arrive: with a DMA for each, the last one ends the block.
+uint64_t Io::CardDeadline() const noexcept {
+    const DmaChannel* dma = CardDma();
+    if (dma == nullptr) {
+        return card_.words_remaining() == 0u ? card_.event_at() : GameCard::kNever;
+    }
+    constexpr uint32_t kRepeat = 1u << 25;
+    constexpr uint32_t kIrq = 1u << 30;
+    return (dma->control & (kRepeat | kIrq)) == kRepeat && dma->internal_count == 1u ? card_.last_word_at() : card_.event_at();
+}
+
+
 void Io::PumpCardDma() {
     // One DMA run per ready card word; the DMA itself reads 4100010h, so this loops instead of recursing.
     const int owner = CardOwner();
-    const uint32_t mode = owner == 0 ? 5u : 2u;
     while (card_.data_ready()) {
         const uint32_t words_before = card_.words_remaining();
-        bool ran = false;
-        for (uint32_t channel = 0u; channel < 4u && !ran; ++channel) {
-            const uint32_t control = cpus_[owner].dma[channel].control;
-            if ((control & kDmaEnable) != 0u && DmaStartMode(owner, control) == mode) {
-                RunDma(owner, channel);
-                ran = true;
-            }
+        const DmaChannel* dma = CardDma();
+        if (dma != nullptr) {
+            RunDma(owner, static_cast<uint32_t>(dma - cpus_[owner].dma.data()));
         }
-        if (!ran || card_.words_remaining() == words_before) {
+        if (dma == nullptr || card_.words_remaining() == words_before) {
             break; // No card DMA (the CPU reads the port itself), or one that does not read 4100010h.
         }
     }
@@ -676,11 +826,18 @@ void Io::SyncState(core::StateStream& s) {
     FlushTimers(1);
     s.Tag("DSIO");
     s.Value(cpus_);
+    for (CpuIo& cpu : cpus_) { // before version 10 it held whatever was there
+        cpu.padding = 0u;
+        cpu.padding_middle = 0u;
+        cpu.timers.ClearPadding();
+    }
     ipc_.SyncState(s);
-    card_.SyncState(s);
-    spi_.SyncState(s);
+    card_.SyncState(s, time_);
+    card_polls_ = {};
+    spi_.SyncState(s, time_);
     s.Value(math_);
-    s.Value(rtc_);
+    math_.ClearPadding();
+    rtc_.SyncState(s);
     wifi_.SyncState(s);
     sound_.SyncState(s);
     s.Value(dma_fill_);
@@ -704,6 +861,12 @@ void Io::SyncState(core::StateStream& s) {
     } else {
         sleeping_ = false;
         dma_cycles_ = {};
+    }
+    if (s.version() >= 13u) {
+        s.Time(math_busy_until_[0], time_);
+        s.Time(math_busy_until_[1], time_);
+    } else if (s.loading()) {
+        math_busy_until_ = {};
     }
     if (s.loading()) {
         timer_batches_ = {};

@@ -5,11 +5,14 @@
 // the DS RTC's (bytes LSB first; MSB-first commands accepted too), with the GBA
 // register set: control (24-hour mode, power-off flag), date/time, time, and the
 // force-reset and force-IRQ strobes; the alarm and free registers read FFh.
-// The date and time come from the host clock.
-// shortcut: date/time writes are ignored and the per-minute IRQ is not generated.
+// What the game sets goes to <game>.rtc (see core/SettableClock.h).
+
+#include "emugbds/core/SettableClock.h"
 
 #include <array>
 #include <cstdint>
+#include <filesystem>
+#include <string>
 
 namespace emugbds::core {
 class StateStream;
@@ -25,11 +28,18 @@ public:
     static constexpr uint8_t kSio = 1u << 1;
     static constexpr uint8_t kCs = 1u << 2;
 
-    void Reset() noexcept;
+    // A chip whose battery kept what is in `path`, or a new one that shows the host's time.
+    void Load(const std::filesystem::path& path);
+    // Writes the file if the game has set the clock.
+    bool Flush(std::string& error);
+    void DetachFile() noexcept { clock_.DetachFile(); }
+    bool changed() const noexcept { return clock_.changed(); }
     // The GPIO data bits as the GBA drives them.
     void WritePins(uint8_t pins) noexcept;
     // SIO as driven by the RTC (meaningful while the GBA reads it).
     bool sio() const noexcept { return sio_out_; }
+    // Whether the cartridge interrupt has come since the last call. Once a frame is enough: the clock counts seconds.
+    bool ConsumeInterrupt() noexcept;
 
 private:
     enum class Register : uint8_t { ForceReset, Control, DateTime, Time, ForceIrq, Unused, None };
@@ -37,7 +47,7 @@ private:
     void ClockIn(bool bit) noexcept;
     void StartCommand(uint8_t command) noexcept;
     uint8_t ParameterByte(uint32_t index) const noexcept;
-    void LatchDateTime() noexcept;
+    void StoreParameter(uint32_t index, uint8_t value) noexcept;
 
     uint8_t pins_ = 0;
     bool sio_out_ = false;
@@ -48,7 +58,10 @@ private:
     Register register_ = Register::None;
     bool reading_ = false;
     uint8_t control_ = 0x40u; // 24-hour mode, power-off flag clear: a cartridge with a good battery
-    std::array<uint8_t, 7> date_time_{}; // year, month, day, day of week, hour, minute, second (BCD)
+    core::SettableClock clock_;
+    bool interrupt_low_ = false; // the chip's own interrupt pin; the cartridge inverts it
+    bool interrupt_ = false;
+    core::SettableClock::Registers date_time_{}; // as last read or written
 };
 
 } // namespace emugbds::ingba

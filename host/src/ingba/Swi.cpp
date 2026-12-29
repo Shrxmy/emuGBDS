@@ -30,33 +30,86 @@ std::array<int16_t, 4u> AffineMatrix(int32_t scale_x, int32_t scale_y, uint16_t 
         static_cast<int16_t>((scale_y * sine) >> 14), static_cast<int16_t>((scale_y * cosine) >> 14)};
 }
 
+uint32_t DivisionWait(uint32_t quotient) noexcept {
+    uint32_t cycles = 87u - kCallCycles;
+    while (quotient > 1u) {
+        cycles += 13u;
+        quotient >>= 1u;
+    }
+    return cycles;
+}
+
+// SWI 08h: the BIOS improves a guess until it no longer gets smaller (Newton), and divides bit by bit each time. That is
+// why the time jumps around with the value. All 72 values measured (1 to FFFFFFFFh) come out to the cycle.
+uint32_t SquareRootWait(uint32_t value) noexcept {
+    if (value == 0u) {
+        return 116u - kCallCycles;
+    }
+    uint32_t cycles = 78u - kCallCycles;
+    uint32_t guess = 1u;
+    while (guess < value / guess) { // powers of two, so this is a shift
+        guess *= 2u;
+        cycles += 6u;
+    }
+    for (;;) {
+        uint32_t shift = 0u; // lines the guess up with the value
+        while (guess << shift < value / 2u) {
+            ++shift;
+        }
+        const uint32_t digits = shift + (guess << shift == value / 2u ? 2u : 1u);
+        cycles += 6u + 5u * (shift + 1u) + 8u * digits;
+        const uint32_t next = (guess + value / guess) / 2u;
+        if (next >= guess) {
+            return cycles;
+        }
+        guess = next;
+    }
+}
+
 // SWI 09h: a series in t^2, so it drifts beyond +/-45 degrees, and games see that error (GBATEK). The
 // coefficients are the ones the BIOS multiplies with. 32-bit products wrap as on the ARM7.
-uint32_t ArcTan(uint32_t tangent) noexcept {
+struct ArcTanResult {
+    uint32_t angle;
+    uint32_t minus_square; // the BIOS leaves these two in r1 and r3
+    uint32_t sum;
+};
+
+ArcTanResult ArcTan(uint32_t tangent) noexcept {
     const auto product = [](uint32_t a, uint32_t b) { return static_cast<int32_t>(a * b); };
     const uint32_t minus_square = 0u - static_cast<uint32_t>(product(tangent, tangent) >> 14);
     uint32_t sum = 0xA9u;
     for (const uint32_t coefficient : {0x390u, 0x91Cu, 0xFB6u, 0x16AAu, 0x2081u, 0x3651u, 0xA2F9u}) {
         sum = static_cast<uint32_t>(product(sum, minus_square) >> 14) + coefficient;
     }
-    return static_cast<uint32_t>(product(sum, tangent) >> 16);
+    return {static_cast<uint32_t>(product(sum, tangent) >> 16), minus_square, sum};
 }
 
 // SWI 0Ah: ArcTan of the smaller side over the larger one, from the nearest axis.
-uint32_t ArcTan2(int32_t x, int32_t y) noexcept {
+// `r1` changes only where there is a polynomial to work out.
+uint32_t ArcTan2(int32_t x, int32_t y, uint32_t& r1) noexcept {
     if (y == 0) {
         return x < 0 ? 0x8000u : 0u;
     }
     if (x == 0) {
         return y < 0 ? 0xC000u : 0x4000u;
     }
-    const auto ratio = [](int32_t a, int32_t b) { return ArcTan(static_cast<uint32_t>(static_cast<int64_t>(a) * 0x4000 / b)); };
+    const auto ratio = [&r1](int32_t a, int32_t b) {
+        const auto scaled = static_cast<int32_t>(static_cast<uint32_t>(a) << 14u); // 32 bits, as in the BIOS
+        const ArcTanResult result = ArcTan(static_cast<uint32_t>(static_cast<int64_t>(scaled) / b));
+        r1 = result.minus_square;
+        return result.angle;
+    };
     const int64_t width = std::abs(static_cast<int64_t>(x));
     const int64_t height = std::abs(static_cast<int64_t>(y));
     if (width > height || (width == height && (x > 0 || y > 0))) {
         return ratio(y, x) + (x < 0 ? 0x8000u : y < 0 ? 0x10000u : 0u); // yes, a tiny angle below 0 gives 10000h
     }
     return (y < 0 ? 0xC000u : 0x4000u) - ratio(x, y);
+}
+
+// What a byte more takes in EWRAM than in IWRAM.
+uint32_t EwramWait(uint32_t address) noexcept {
+    return (address >> 24u) == 0x02u ? 2u : 0u;
 }
 
 // SWI 1Fh: the playback rate for a MIDI key, with a straight line between two semitones.
@@ -100,6 +153,26 @@ bool Core::OnSoftwareInterrupt(uint8_t swi_imm, uint32_t next_pc, bool from_thum
         return true;
     }
 
+    if (swi == 0x04u || swi == 0x05u) { // IntrWait, VBlankIntrWait
+        if (swi == 0x05u) {
+            cpu_.state().r[0] = 1u;
+            cpu_.state().r[1] = 1u;
+        }
+        if ((cpu_.state().r[1] & 0x3FFFu) != 0u) { // a console never returns from waiting for nothing
+            RunInBios(0u, next_pc, kHleIntrWaitAddress);
+        }
+        return true;
+    }
+
+    if (swi == 0x0Bu || swi == 0x0Cu) { // CpuSet, CpuFastSet
+        const uint32_t source = cpu_.state().r[0];
+        const uint32_t bytes = (cpu_.state().r[2] & 0x001FFFFFu) * 4u;
+        if (bytes != 0u && (source & 0x0E000000u) != 0u && ((source + bytes) & 0x0E000000u) != 0u) { // the BIOS does not copy itself
+            RunInBios(swi == 0x0Bu ? kCpuSet : kCpuFastSet, next_pc, kHleCallAddress);
+            return true;
+        }
+    }
+
     const uint32_t saved_cpsr = cpu_.state().cpsr;
     cpu_.WriteSpsrForMode(arm::kCpuModeSupervisor, saved_cpsr);
     uint32_t svc_cpsr = (saved_cpsr & ~arm::kCpuModeMask) | arm::kCpuModeSupervisor;
@@ -108,6 +181,7 @@ bool Core::OnSoftwareInterrupt(uint8_t swi_imm, uint32_t next_pc, bool from_thum
     cpu_.WriteCpsr(svc_cpsr);
     cpu_.state().r[14] = next_pc | (from_thumb ? 1u : 0u);
 
+    swi_cycles_ = 0u;
     const bool handled = HandleSoftwareInterrupt(swi, error);
     bus_.SetBiosLatch(0xE3A02004u);
 
@@ -115,9 +189,24 @@ bool Core::OnSoftwareInterrupt(uint8_t swi_imm, uint32_t next_pc, bool from_thum
     cpu_.SetThumbState(from_thumb);
     const uint32_t old_pc = cpu_.state().r[15];
     cpu_.state().r[15] = next_pc & (from_thumb ? ~1u : ~3u);
-    intr_wait_pc_ = cpu_.state().r[15];
     arm::RecordPcFlowEvent("SWI.RETURN", old_pc, cpu_.state().r[15], static_cast<uint32_t>(swi_imm), cpu_.state().cpsr, cpu_.state().r[14], cpu_.state().r[13], frame_counter_);
+    // Results are ready immediately. Spend the estimated time in the built-in
+    // BIOS so timers and interrupts can run. VRAM contention is omitted.
+    if (handled && swi_cycles_ >= kWaitCycles) {
+        RunInBios((swi_cycles_ + kWaitCycles / 2u) / kWaitCycles, next_pc, kHleCallAddress);
+    }
     return handled;
+}
+
+
+void Core::RunInBios(uint32_t what, uint32_t next_pc, uint32_t address) {
+    cpu_.EnterException(arm::kCpuModeSupervisor, address, false, next_pc, true);
+    arm::CpuState& state = cpu_.state();
+    state.r[13] -= 12u;
+    bus_.Write32(state.r[13], state.r[11]);
+    bus_.Write32(state.r[13] + 4u, state.r[12]);
+    bus_.Write32(state.r[13] + 8u, state.r[14]);
+    state.r[12] = what;
 }
 
 
@@ -127,20 +216,34 @@ bool Core::HandleSoftwareInterrupt(uint8_t swi_imm, std::string& error) {
         RegisterRamReset(cpu_.state().r[0]);
         return true;
     case 0x02: // Halt
-        bus_.Write8(kHaltCntAddress, 0x00u);
+        bus_.RequestHalt(false);
         return true;
     case 0x03: // Stop
-        bus_.Write8(kHaltCntAddress, 0x80u);
+        bus_.RequestHalt(true);
         return true;
     case 0x27: // CustomHalt
-        bus_.Write8(kHaltCntAddress, static_cast<uint8_t>(cpu_.state().r[2]));
+        bus_.RequestHalt((cpu_.state().r[2] & 0x80u) != 0u);
         return true;
-    case 0x09:
-        cpu_.state().r[0] = ArcTan(cpu_.state().r[0]);
+    case 0x09: {
+        swi_cycles_ = 118u - kCallCycles; // 116 to 125
+        const ArcTanResult result = ArcTan(cpu_.state().r[0]);
+        cpu_.state().r[0] = result.angle;
+        cpu_.state().r[1] = result.minus_square;
+        cpu_.state().r[3] = result.sum;
         return true;
-    case 0x0A:
-        cpu_.state().r[0] = ArcTan2(static_cast<int16_t>(cpu_.state().r[0]), static_cast<int16_t>(cpu_.state().r[1]));
+    }
+    case 0x0A: {
+        const auto x = static_cast<int32_t>(cpu_.state().r[0]);
+        const auto y = static_cast<int32_t>(cpu_.state().r[1]);
+        const int64_t a = std::abs(static_cast<int64_t>(x));
+        const int64_t b = std::abs(static_cast<int64_t>(y));
+        // Axis-aligned vectors skip the fixed-point division and polynomial.
+        swi_cycles_ = a == 0 || b == 0 ? 91u - kCallCycles : 105u + DivisionWait(
+            static_cast<uint32_t>(a < b ? (a << 14) / b : (b << 14) / a));
+        cpu_.state().r[0] = ArcTan2(x, y, cpu_.state().r[1]);
+        cpu_.state().r[3] = 0x170u; // where its last division returned to
         return true;
+    }
     case 0x0F:
         ExecuteObjAffineSet();
         return true;
@@ -157,32 +260,62 @@ bool Core::HandleSoftwareInterrupt(uint8_t swi_imm, std::string& error) {
     case 0x19: // SoundBias; the BIOS gets there in small steps, to avoid a click
         bus_.Write16(kSoundBiasAddress, static_cast<uint16_t>((bus_.Io16(kSoundBiasAddress) & 0xFC00u) | (cpu_.state().r[0] != 0u ? 0x200u : 0u)));
         return true;
+    case 0x1A:
+        SoundDriverInit(cpu_.state().r[0]);
+        return true;
+    case 0x1B:
+        SoundDriverMode(cpu_.state().r[0]);
+        return true;
+    case 0x1C:
+        SoundDriverMain();
+        return true;
+    case 0x1D:
+        SoundDriverVSync();
+        return true;
+    case 0x1E:
+        SoundChannelClear();
+        return true;
+    case 0x28:
+        SoundDriverVSyncOff();
+        return true;
+    case 0x29:
+        SoundDriverVSyncOn();
+        return true;
     case 0x1F: // MidiKey2Freq
         cpu_.state().r[0] = MidiKeyToFrequency(bus_.Read32(cpu_.state().r[0] + 4u), cpu_.state().r[1] & 0xFFu, cpu_.state().r[2] & 0xFFu);
         return true;
     case 0x25: // MultiBoot: no other console is connected
         cpu_.state().r[0] = 1u;
         return true;
-    case 0x2A: // SoundDriverJmpTableCopy
+    case 0x2A: // SoundGetJumpList: games copy it and put their own functions over it
+        for (uint32_t i = 0u; i < 36u; ++i) {
+            bus_.Write32(cpu_.state().r[0] + i * 4u, kHleMusicPlayerAddress | 1u);
+        }
         return true;
+    case 0x20: // the BIOS's music player, which is not documented, by call or through that list
+    case 0x21:
+    case 0x22:
+    case 0x23:
+    case 0x24:
+        last_unsupported_swi_ = swi_imm;
+        error = "This game plays its music with the GBA BIOS's own player. That needs a GBA BIOS file: Settings > BIOS files";
+        return false;
     case 0x0D: // GetBiosChecksum
         cpu_.state().r[0] = 0xBAAE187Fu;
         return true;
     case 0x0E: // BgAffineSet
         return ExecuteBgAffineSet();
-    case 0x04: // IntrWait
-        ExecuteIntrWait(false);
-        return true;
-    case 0x05: // VBlankIntrWait
-        ExecuteIntrWait(true);
-        return true;
-    case 0x06: { // Div
-        const int64_t numerator = static_cast<int64_t>(static_cast<int32_t>(cpu_.state().r[0]));
-        const int64_t denominator = static_cast<int64_t>(static_cast<int32_t>(cpu_.state().r[1]));
+    case 0x06: // Div
+    case 0x07: { // DivArm reverses the arguments
+        const bool reversed = swi_imm == 0x07;
+        const int64_t numerator = static_cast<int32_t>(cpu_.state().r[reversed ? 1 : 0]);
+        const int64_t denominator = static_cast<int32_t>(cpu_.state().r[reversed ? 0 : 1]);
+        swi_cycles_ = reversed ? 3u : 0u;
         if (denominator == 0) {
-            cpu_.state().r[0] = 0u;
+            swi_cycles_ += DivisionWait(0u);
+            cpu_.state().r[0] = numerator < 0 ? 0xFFFFFFFFu : 1u; // for -1, 0 and 1; a console hangs with the others
             cpu_.state().r[1] = static_cast<uint32_t>(numerator);
-            cpu_.state().r[3] = 0u;
+            cpu_.state().r[3] = 1u;
             return true;
         }
         const int64_t quotient = numerator / denominator;
@@ -191,34 +324,18 @@ bool Core::HandleSoftwareInterrupt(uint8_t swi_imm, std::string& error) {
         cpu_.state().r[1] = static_cast<uint32_t>(remainder);
         const int64_t abs_quotient = quotient < 0 ? -quotient : quotient;
         cpu_.state().r[3] = static_cast<uint32_t>(abs_quotient);
-        return true;
-    }
-    case 0x07: { // DivArm (r0=denominator, r1=numerator)
-        const int64_t denominator = static_cast<int64_t>(static_cast<int32_t>(cpu_.state().r[0]));
-        const int64_t numerator = static_cast<int64_t>(static_cast<int32_t>(cpu_.state().r[1]));
-        if (denominator == 0) {
-            cpu_.state().r[0] = 0u;
-            cpu_.state().r[1] = static_cast<uint32_t>(numerator);
-            cpu_.state().r[3] = 0u;
-            return true;
-        }
-        const int64_t quotient = numerator / denominator;
-        const int64_t remainder = numerator % denominator;
-        cpu_.state().r[0] = static_cast<uint32_t>(quotient);
-        cpu_.state().r[1] = static_cast<uint32_t>(remainder);
-        const int64_t abs_quotient = quotient < 0 ? -quotient : quotient;
-        cpu_.state().r[3] = static_cast<uint32_t>(abs_quotient);
+        swi_cycles_ += DivisionWait(cpu_.state().r[3]);
         return true;
     }
     case 0x08: { // Sqrt
+        swi_cycles_ = SquareRootWait(cpu_.state().r[0]);
         const double root = std::sqrt(static_cast<double>(cpu_.state().r[0]));
         cpu_.state().r[0] = static_cast<uint32_t>(root);
         return true;
     }
-    case 0x0B: // CpuSet
-        return ExecuteCpuSet(false);
-    case 0x0C: // CpuFastSet
-        return ExecuteCpuSet(true);
+    case 0x0B: // CpuSet and CpuFastSet with nothing to copy
+    case 0x0C:
+        return true;
     case 0x11: // LZ77UnCompWram
         return ExecuteLz77UnComp(false, error);
     case 0x12: // LZ77UnCompVram
@@ -313,96 +430,6 @@ void Core::RegisterRamReset(uint32_t reset_flags) {
 }
 
 
-bool Core::ExecuteCpuSet(bool fast) {
-    const uint32_t source = cpu_.state().r[0];
-    const uint32_t destination = cpu_.state().r[1];
-    const uint32_t control = cpu_.state().r[2];
-    const bool fill = (control & (1u << 24)) != 0u;
-    const uint32_t source_bytes = (control & 0x001FFFFFu) * 4u;
-    if ((source & 0x0E000000u) == 0u || ((source + source_bytes) & 0x0E000000u) == 0u) {
-        return true; // the BIOS does not copy itself
-    }
-
-    if (fast) {
-        const uint32_t words = ((control & 0x001FFFFFu) + 7u) & ~7u; // whole 32-byte blocks
-        if (words == 0u) {
-            return true;
-        }
-
-        const uint32_t src_base = source & ~3u;
-        const uint32_t dst_base = destination & ~3u;
-        if (fill) {
-            const uint32_t value = bus_.Read32(src_base);
-            for (uint32_t i = 0; i < words; ++i) {
-                bus_.Write32(dst_base + (i * 4u), value);
-            }
-            return true;
-        }
-
-        for (uint32_t i = 0; i < words; ++i) {
-            const uint32_t value = bus_.Read32(src_base + (i * 4u));
-            bus_.Write32(dst_base + (i * 4u), value);
-        }
-        return true;
-    }
-
-    const bool word_copy = (control & (1u << 26)) != 0u;
-    const uint32_t count = control & 0x001FFFFFu;
-    if (count == 0u) {
-        return true;
-    }
-
-    if (word_copy) {
-        const uint32_t src_base = source & ~3u;
-        const uint32_t dst_base = destination & ~3u;
-        if (fill) {
-            const uint32_t value = bus_.Read32(src_base);
-            for (uint32_t i = 0; i < count; ++i) {
-                bus_.Write32(dst_base + (i * 4u), value);
-            }
-            return true;
-        }
-
-        for (uint32_t i = 0; i < count; ++i) {
-            const uint32_t value = bus_.Read32(src_base + (i * 4u));
-            bus_.Write32(dst_base + (i * 4u), value);
-        }
-        return true;
-    }
-
-    const uint32_t src_base = source & ~1u;
-    const uint32_t dst_base = destination & ~1u;
-    if (fill) {
-        const uint16_t value = bus_.Read16(src_base);
-        for (uint32_t i = 0; i < count; ++i) {
-            bus_.Write16(dst_base + (i * 2u), value);
-        }
-        return true;
-    }
-
-    for (uint32_t i = 0; i < count; ++i) {
-        const uint16_t value = bus_.Read16(src_base + (i * 2u));
-        bus_.Write16(dst_base + (i * 2u), value);
-    }
-    return true;
-}
-
-
-// GBATEK SWI 04h/05h: sets IME, then halts until the game's handler reports one of the interrupts at 3007FF8h.
-void Core::ExecuteIntrWait(bool force_vblank) {
-    if (force_vblank) {
-        cpu_.state().r[0] = 1u;
-        cpu_.state().r[1] = 1u;
-    }
-    const uint16_t mask = static_cast<uint16_t>(cpu_.state().r[1] & 0x3FFFu);
-    if ((cpu_.state().r[0] & 1u) != 0u) { // discard old flags
-        bus_.Write16(kBiosIrqFlagsAddress, static_cast<uint16_t>(bus_.Read16(kBiosIrqFlagsAddress) & ~mask));
-    }
-    bus_.Write16(kInterruptMasterEnableAddress, 1u);
-    intr_wait_mask_ = mask;
-}
-
-
 // True once the wait is over, or while the interrupt that woke it is still being handled.
 bool Core::IntrWaitFinished() noexcept {
     if (cpu_.state().r[15] != intr_wait_pc_ || (cpu_.state().cpsr & arm::kCpuModeMask) == arm::kCpuModeIrq) {
@@ -467,6 +494,7 @@ void Core::ExecuteBitUnPack() {
     }
     uint32_t word = 0u;
     uint32_t filled = 0u;
+    swi_cycles_ = 151u - kCallCycles + length * (8u / from_bits) * 26u;
     for (uint32_t i = 0u; i < length; ++i) {
         const uint32_t byte = bus_.Read8(source + i);
         for (uint32_t bit = 0u; bit < 8u; bit += from_bits) {
@@ -502,10 +530,12 @@ bool Core::ExecuteHuffUnComp(std::string& error) {
     uint32_t node = root;
     uint32_t word = 0u;
     uint32_t filled = 0u;
+    swi_cycles_ = 139u - kCallCycles;
     for (uint32_t written = 0u; written < header >> 8u;) {
         const uint32_t bits = bus_.Read32(stream);
         stream += 4u;
         for (uint32_t mask = 0x80000000u; mask != 0u && written < header >> 8u; mask >>= 1u) {
+            swi_cycles_ += 34u;
             const uint32_t right = (bits & mask) != 0u ? 1u : 0u;
             const uint32_t entry = bus_.Read8(node);
             node = (node & ~1u) + (entry & 0x3Fu) * 2u + 2u + right;
@@ -517,6 +547,7 @@ bool Core::ExecuteHuffUnComp(std::string& error) {
                 continue;
             }
             word |= (bus_.Read8(node) & ((1u << unit_bits) - 1u)) << filled;
+            swi_cycles_ += 18u;
             filled += unit_bits;
             node = root;
             if (filled == 32u) {
@@ -537,6 +568,7 @@ void Core::ExecuteDiffUnFilter(uint8_t swi_imm) {
     const uint32_t destination = cpu_.state().r[1];
     const uint32_t size = bus_.Read32(source) >> 8u;
     uint32_t sum = 0u;
+    swi_cycles_ = 103u - kCallCycles + (swi_imm == 0x18u ? size / 2u : size) * (16u + EwramWait(destination));
     if (swi_imm == 0x18u) {
         for (uint32_t i = 0u; i < size; i += 2u) {
             sum += bus_.Read16(source + 4u + i);
@@ -570,6 +602,8 @@ bool Core::ExecuteLz77UnComp(bool vram_mode, std::string& error) {
         return true;
     }
 
+    swi_cycles_ = (vram_mode ? 113u : 103u) - kCallCycles;
+    const uint32_t wait = EwramWait(destination);
     std::vector<uint8_t> output;
     output.reserve(output_size);
     uint32_t cursor = source + 4u;
@@ -579,6 +613,7 @@ bool Core::ExecuteLz77UnComp(bool vram_mode, std::string& error) {
         for (uint32_t bit = 0u; bit < 8u && output.size() < output_size; ++bit) {
             const bool compressed = (flags & (0x80u >> bit)) != 0u;
             if (!compressed) {
+                swi_cycles_ += vram_mode ? 26u : 23u + wait;
                 output.push_back(bus_.Read8(cursor++));
                 continue;
             }
@@ -592,6 +627,7 @@ bool Core::ExecuteLz77UnComp(bool vram_mode, std::string& error) {
                 return false;
             }
 
+            swi_cycles_ += vram_mode ? 38u + length * 45u / 2u : 36u + length * (9u + wait * 2u); // reads back what it wrote
             size_t copy_pos = output.size() - displacement;
             for (uint32_t i = 0u; i < length; ++i) {
                 const uint8_t value = output[copy_pos++];
@@ -629,6 +665,8 @@ bool Core::ExecuteRlUnComp(bool vram_mode, std::string& error) {
         return true;
     }
 
+    swi_cycles_ = (vram_mode ? 120u : 116u) - kCallCycles;
+    const uint32_t wait = EwramWait(destination);
     std::vector<uint8_t> output;
     output.reserve(output_size);
     uint32_t cursor = source + 4u;
@@ -637,6 +675,7 @@ bool Core::ExecuteRlUnComp(bool vram_mode, std::string& error) {
         const uint8_t control = bus_.Read8(cursor++);
         const bool compressed = (control & 0x80u) != 0u;
         const uint32_t count = static_cast<uint32_t>(control & 0x7Fu) + (compressed ? 3u : 1u);
+        swi_cycles_ += count * (vram_mode ? (compressed ? 16u : 20u) : (compressed ? 7u : 14u) + wait);
         if (compressed) {
             const uint8_t value = bus_.Read8(cursor++);
             for (uint32_t i = 0u; i < count; ++i) {

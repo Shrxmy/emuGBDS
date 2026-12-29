@@ -76,6 +76,10 @@ bool Backup::Load(BackupType type, const std::filesystem::path& path, std::strin
     if (!exists) {
         return true;
     }
+    if (std::filesystem::file_size(path, exists_error) > core::kMaxSaveSize && !exists_error) { // not worth reading
+        error = "Save file is larger than this game's save chip: " + path.u8string();
+        return false;
+    }
     std::ifstream input(path, std::ios::binary);
     if (!input.is_open()) {
         error = "Failed to open save file: " + path.u8string();
@@ -302,7 +306,7 @@ bool Backup::Flush(std::string& error) {
 
 
 void Backup::SyncState(core::StateStream& s) {
-    // Only the chip's command state: the save memory itself stays as it is on disk.
+    // The save memory too, for the reason in inds/Backup.cpp.
     s.Tag("GBKP");
     s.Value(flash_state_);
     s.Value(flash_id_mode_);
@@ -311,9 +315,12 @@ void Backup::SyncState(core::StateStream& s) {
     s.Value(eeprom_expected_bits_);
     s.Value(eeprom_read_block_);
     s.Value(eeprom_read_position_);
-    // Checked against the save memory that stays live, which may differ from the state's.
+    if (s.version() >= core::StateStream::kSavesVersion) { // else the save memory stays as it is
+        s.Vector(data_);
+        s.Require(type_ == BackupType::Eeprom ? data_.empty() || ValidSize(type_, data_.size()) : data_.size() == ChipSize(type_));
+    }
     s.Require(flash_bank_ == 0u || (flash_bank_ == 1u && data_.size() > kFlashBankSize));
-    s.Require(eeprom_read_position_ >= kEepromReadBits || (eeprom_read_block_ + 1u) * 8u <= data_.size());
+    s.Require(eeprom_read_position_ >= kEepromReadBits || eeprom_read_block_ < data_.size() / 8u);
 }
 
 } // namespace emugbds::ingba

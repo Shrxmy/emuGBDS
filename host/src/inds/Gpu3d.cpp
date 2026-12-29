@@ -207,7 +207,7 @@ void Gpu3d::WriteWord(uint32_t address, uint32_t value, uint32_t mask) noexcept 
 
 
 void Gpu3d::PushEntry(uint8_t command, uint32_t parameter) noexcept {
-    fifo_.push_back({command, parameter});
+    fifo_.push_back({command, {}, parameter});
     ProcessFifo();
 }
 
@@ -833,6 +833,9 @@ void Gpu3d::SyncState(core::StateStream& s) {
     frame_current_ = false;
     s.Tag("GX3D");
     s.Deque(fifo_);
+    for (FifoEntry& entry : fifo_) {
+        entry.padding = {}; // before version 10 it held whatever was there
+    }
     s.Value(packed_);
     s.Value(packed_count_);
     s.Value(packed_params_);
@@ -883,11 +886,20 @@ void Gpu3d::SyncState(core::StateStream& s) {
     s.Vector(geometry_);
     s.Vector(rendering_);
     s.Require(geometry_.size() <= kMaxPolygons && rendering_.size() <= kMaxPolygons);
-    for (const std::vector<Polygon>* list : {&geometry_, &rendering_}) {
-        for (const Polygon& polygon : *list) {
+    const auto is_color = [](int32_t value) { return value >= 0 && value < 64; }; // the toon table is looked up by it
+    for (std::vector<Polygon>* list : {&geometry_, &rendering_}) {
+        for (Polygon& polygon : *list) {
+            polygon.padding = {};
             s.Require(polygon.count >= 3u && polygon.count <= polygon.vertices.size());
+            for (const Vertex& vertex : polygon.vertices) {
+                s.Require(is_color(vertex.r) && is_color(vertex.g) && is_color(vertex.b));
+            }
         }
     }
+    for (const Vertex& vertex : strip_) {
+        s.Require(is_color(vertex.r) && is_color(vertex.g) && is_color(vertex.b));
+    }
+    s.Require(std::all_of(vertex_color_.begin(), vertex_color_.end(), is_color));
     s.Value(geometry_vertices_);
     s.Value(geometry_flags_);
     s.Value(rendering_flags_);

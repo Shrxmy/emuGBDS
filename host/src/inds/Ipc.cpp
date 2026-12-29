@@ -128,6 +128,7 @@ void Ipc::SyncState(core::StateStream& s) {
         s.Value(side.sync_irq_enable);
         s.Value(side.fifo_control);
         s.Deque(side.send);
+        s.Require(side.send.size() <= kFifoDepth);
         s.Value(side.last_received);
         s.Value(side.send_empty_condition);
         s.Value(side.recv_condition);

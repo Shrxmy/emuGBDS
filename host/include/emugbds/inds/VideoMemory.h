@@ -4,8 +4,7 @@
 // palettes (5000000h) and OAM (7000000h). Banks are mapped in 16 KiB pages into
 // the ARM9 LCDC, engine A/B BG and OBJ areas, the ARM7 area, and the extended
 // palette slots used by the 2D engines (GBATEK "DS Memory Control - VRAM").
-// shortcut: when two banks overlap in one area, the higher bank wins instead of
-// reads being ORed together; real software avoids overlaps.
+// Banks mapped over each other answer together: reads are ORed and writes reach all of them.
 
 #include <array>
 #include <cstdint>
@@ -64,12 +63,24 @@ public:
 private:
     void Remap();
     void MapPages(Area area, uint32_t first_page, uint32_t bank);
+    // Puts `data` (`size` bytes of a bank) into a page or slot, over what is already there.
+    void Map(uint8_t*& slot, uint8_t* data, uint32_t size);
+    // Writes to pages with several banks reach the banks here, before anything looks at one alone.
+    void FlushOverlaps() noexcept;
 
     std::array<std::vector<uint8_t>, 9> banks_;
     std::array<uint8_t, 9> control_{};
     std::array<std::array<uint8_t*, 41>, static_cast<size_t>(Area::Count)> pages_{};
-    std::array<std::array<const uint8_t*, 4>, 2> bg_ext_{};  // 8 KiB slots
-    std::array<const uint8_t*, 2> obj_ext_{};                // 8 KiB
+    std::array<std::array<uint8_t*, 4>, 2> bg_ext_{};  // 8 KiB slots
+    std::array<uint8_t*, 2> obj_ext_{};                // 8 KiB
+    // A page or slot with several banks: the CPUs and the display use `view`; `banks` get the bytes that differ from `mapped`.
+    // shortcut: a write of just the value the banks gave together is not seen as one.
+    struct Overlap {
+        std::vector<uint8_t*> banks;
+        std::vector<uint8_t> view;
+        std::vector<uint8_t> mapped;
+    };
+    std::vector<Overlap> overlaps_;
     std::vector<uint8_t> palette_;
     std::vector<uint8_t> oam_;
 };

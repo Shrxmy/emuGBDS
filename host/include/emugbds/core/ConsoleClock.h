@@ -3,6 +3,7 @@
 // The time the emulated clock chips show: the PC's local time, or a set one, so that a scripted run
 // plays the same way on every PC and every day.
 
+#include <cstdint>
 #include <ctime>
 
 namespace emugbds::core {
@@ -19,6 +20,26 @@ inline std::tm ConsoleLocalTime() noexcept {
     fixed ? gmtime_r(&now, &local) : localtime_r(&now, &local);
 #endif
     return local;
+}
+
+// A date and time as seconds, without any time zone, and back: for clock chips that games can set.
+inline int64_t CivilSeconds(std::tm time) noexcept {
+#ifdef _WIN32
+    return _mkgmtime(&time);
+#else
+    return timegm(&time);
+#endif
+}
+
+inline std::tm CivilTime(int64_t seconds) noexcept {
+    std::tm time{};
+    const std::time_t value = static_cast<std::time_t>(seconds);
+#ifdef _WIN32
+    gmtime_s(&time, &value);
+#else
+    gmtime_r(&value, &time);
+#endif
+    return time;
 }
 
 } // namespace emugbds::core

@@ -49,6 +49,12 @@ public:
 
     // Writes the save file when the contents changed; returns false (with error) on failure.
     bool Flush(std::string& error);
+    // After loading a save state: `before` is what the chip held, `in_state` whether the state had the chip's contents.
+    void StateLoaded(const std::vector<uint8_t>& before, bool in_state) noexcept {
+        if (in_state ? data_ != before : !data_.empty()) { // without them nobody knows whether game and chip still agree
+            file_.Rewound();
+        }
+    }
     // From now on writes stay in memory; the file is left as it is.
     void DetachFile() noexcept { file_.Detach(); }
     const core::BatteryFile& file() const noexcept { return file_; }

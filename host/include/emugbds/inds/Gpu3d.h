@@ -96,9 +96,11 @@ private:
         uint32_t palette = 0;  // PLTT_BASE
         std::array<uint32_t, 4> viewport{}; // x1, y1, x2, y2 when the polygon was defined
         bool translucent = false;
+        std::array<uint8_t, 3> padding{}; // no gap whose leftovers would get into save states
     };
     struct FifoEntry {
         uint8_t command = 0;
+        std::array<uint8_t, 3> padding{}; // as above
         uint32_t parameter = 0;
     };
 

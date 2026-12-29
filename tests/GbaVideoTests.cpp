@@ -104,7 +104,7 @@ void TestIngbaVideoMode3Render(TestContext& t) {
     error.clear();
     t.Expect(core.LoadRom(gba_rom, error), "ingba mode3 core loads ROM");
     error.clear();
-    t.Expect(core.RunFrame(error), "ingba mode3 core runs frame");
+    t.Expect(core.RunFrame(error) && core.RunFrame(error), "ingba mode3 core runs frame"); // the first begins with the two lines a new background waits
 
     const uint32_t* pixels = core.video_pixels();
     t.Expect(pixels != nullptr, "ingba mode3 core exposes video pixels");
@@ -155,7 +155,7 @@ void TestIngbaVideoMode4Render(TestContext& t) {
     error.clear();
     t.Expect(core.LoadRom(gba_rom, error), "ingba mode4 core loads ROM");
     error.clear();
-    t.Expect(core.RunFrame(error), "ingba mode4 core runs frame");
+    t.Expect(core.RunFrame(error) && core.RunFrame(error), "ingba mode4 core runs frames");
 
     const uint32_t* pixels = core.video_pixels();
     t.Expect(pixels != nullptr, "ingba mode4 core exposes video pixels");
@@ -285,7 +285,7 @@ void TestIngbaVideoObjRender(TestContext& t) {
     error.clear();
     t.Expect(core.LoadRom(gba_rom, error), "ingba OBJ core loads ROM");
     error.clear();
-    t.Expect(core.RunFrame(error), "ingba OBJ core runs frame");
+    t.Expect(core.RunFrame(error) && core.RunFrame(error), "ingba OBJ core runs frames");
 
     const uint32_t* pixels = core.video_pixels();
     t.Expect(pixels != nullptr, "ingba OBJ core exposes video pixels");
@@ -469,6 +469,37 @@ void TestIngbaRegistersChangePerScanline(TestContext& t) {
         t.Expect(at(p, 5u, 159u) == kGreen, "ingba palette writes in V-Blank leave the finished frame alone");
     }
     {
+        const auto p = RenderTimedStores(t, "green-swap", {{kNow, 0x04000000u, 0x0403u}, {kNow, 0x04000020u, 0x0100u}, {kNow, 0x04000026u, 0x0100u},
+            {kNow, 0x06000000u + 480u * 40u, 0x001Fu}, {kNow, 0x06000002u + 480u * 40u, 0x03E0u},
+            {kNow, 0x06000000u + 480u * 90u, 0x001Fu}, {kNow, 0x06000002u + 480u * 90u, 0x03E0u}}, {{80u, 0x04000002u, 1u}, {200u, 0x04000002u, 0u}});
+        t.Expect(at(p, 0u, 40u) == kRed && at(p, 1u, 40u) == kGreen, "ingba green stays where it is");
+        t.Expect(at(p, 0u, 90u) == (kRed | kGreen) && at(p, 1u, 90u) == kBlack, "ingba green swap exchanges the green of two dots");
+    }
+    {
+        // 6-dot mosaic over two 8x8 objects of colour stripes 1-4 at x=0 and 8. The second takes over at once if it is of higher priority.
+        for (const uint32_t priority : {0u, 1u}) {
+            std::vector<TimedStore> setup = {{kNow, 0x04000000u, 0x1040u}, {kNow, 0x0400004Cu, 0x0500u}, {kNow, 0x05000202u, 0x001Fu},
+                {kNow, 0x05000204u, 0x03E0u}, {kNow, 0x05000206u, 0x7FFFu}, {kNow, 0x05000208u, 0x7C00u}, {kNow, 0x06010000u, 0x4321u},
+                {kNow, 0x06010002u, 0x4321u}};
+            for (uint32_t i = 0u; i < 128u; ++i) { // attribute 0 of the rest: off
+                setup.push_back({kNow, 0x07000000u + i * 8u, i < 2u ? 0x1050u : 0x0200u});
+            }
+            setup.insert(setup.end(), {{kNow, 0x07000002u, 0u}, {kNow, 0x07000004u, 0x0400u}, {kNow, 0x0700000Au, 8u}, {kNow, 0x0700000Cu, static_cast<uint16_t>(priority << 10u)}});
+            const auto p = RenderTimedStores(t, "sprite-mosaic", setup, {{200u, 0x04000002u, 0u}});
+            t.Expect(at(p, 5u, 80u) == kRed && at(p, 6u, 80u) == kWhite && at(p, 7u, 80u) == kWhite, "ingba object mosaic starts at multiples of its size");
+            t.Expect(at(p, 8u, 80u) == (priority == 0u ? kRed : kWhite) && at(p, 11u, 80u) == at(p, 8u, 80u),
+                "ingba object mosaic goes on into the next object unless that has a higher priority");
+            t.Expect(at(p, 12u, 80u) == kRed, "ingba and starts again at the next multiple");
+        }
+    }
+    for (const uint32_t blank : {0u, 0x0080u}) { // off or forced blank until line 80: shown from the third line start on
+        const auto p = RenderTimedStores(t, "enable-latch", SolidBg0(0x0100u, 0x001Fu, 0x03E0u),
+            {{40u, 0x04000000u, blank != 0u ? 0x0180u : 0u}, {80u, 0x04000000u, 0x0100u}});
+        t.Expect(at(p, 5u, 82u) == (blank != 0u ? kWhite : kRed) && at(p, 5u, 83u) == kGreen,
+            "ingba a background and the end of forced blank wait for two lines");
+        t.Expect(at(p, 5u, 38u) == kGreen && at(p, 5u, 41u) != kGreen, "ingba turning it off does not wait");
+    }
+    {
         auto setup = SolidBg0(0x2100u, 0x001Fu, 0x03E0u); // BG0 + window 0
         setup.push_back({kNow, 0x04000044u, 0x00A0u});
         setup.push_back({kNow, 0x04000048u, 0x0001u});
@@ -514,9 +545,9 @@ void TestIngbaAffineAndMosaic(TestContext& t) {
     {
         const auto p = RenderTimedStores(t, "affine-origin", bitmap, {{200u, 0x0400002Cu, 0x0000u}});
         t.Expect(at(p, 0u, 0u) == kGreen && at(p, 0u, 10u) == kRed, "ingba mode 3 lines follow the unscaled bitmap");
-        // GBATEK: a mid-frame reference write sets the origin of the current line, and PD moves on from there.
-        const auto q = RenderTimedStores(t, "affine-restart", bitmap, {{0u, 0x0400002Cu, 0x0000u}, {80u, 0x0400002Cu, 0x0000u}});
-        t.Expect(at(q, 0u, 10u) == kRed && at(q, 0u, 90u) == kRed && at(q, 0u, 89u) == kBlack, "ingba writing BG2Y mid-frame restarts the bitmap there");
+        // A mid-frame reference write sets the origin of the next line (nba-emu's hw-test ppu/bgx), and PD moves on from there.
+        const auto q = RenderTimedStores(t, "affine-restart", bitmap, {{80u, 0x0400002Cu, 0x0000u}, {200u, 0x0400002Cu, 0x0000u}});
+        t.Expect(at(q, 0u, 10u) == kRed && at(q, 0u, 91u) == kRed && at(q, 0u, 90u) == kBlack, "ingba writing BG2Y mid-frame restarts the bitmap there");
     }
     {
         auto setup = bitmap;
@@ -578,8 +609,8 @@ void TestIngbaRegistersChangeWithinScanline(TestContext& t) {
         const std::vector<TimedStore> setup = {{kNow, 0x04000000u, 0x0403u}, {kNow, 0x04000020u, 0x0100u}, {kNow, 0x04000026u, 0x0100u},
             {kNow, 0x06000000u + 480u * 80u + 200u, 0x001Fu}, {kNow, 0x06000000u + 480u * 81u + 200u, 0x001Fu}};
         const auto p = render("line-affine", setup, 0x04000028u, 0x0A00u, 0x0A00u, 0u, 30u, 1u);
-        t.Expect(row(p, 80u, kRed) == std::make_pair(90u, 1u), "ingba BG2X written within a line sets that line's origin");
-        t.Expect(row(p, 81u, kRed) == std::make_pair(90u, 1u), "ingba and the next line goes on from it");
+        t.Expect(row(p, 80u, kRed) == std::make_pair(100u, 1u), "ingba BG2X written within a line leaves that line alone");
+        t.Expect(row(p, 81u, kRed) == std::make_pair(90u, 1u), "ingba and sets the next line's origin");
         const auto q = render("line-affine-scale", setup, 0x04000020u, 0u, 0x0100u, 0x0100u, 30u, 10u);
         const uint32_t moved = row(q, 80u, kRed).first; // PA=0 stands still for as long as it lasts
         t.Expect(moved > 110u && moved < 125u && row(q, 80u, kRed).second == 1u, "ingba BG2PA counts from the pixel it was written at");
@@ -744,8 +775,8 @@ void TestIngbaHleBiosIrq(TestContext& t) {
     emit(EncodeSwi(0x05u));          // VBlankIntrWait
     emit(EncodeMovImm(4u, 0x33u));   // runs only after the handler reported the interrupt
     emit(EncodeMovImm(6u, 0u));
-    emit(EncodeLdrReg(6u, 6u, 0u));  // the BIOS latch after an IRQ... then SWI: see below
-    emit(EncodeBranchRelativeWords(-2));
+    emit(EncodeLdrReg(6u, 6u, 0u));  // the BIOS latch, over and over
+    emit(EncodeBranchRelativeWords(-4));
     pc = 0x100u;
     literal = 0x300u;
     emit(EncodeMovImm(3u, 0u));      // clobbered on purpose
@@ -764,8 +795,239 @@ void TestIngbaHleBiosIrq(TestContext& t) {
     t.Expect(r[3] == 0x5Au, "ingba the built-in IRQ entry preserves r3");
     t.Expect(r[4] == 0x33u, "ingba VBlankIntrWait returns once the handler sets the BIOS flag");
     t.Expect(r[7] == 0xE25EF004u, "ingba BIOS reads during an IRQ return the opcode at 13Ch");
-    t.Expect(r[6] == 0xE55EC002u, "ingba BIOS reads after an IRQ return the opcode at 144h");
+    t.Expect(r[6] == 0xE3A02004u, "ingba BIOS reads after a call return the opcode at 190h");
     t.Expect(core->bus().Read16(0x03007FF8u) == 0u, "ingba VBlankIntrWait clears the flag it waited for");
+    std::string error;
+    t.Expect(core->RunFrame(error) && r[5] == 2u && r[6] == 0xE55EC002u,
+        "ingba BIOS reads after an IRQ return the opcode at 144h");
+}
+
+// Without a BIOS file the copy calls run as code: a big one takes as long as on a console, and interrupts come through.
+// Madden NFL 07 lost its picture for good after choosing sides when its clearing of VRAM took no time at all.
+void TestIngbaHleMathTiming(TestContext& t) {
+    const auto measure = [&](uint32_t swi, uint32_t x, uint32_t y, uint32_t expected) {
+        auto rom = BuildSyntheticGbaRom();
+        uint32_t pc = 0u;
+        const auto emit = [&](uint32_t word) { WriteWordLe(rom, pc, word); pc += 4u; };
+        const auto load = [&](uint32_t rd, uint32_t value) {
+            const uint32_t literal = 0x200u + rd * 4u;
+            WriteWordLe(rom, literal, value);
+            emit(EncodeLdrLiteralAt(rd, pc, literal));
+        };
+        load(0u, x);
+        load(1u, y);
+        load(5u, 0x04000204u);
+        load(6u, 0x4317u);
+        emit(EncodeStrhImm(6u, 5u, 0u)); // WAITCNT as most games set it
+        load(8u, 0x04000100u);
+        load(9u, 0x00800000u);
+        emit(EncodeStrReg(9u, 8u, 0u)); // start timer 0
+        emit(EncodeSwi(swi));
+        emit(EncodeLdrhImm(4u, 8u, 0u));
+        emit(EncodeBranchRelativeWords(-2));
+        const auto core = RunGbaProgram(t, "hle-math", rom);
+        t.Expect(core->cpu().r[0] == expected, "math SWI returns its result");
+        return core->cpu().r[4];
+    };
+    // What the same calls took on a BIOS file. Sqrt does not simply grow with its argument.
+    const auto takes = [&](uint32_t swi, uint32_t x, uint32_t y, uint32_t result, int32_t cycles) {
+        const auto measured = static_cast<int32_t>(measure(swi, x, y, result));
+        t.Expect(std::abs(measured - cycles) <= 6, "SWI " + std::to_string(swi) + " of " + std::to_string(x) + " took " +
+            std::to_string(measured) + " cycles instead of " + std::to_string(cycles));
+    };
+    takes(6u, 7u, 7u, 1u, 87);
+    takes(6u, 1000000u, 7u, 142857u, 308);
+    takes(7u, 7u, 1000000u, 142857u, 311);
+    takes(8u, 0u, 0u, 0u, 116);
+    takes(8u, 1u, 0u, 1u, 97);
+    takes(8u, 1000000u, 0u, 1000u, 410);
+    takes(8u, 0xFFFFFFFFu, 0u, 0xFFFFu, 615);
+    t.Expect(measure(9u, 0u, 0u, 0u) > 80u, "ArcTan polynomial takes time");
+    const auto axis = measure(10u, 0u, 7u, 0x4000u);
+    t.Expect(axis > 60u && measure(10u, 7u, 7u, 0x2000u) > axis + 180u, "ArcTan2 axis shortcut");
+}
+
+void TestIngbaHleBiosCopy(TestContext& t) {
+    std::vector<uint8_t> rom = BuildSyntheticGbaRom();
+    uint32_t pc = 0u;
+    uint32_t literal = 0x200u;
+    const auto emit = [&](uint32_t word) { WriteWordLe(rom, pc, word); pc += 4u; };
+    const auto load = [&](uint32_t rd, uint32_t value) {
+        WriteWordLe(rom, literal, value);
+        emit(EncodeLdrLiteralAt(rd, pc, literal));
+        literal += 4u;
+    };
+    const auto store = [&](uint32_t address, uint32_t value) {
+        load(1u, address);
+        load(0u, value);
+        emit(EncodeStrReg(0u, 1u, 0u));
+    };
+    store(0x03007FFCu, 0x08000100u); // handler
+    store(0x03000000u, 0x11223344u); // what to fill with
+    store(0x04000004u, 0x00000008u); // V-Blank IRQ
+    store(0x04000200u, 0x00000001u);
+    store(0x04000208u, 0x00000001u);
+    load(0u, 0x03000000u);
+    load(1u, 0x02000000u);
+    load(2u, 0x0100FFC0u);           // fill all of EWRAM but the last 100h bytes
+    load(11u, 0x0BADF00Du);
+    emit(EncodeSwi(0x0Cu));
+    load(9u, 0x03000010u);
+    emit(EncodeLdrReg(9u, 9u, 0u));  // interrupts until then
+    emit(EncodeMovImm(6u, 0u));
+    emit(EncodeLdrReg(6u, 6u, 0u));  // the BIOS latch after a call
+    emit(EncodeBranchRelativeWords(-2));
+    pc = 0x100u;
+    literal = 0x300u;
+    load(1u, 0x03000010u);           // counted in memory: the call gets r4 to r11 back from the stack
+    emit(EncodeLdrReg(0u, 1u, 0u));
+    emit(0xE2800001u);               // ADD r0, r0, #1
+    emit(EncodeStrReg(0u, 1u, 0u));
+    load(1u, 0x04000200u);
+    emit(EncodeMovImm(0u, 1u));
+    emit(EncodeStrhImm(0u, 1u, 2u)); // IF
+    emit(EncodeArmBx(14u));
+    const auto core = RunGbaProgram(t, "hle-copy", rom);
+    t.Expect(core->cpu().r[15] < kGbaBiosSize && core->bus().Read8(0x0203FEFFu) == 0u, "EWRAM is slower to fill than a frame");
+    const auto finished = [&](const emugbds::ingba::Core& on, const std::string& how) {
+        const auto& r = on.cpu().r;
+        t.Expect(on.bus().Read8(0x02000000u) == 0x44u && on.bus().Read8(0x0203FEFFu) == 0x11u && on.bus().Read8(0x0203FF00u) == 0u, how + "it fills what it should");
+        t.Expect(r[9] >= 1u, how + "the V-Blank interrupt came during the call");
+        t.Expect(r[1] == 0x0203FF00u && r[2] == 0x0100FFC0u && r[11] == 0x0BADF00Du && r[13] == 0x03007F00u, how + "registers are as a BIOS leaves them");
+        t.Expect(r[6] == 0xE3A02004u, how + "BIOS reads after a call return the opcode at 190h");
+    };
+    std::string error;
+    std::vector<uint8_t> state;
+    t.Expect(core->SaveState(state, error), "a state in the middle of the call");
+    t.Expect(core->RunFrame(error) && core->RunFrame(error), "the call goes on");
+    finished(*core, "");
+
+    // The state goes on in the built-in BIOS, also where a BIOS file is there by now; the file is back after a reset.
+    const auto dir = MakeTempRoot() / "ingba-programs";
+    WriteFile(dir / "bios.bin", BuildSyntheticGbaBios());
+    emugbds::ingba::Core other;
+    t.Expect(other.Initialize(error) && other.LoadBios(dir / "bios.bin", error) && other.LoadRom(dir / "hle-copy.gba", error) &&
+        other.bus().HasBios(), "the same game with a BIOS file: " + error);
+    t.Expect(other.LoadState(state, error) && !other.bus().HasBios() && other.RunFrame(error) && other.RunFrame(error), "takes the state: " + error);
+    finished(other, "with a BIOS file: ");
+    t.Expect(other.Reset(error) && other.bus().HasBios(), "a reset goes back to the file");
+    std::vector<uint8_t> bios_state, before, after;
+    t.Expect(other.cpu().r[15] < kGbaBiosSize && other.SaveState(bios_state, error), "capture a state executing the file BIOS");
+    t.Expect(core->SaveState(before, error) && !core->LoadState(bios_state, error) &&
+        error.find("GBA BIOS") != std::string::npos, "a missing BIOS cannot be replaced mid-call");
+    t.Expect(core->SaveState(after, error) && after == before, "a refused load leaves the running game unchanged");
+    t.Expect(other.LoadState(bios_state, error) && other.bus().HasBios(), "the state still loads with the BIOS present");
+}
+
+// An interrupt handler that uses a BIOS call must not end the VBlankIntrWait it came in.
+void TestIngbaHleIntrWaitNested(TestContext& t) {
+    std::vector<uint8_t> rom = BuildSyntheticGbaRom();
+    uint32_t pc = 0u;
+    uint32_t literal = 0x200u;
+    const auto emit = [&](uint32_t word) { WriteWordLe(rom, pc, word); pc += 4u; };
+    const auto load = [&](uint32_t rd, uint32_t value) {
+        WriteWordLe(rom, literal, value);
+        emit(EncodeLdrLiteralAt(rd, pc, literal));
+        literal += 4u;
+    };
+    const auto store = [&](uint32_t address, uint32_t value) {
+        load(1u, address);
+        load(0u, value);
+        emit(EncodeStrReg(0u, 1u, 0u));
+    };
+    store(0x03007FFCu, 0x08000100u); // handler
+    store(0x04000004u, 0x00000008u); // V-Blank IRQ
+    store(0x04000100u, 0x00C0E000u); // timer 0: an IRQ every 8192 cycles
+    store(0x04000200u, 0x00000009u);
+    emit(EncodeSwi(0x05u));          // VBlankIntrWait
+    load(1u, 0x04000000u);
+    emit(EncodeLdrhImm(4u, 1u, 6u)); // VCOUNT
+    emit(EncodeBranchRelativeWords(-2));
+    pc = 0x100u;
+    literal = 0x300u;
+    emit(0xE2855001u);               // ADD r5, r5, #1
+    emit(EncodeMovImm(0u, 9u));
+    emit(EncodeMovImm(1u, 3u));
+    emit(EncodeSwi(0x06u));          // Div
+    load(1u, 0x04000200u);
+    emit(EncodeLdrhImm(0u, 1u, 2u));
+    emit(EncodeStrhImm(0u, 1u, 2u)); // IF
+    load(1u, 0x03007FF8u);
+    emit(EncodeStrhImm(0u, 1u, 0u)); // BIOS flags
+    emit(EncodeArmBx(14u));
+    const auto core = RunGbaProgram(t, "hle-nested", rom);
+    t.Expect(core->cpu().r[5] > 5u && core->cpu().r[4] == 160u, "VBlankIntrWait lasts until V-Blank");
+}
+
+// How long an IntrWait takes that timer 1 ends after 400 cycles, counted by timer 0. The same program with a BIOS file
+// gives the same count, which also depends on how fast the CPU wakes up from HALT.
+void TestIngbaHleIntrWaitTime(TestContext& t) {
+    std::vector<uint8_t> rom = BuildSyntheticGbaRom();
+    uint32_t pc = 0u;
+    uint32_t literal = 0x200u;
+    const auto emit = [&](uint32_t word) { WriteWordLe(rom, pc, word); pc += 4u; };
+    const auto load = [&](uint32_t rd, uint32_t value) {
+        WriteWordLe(rom, literal, value);
+        emit(EncodeLdrLiteralAt(rd, pc, literal));
+        literal += 4u;
+    };
+    const auto store = [&](uint32_t address, uint32_t value) {
+        load(1u, address);
+        load(0u, value);
+        emit(EncodeStrReg(0u, 1u, 0u));
+    };
+    store(0x03007FFCu, 0x08000100u); // handler
+    store(0x04000200u, 0x00000010u); // timer 1
+    store(0x04000208u, 1u);
+    store(0x04000104u, 0x10000u - 400u);
+    load(7u, 0x04000100u);
+    emit(EncodeMovImm(2u, 0x80u));
+    emit(EncodeMovImm(3u, 0xC0u));
+    emit(EncodeMovImm(0u, 1u));
+    emit(EncodeMovImm(1u, 0x10u));
+    emit(EncodeStrhImm(2u, 7u, 2u));
+    emit(EncodeStrhImm(3u, 7u, 6u));
+    emit(EncodeSwi(0x04u));
+    emit(EncodeLdrhImm(5u, 7u, 0u));
+    emit(EncodeBranchRelativeWords(-2));
+    pc = 0x100u;
+    literal = 0x300u;
+    emit(EncodeMovImm(1u, 0x10u));
+    emit(0xE2802C02u);               // add r2,r0,#200h
+    emit(EncodeStrhImm(1u, 2u, 2u)); // IF
+    load(3u, 0x03007FF8u);
+    emit(EncodeLdrhImm(2u, 3u, 0u));
+    emit(0xE1822001u);               // orr r2,r2,r1
+    emit(EncodeStrhImm(2u, 3u, 0u));
+    emit(EncodeArmBx(14u));
+    const auto core = RunGbaProgram(t, "hle-wait-time", rom);
+    t.Expect(core->cpu().r[5] == 589u, "a wait takes as long as in the real BIOS: " + std::to_string(core->cpu().r[5]));
+}
+
+// The save chip's bus is 8 bits wide: LDM and STM move one byte of each word, picked by the low address bits.
+void TestIngbaBlockTransferSram(TestContext& t) {
+    std::vector<uint8_t> rom = BuildSyntheticGbaRom();
+    std::memcpy(&rom[0x400u], "SRAM_V113", 9u);
+    uint32_t pc = 0u;
+    uint32_t literal = 0x200u;
+    const auto emit = [&](uint32_t word) { WriteWordLe(rom, pc, word); pc += 4u; };
+    const auto load = [&](uint32_t rd, uint32_t value) {
+        WriteWordLe(rom, literal, value);
+        emit(EncodeLdrLiteralAt(rd, pc, literal));
+        literal += 4u;
+    };
+    load(1u, 0x0E000001u);
+    load(2u, 0x44332211u);
+    load(3u, 0x88776655u);
+    emit(EncodeStmiaNoWriteback(1u, 0x000Cu));
+    emit(EncodeLdmiaNoWriteback(1u, 0x0030u)); // r4, r5
+    load(0u, 0x08000201u + 0x80u);             // the same in Thumb
+    emit(EncodeArmBx(0u));
+    const uint16_t thumb[] = {0x3110u, 0xC10Cu, 0x3908u, 0xC9C0u, 0xE7FEu}; // add r1,10h; stmia r1!,{r2,r3}; sub r1,8; ldmia r1!,{r6,r7}
+    std::memcpy(&rom[0x280u], thumb, sizeof(thumb));
+    const auto core = RunGbaProgram(t, "sram-block", rom);
+    t.Expect(core->cpu().r[4] == 0x22222222u && core->cpu().r[5] == 0x66666666u, "STM and LDM at 0E000001h");
+    t.Expect(core->cpu().r[6] == 0x22222222u && core->cpu().r[7] == 0x66666666u, "STMIA and LDMIA in Thumb");
 }
 
 void TestIngbaDmaTiming(TestContext& t) {
@@ -807,8 +1069,56 @@ void TestIngbaDmaTiming(TestContext& t) {
     bus.Write32(0x040000C0u, 0xF3000000u);
     bus.Write16(0x040000C4u, 0xC001u);     // and 14 count bits
     bus.Write16(0x040000C6u, 0x8400u);
+    bus.Elapse(3u);
+    bus.RunDma();
     t.Expect(bus.Read32(0x03000000u) == 0x11111111u, "ingba DMA ignores the address bits it does not have");
     t.Expect(bus.Read32(0x03000004u) == 0u, "ingba DMA1 ignores the top two count bits");
+}
+
+// Two affine backgrounds in mode 2 read VRAM in every cycle of a visible line, so the CPU gets its turn in H-Blank only.
+void TestIngbaVramWait(TestContext& t) {
+    const auto store_time = [&](uint16_t dispcnt, uint32_t address, uint32_t access) { // cycles for 200 accesses
+        std::vector<uint8_t> rom = BuildSyntheticGbaRom();
+        uint32_t pc = 0u;
+        uint32_t literal = 0x200u;
+        const auto emit = [&](uint32_t word) { WriteWordLe(rom, pc, word); pc += 4u; };
+        const auto load = [&](uint32_t rd, uint32_t value) {
+            WriteWordLe(rom, literal, value);
+            emit(EncodeLdrLiteralAt(rd, pc, literal));
+            literal += 4u;
+        };
+        load(1u, 0x04000000u);
+        load(2u, dispcnt);
+        load(3u, address);
+        load(4u, 200u);
+        load(5u, 0x04000100u);
+        load(6u, 0x00800000u);
+        emit(EncodeStrReg(2u, 1u, 0u));
+        emit(EncodeStrReg(6u, 5u, 0u)); // start timer 0
+        emit(access);
+        emit(EncodeSubImmSetFlags(4u, 4u, 1u));
+        emit((EncodeBranchRelativeWords(-4) & 0x0FFFFFFFu) | 0x10000000u); // BNE
+        emit(EncodeLdrhImm(7u, 5u, 0u));
+        emit(EncodeBranchRelativeWords(-2));
+        const auto core = RunGbaProgram(t, "vram-wait", rom);
+        t.Expect(core->cpu().r[4] == 0u, "the accesses are done within the frame");
+        return core->cpu().r[7];
+    };
+    const uint32_t store = EncodeStrReg(6u, 3u, 0u);
+    const uint32_t fetch = 0xE5930000u; // LDR r0, [r3]
+    const uint32_t one = store_time(0x0402u, 0x06000000u, store);
+    t.Expect(one < 10u * 1232u, "one background leaves the CPU half of the cycles");
+    t.Expect(store_time(0x0C02u, 0x06000000u, store) > one * 3u, "two make it wait for H-Blank");
+    t.Expect(store_time(0x0C02u, 0x06000000u, fetch) > one * 3u, "for a read, too");
+    const uint32_t blank = store_time(0x0C82u, 0x06000000u, store);
+    t.Expect(blank <= one, "a forced blank frees VRAM");
+    t.Expect(store_time(0x0C01u, 0x06000000u, store) == one, "mode 1 has no BG3");
+    t.Expect(store_time(0x0C02u, 0x06010000u, store) == blank, "sprite memory is not theirs");
+
+    // Madden NFL 07: an H-Blank DMA feeds BG2PD from a table that ends in line 158. The game clears the picture,
+    // which lasts into V-Blank, where the interrupt stops the DMA, and only then sets BG2PD for good.
+    // Here the clearing alone has to outlast the lines: no store gets through while a line is drawn.
+    t.Expect(store_time(0x0C02u, 0x06000000u, store) > 20u * 1232u, "a line lets only the few accesses of its H-Blank through");
 }
 
 void TestIngbaVideoTimingFlags(TestContext& t) {
@@ -816,8 +1126,8 @@ void TestIngbaVideoTimingFlags(TestContext& t) {
     std::vector<uint8_t> rom = BuildSyntheticGbaRom();
     WriteWordLe(rom, 0x00u, EncodeLdrLiteralAt(1u, 0x00u, 0x40u));
     WriteWordLe(rom, 0x04u, EncodeLdrLiteralAt(2u, 0x04u, 0x44u));
-    WriteWordLe(rom, 0x08u, EncodeLdrhImm(3u, 1u, 2u));  // VCOUNT
-    WriteWordLe(rom, 0x0Cu, EncodeLdrhImm(4u, 1u, 0u));  // DISPSTAT
+    WriteWordLe(rom, 0x08u, 0xE5914000u);                // LDR r4, [r1]: DISPSTAT and VCOUNT, in one cycle
+    WriteWordLe(rom, 0x0Cu, 0xE1A03824u);                // MOV r3, r4, LSR #16
     WriteWordLe(rom, 0x10u, 0xE7C24003u);                // STRB r4, [r2, r3]
     WriteWordLe(rom, 0x14u, EncodeBranchRelativeWords(-5));
     WriteWordLe(rom, 0x40u, 0x04000004u);
@@ -868,7 +1178,13 @@ std::vector<NamedTest> GbaVideoTests() {
         {"ingba_object_effects", &TestIngbaObjectEffects},
         {"ingba_open_bus", &TestIngbaOpenBus},
         {"ingba_hle_bios_irq", &TestIngbaHleBiosIrq},
+        {"ingba_hle_math_timing", &TestIngbaHleMathTiming},
+        {"ingba_hle_bios_copy", &TestIngbaHleBiosCopy},
+        {"ingba_hle_intr_wait_nested", &TestIngbaHleIntrWaitNested},
+        {"ingba_hle_intr_wait_time", &TestIngbaHleIntrWaitTime},
+        {"ingba_block_transfer_sram", &TestIngbaBlockTransferSram},
         {"ingba_dma_timing", &TestIngbaDmaTiming},
+        {"ingba_vram_wait", &TestIngbaVramWait},
         {"ingba_video_timing_flags", &TestIngbaVideoTimingFlags},
         {"ingba_sound_bias", &TestIngbaSoundBias},
     };

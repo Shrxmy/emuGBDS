@@ -54,6 +54,7 @@ private:
         bool active = false;
         bool ending = false;     // one-shot finished: the last sample plays out its period
         bool stalled = false;    // PNT+LEN under 4 words: busy forever, silent
+        uint8_t padding = 0;     // no gap whose leftovers would get into save states
         int32_t remaining = 0;   // ARM7 cycles to the next timer overflow
         uint32_t delay = 0;      // sample periods before the first real sample
         uint32_t position = 0;   // bytes (PCM), nibbles (ADPCM), or duty step (PSG)
@@ -63,13 +64,16 @@ private:
         int32_t loop_adpcm = 0;
         int32_t loop_adpcm_index = 0;
         uint16_t noise = 0;
+        std::array<uint8_t, 2> padding_end{};
     };
 
     struct Capture {
         uint8_t control = 0; // SNDCAPxCNT; bit 7 is the live busy flag
+        std::array<uint8_t, 3> padding{};
         uint32_t destination = 0;
         uint16_t length = 0; // words (0 acts as 1)
         bool active = false;
+        uint8_t padding_middle = 0;
         int32_t remaining = 0;
         uint32_t position = 0; // bytes
     };

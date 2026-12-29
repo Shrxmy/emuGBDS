@@ -26,7 +26,12 @@ inline constexpr uint32_t kRomBase = 0x08000000u;
 inline constexpr uint32_t kSaveBase = 0x0E000000u;
 inline constexpr uint32_t kSaveEnd = 0x10000000u; // SRAM/FLASH mirrors fill E000000h-FFFFFFFh
 
+inline constexpr uint32_t kHleMusicPlayerAddress = 0x310u; // there too: what SWI 2Ah hands out
+inline constexpr uint32_t kHleCallAddress = 0x154u; // in the built-in BIOS: runs a call that takes time
+inline constexpr uint32_t kHleIntrWaitAddress = 0x320u; // and this one waits for an interrupt
 inline constexpr size_t kBiosSize = 0x00004000u;
+inline constexpr const char* kNeedsBiosFile = "this state was saved inside the GBA BIOS and needs the same BIOS file. "
+    "Select it in Settings > BIOS files and restart the game";
 inline constexpr size_t kEwramSize = 0x00040000u;
 inline constexpr size_t kIwramSize = 0x00008000u;
 inline constexpr size_t kIoSize = 0x00000400u;

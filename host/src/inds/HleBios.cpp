@@ -991,13 +991,26 @@ bool HleBios::HandleSwi(
         }
         cpu.state().r[0] = VolumeTableLookup(cpu.state().r[0]);
         break;
+    case 0x17u: // nothing on the ARM7: a BIOS returns at once
+        handled = !arm9;
+        break;
+    case 0x1Du: // GetBootProcs (NDS7 only): where a BIOS keeps the code that starts a cartridge, scrambled (GBATEK)
+        if (arm9) {
+            handled = false;
+            break;
+        }
+        // As a BIOS file answers. Only the DS menu uses that code, it refuses to run in a game, and the menu needs the file anyway.
+        cpu.state().r[0] = 0x0A2Eu;
+        cpu.state().r[1] = 0x2C3Cu;
+        cpu.state().r[3] = 0x05FFu;
+        break;
     default:
         handled = false;
         break;
     }
 
     if (!handled) {
-        if (error.empty()) {
+        if (error.empty()) { // a console hangs on every other number (tried with BIOS files): say so instead of a frozen picture
             error = std::string("Unsupported ") + (arm9 ? "ARM9" : "ARM7") + " DS BIOS SWI: " +
                 std::to_string(static_cast<unsigned>(swi));
         }

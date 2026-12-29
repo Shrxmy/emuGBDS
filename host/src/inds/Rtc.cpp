@@ -1,6 +1,8 @@
 #include "emugbds/inds/Rtc.h"
 
-#include "emugbds/core/ConsoleClock.h"
+#include "emugbds/core/StateStream.h"
+
+#include <utility>
 
 namespace emugbds::inds {
 namespace {
@@ -11,11 +13,8 @@ constexpr uint16_t kSelect = 1u << 2;
 constexpr uint16_t kDataWrite = 1u << 4;
 constexpr uint8_t kReset = 1u << 0;
 constexpr uint8_t k24Hour = 1u << 1;
+constexpr uint8_t kPm = 1u << 6;         // hour register
 constexpr uint8_t kAlarm1Mode = 1u << 2; // Status 2: the INT1 parameter is the 3-byte alarm, not the frequency
-
-uint8_t Bcd(int value) noexcept {
-    return static_cast<uint8_t>(((value / 10) << 4) | (value % 10));
-}
 
 uint8_t ReverseBits(uint8_t value) noexcept {
     uint8_t reversed = 0u;
@@ -28,7 +27,9 @@ uint8_t ReverseBits(uint8_t value) noexcept {
 } // namespace
 
 void Rtc::Reset() noexcept {
+    core::SettableClock clock = std::move(clock_);
     *this = Rtc{};
+    clock_ = std::move(clock);
     status1_ = k24Hour;
 }
 
@@ -102,7 +103,7 @@ void Rtc::StartCommand(uint8_t command) noexcept {
     register_ = kRegisters[(command >> 4u) & 7u];
     reading_ = (command & 0x80u) != 0u;
     if (reading_ && (register_ == Register::DateTime || register_ == Register::Time)) {
-        LatchDateTime();
+        date_time_ = clock_.Read((status1_ & k24Hour) != 0u, kPm);
     }
 }
 
@@ -115,15 +116,16 @@ void Rtc::StoreParameter(uint32_t index, uint8_t value) noexcept {
             alarm2_ = {};
             clock_adjust_ = 0u;
             free_ = 0u;
+            clock_.Reset();
         }
         status1_ = static_cast<uint8_t>((status1_ & ~0x0Eu) | (value & 0x0Eu)); // 12/24h and general bits
         return;
     }
-    if (register_ == Register::DateTime || register_ == Register::Time) {
-        return; // shortcut: date/time writes are ignored and the clock follows the host; add an offset if games set it.
-    }
     if (uint8_t* byte = ParameterByte(index)) {
         *byte = value;
+        if (byte == &date_time_[6]) { // the chip takes the new time over with its last byte
+            clock_.Write(date_time_, register_ == Register::DateTime, (status1_ & k24Hour) != 0u, kPm);
+        }
     }
 }
 
@@ -145,16 +147,28 @@ uint8_t* Rtc::ParameterByte(uint32_t index) noexcept {
 }
 
 
-void Rtc::LatchDateTime() noexcept {
-    const std::tm local = core::ConsoleLocalTime();
-    int hour = local.tm_hour;
-    const bool pm = hour >= 12;
-    if ((status1_ & k24Hour) == 0u) {
-        hour %= 12; // 12-hour mode: 12 o'clock reads as 00h
+void Rtc::SyncState(core::StateStream& s) {
+    s.Value(lines_);
+    s.Value(data_out_);
+    s.Value(selected_);
+    s.Value(bit_index_);
+    s.Require(bit_index_ < 8u);
+    s.Value(byte_index_);
+    s.Value(shift_);
+    s.Value(register_);
+    s.Value(reading_);
+    s.Value(status1_);
+    s.Value(status2_);
+    s.Value(date_time_);
+    s.Value(alarm1_);
+    s.Value(alarm2_);
+    s.Value(clock_adjust_);
+    s.Value(free_);
+    if (s.version() >= 14u) {
+        clock_.SyncState(s);
+    } else {
+        clock_.FollowPc();
     }
-    date_time_ = {Bcd(local.tm_year % 100), Bcd(local.tm_mon + 1), Bcd(local.tm_mday),
-        static_cast<uint8_t>((local.tm_wday + 6) % 7), // 0 = Monday
-        static_cast<uint8_t>(Bcd(hour) | (pm ? 0x40u : 0u)), Bcd(local.tm_min), Bcd(local.tm_sec)};
 }
 
 } // namespace emugbds::inds

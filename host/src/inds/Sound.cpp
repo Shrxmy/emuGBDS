@@ -454,10 +454,28 @@ void Sound::SyncState(core::StateStream& s) {
     s.Tag("SND_");
     s.Value(channels_);
     s.Value(captures_);
+    for (Channel& channel : channels_) { // before version 10 it held whatever was there
+        channel.padding = 0u;
+        channel.padding_end = {};
+    }
+    for (Capture& capture : captures_) {
+        capture.padding = {};
+        capture.padding_middle = 0u;
+    }
     s.Value(control_);
     s.Value(bias_);
     s.Value(pending_);
     s.Value(phase_);
+    // The channels catch up in a loop, so a wild counter would not crash but take ages.
+    const auto near_now = [](int32_t remaining) { return remaining >= -0x20000 && remaining <= 0x20000; };
+    for (const Channel& channel : channels_) {
+        s.Require(near_now(channel.remaining) && channel.adpcm_index >= 0 && channel.adpcm_index <= 88 &&
+            channel.loop_adpcm_index >= 0 && channel.loop_adpcm_index <= 88);
+    }
+    for (const Capture& capture : captures_) {
+        s.Require(near_now(capture.remaining));
+    }
+    s.Require(phase_ < kArm7Clock && uint64_t{pending_} * kSampleRate <= phase_);
     if (s.loading()) {
         samples_.clear();
     }

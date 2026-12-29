@@ -102,6 +102,11 @@ struct InputSnapshot {
     bool touch_down = false;
     uint32_t touch_x = 0;
     uint32_t touch_y = 0;
+    uint32_t sunlight = 0; // percent, for GBA cartridges with a solar sensor
+    // How the console is moved, -100 to 100 %, for GBA cartridges with a gyro (x: turned clockwise) or tilt sensor (x: to
+    // the right, y: towards the player).
+    int32_t motion_x = 0;
+    int32_t motion_y = 0;
     // DS microphone: PC microphone samples since the last input (signed 16-bit, mono).
     std::vector<int16_t> microphone;
 };

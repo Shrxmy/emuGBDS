@@ -1299,9 +1299,12 @@ void Gpu3d::DrawGeneralPolygon(const PreparedPolygon& poly, uint16_t disp3dcnt, 
                 toon_r = kExpand5[toon & 31u];
                 toon_g = kExpand5[(toon >> 5u) & 31u];
                 toon_b = kExpand5[(toon >> 10u) & 31u];
-                red = toon_r;
-                green = toon_g;
-                blue = toon_b;
+                // Highlight shades the texture with the red component as a grey and adds the table colour below.
+                // GBATEK has it multiply by the table colour too, but Golden Sun Dark Dawn's title logo has a
+                // black table, and would be a black hole.
+                green = highlight ? red : toon_g;
+                blue = highlight ? red : toon_b;
+                red = highlight ? red : toon_r;
             }
             if constexpr (Format != 0u) {
                 int32_t fs, ft;

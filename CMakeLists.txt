@@ -66,11 +66,15 @@ set(EMUGBDS_ARM_CPU_SOURCES
 set(EMUGBDS_INHOUSE_GBA_SOURCES
     host/src/ingba/Core.cpp
     host/src/ingba/MemoryBus.cpp
+    host/src/ingba/SoundDriver.cpp
+    host/src/ingba/Dma.cpp
+    host/src/ingba/VideoMemory.cpp
     host/src/ingba/Swi.cpp
     host/src/ingba/Video.cpp
     host/src/ingba/Apu.cpp
     host/src/ingba/Backup.cpp
     host/src/ingba/CartRtc.cpp
+    host/src/core/SettableClock.cpp
 )
 
 # Shared by both cores.

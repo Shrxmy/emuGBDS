@@ -12,8 +12,9 @@
 // chip in front of the save chip: each AUXSPI session starts with an IR command, and command
 // 00h forwards the rest of the session to the save chip (GBATEK "DS Cart Infrared Cartridge
 // SPI Commands").
-// shortcut: KEY1 command gaps are not timed, and the newer protocol's 18h-byte
-// zero padding between secure area portions is not sent.
+// A block takes as long as ROMCTRL's clock and gaps say; the console holds one word ahead of the program (that is how a
+// DMA per word keeps up with the full 6.7 MB/s of GBATEK).
+// shortcut: the newer protocol's 18h-byte zero padding between secure area portions is not sent.
 // shortcut: no infrared link: IR receive never has a packet, IR transmit goes nowhere, and the
 // IR chip's memory and debug commands (03h-07h) return zeros.
 
@@ -34,8 +35,10 @@ namespace emugbds::inds {
 class GameCard {
 public:
     // Saves or loads this part of a save state (see core/StateStream.h).
-    void SyncState(core::StateStream& s);
+    void SyncState(core::StateStream& s, uint64_t now);
     static constexpr uint32_t kTransferIrq = 1u << 19;
+    static constexpr uint32_t kDataReady = 1u << 23; // ROMCTRL
+    static constexpr uint32_t kBusy = 1u << 31;
 
     // The cartridge ROM image (kept across Reset); empty = no card inserted.
     void AttachRom(const core::RomImage* rom) noexcept { rom_ = rom; }
@@ -50,13 +53,25 @@ public:
     const Backup& backup() const noexcept { return backup_; }
     // Loads the cartridge's save (see Backup::Load); call after AttachRom.
     bool LoadSave(const std::filesystem::path& path, std::string& error);
-    // offset = address - 40001A0h for the 40001A0h-40001BBh register block.
-    uint32_t ReadWord(uint32_t offset) const noexcept;
-    void WriteWord(uint32_t offset, uint32_t value, uint32_t mask) noexcept;
+    // offset = address - 40001A0h for the 40001A0h-40001BBh register block; `now` in ARM7 cycles (see Io::Now).
+    uint32_t ReadWord(uint32_t offset, uint64_t now) const noexcept;
+    void WriteWord(uint32_t offset, uint32_t value, uint32_t mask, uint64_t now) noexcept;
+    // When the next word of a block arrives (or one without data ends); kNever when nothing is on its way.
+    static constexpr uint64_t kNever = ~uint64_t{0};
+    uint64_t event_at() const noexcept { return arrives_at_; }
+    // When the last word arrives if each one is read as it comes.
+    uint64_t last_word_at() const noexcept {
+        if (arrives_at_ == kNever || words_remaining_ < 2u) {
+            return arrives_at_;
+        }
+        const uint32_t last = offset_ + (words_remaining_ - 1u) * 4u;
+        return arrives_at_ + (last - offset_ + (last / 0x200u - offset_ / 0x200u) * BlockGap()) * CyclesPerByte();
+    }
+    void Advance(uint64_t now) noexcept;
     bool data_ready() const noexcept { return (romctrl_ & kDataReady) != 0u; }
     uint32_t words_remaining() const noexcept { return words_remaining_; }
-    // Reads the next 4-byte data word (4100010h).
-    uint32_t ReadData() noexcept;
+    // Reads the next 4-byte data word (4100010h). Software waits for data_ready(); one that does not gets the word early.
+    uint32_t ReadData(uint64_t now) noexcept;
     // True once after a transfer finished with its IRQ enabled in AUXSPICNT.
     bool ConsumeTransferIrq() noexcept {
         const bool raised = transfer_irq_;
@@ -65,13 +80,16 @@ public:
     }
 
 private:
-    static constexpr uint32_t kDataReady = 1u << 23;
-    static constexpr uint32_t kBusy = 1u << 31;
-
     enum class Source : uint8_t { HighZ, Zero, Header, ChipId, Rom, Secure };
     enum class Mode : uint8_t { Raw, Key1, Main };
 
-    void StartTransfer() noexcept;
+    void StartTransfer(uint64_t now) noexcept;
+    uint32_t CyclesPerByte() const noexcept { return (romctrl_ & (1u << 27)) != 0u ? 8u : 5u; }
+    uint32_t BlockGap() const noexcept { return (romctrl_ >> 16u) & 0x3Fu; } // ROMCTRL's second gap, between 200h-byte blocks
+    // From the word at `offset` to the one behind it.
+    uint32_t WordCycles(uint32_t offset) const noexcept {
+        return (4u + ((offset + 4u) % 0x200u == 0u ? BlockGap() : 0u)) * CyclesPerByte();
+    }
     // Command 3Ch: prepares KEY1 and the secure area as a real card stores it.
     void ActivateKey1() noexcept;
     void StartKey1Command(uint64_t command) noexcept;
@@ -79,8 +97,8 @@ private:
     uint32_t NextWord() noexcept;
     uint8_t RomByte(uint32_t address) const noexcept;
     bool Infrared() const noexcept;
-    uint8_t SpiTransfer(uint8_t out);
-    void SpiDeselect();
+    uint8_t SpiTransfer(uint8_t out, uint64_t now);
+    void SpiDeselect(uint64_t now);
 
     uint16_t auxspicnt_ = 0;
     uint8_t auxspidata_ = 0;
@@ -88,6 +106,10 @@ private:
     std::array<uint32_t, 2> command_{};
     std::array<uint32_t, 3> seeds_{}; // write-only KEY2 seed registers, kept for completeness
     uint32_t words_remaining_ = 0;
+    uint64_t arrives_at_ = kNever;
+    uint64_t next_at_ = 0; // the word behind the one that waits: it is held back while the program does not read
+    uint64_t spi_busy_until_ = 0; // AUXSPI
+    uint64_t save_busy_until_ = 0; // the save chip writes
     bool transfer_irq_ = false;
     const core::RomImage* rom_ = nullptr;
     Backup backup_{}; // kept across Reset

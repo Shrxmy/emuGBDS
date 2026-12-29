@@ -7,7 +7,9 @@
 // shortcut: wave RAM is modelled as two plain banks, not the hardware's shift
 // register, and output is always 32768 Hz (SOUNDBIAS's resolution bits do nothing).
 
+#include <algorithm>
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <vector>
 
@@ -56,6 +58,8 @@ public:
     // Interleaved left/right samples produced since the last ClearSamples().
     const std::vector<int16_t>& samples() const noexcept { return samples_; }
     void ClearSamples() noexcept { samples_.clear(); }
+    // Makes the output as long as it would be after this many cycles; STOP stops the sound but not the listener's clock.
+    void FillWithSilence(uint32_t cycles) { samples_.resize(std::max<size_t>(samples_.size(), cycles / kCyclesPerSample * 2u)); }
 
 private:
     struct Fifo {

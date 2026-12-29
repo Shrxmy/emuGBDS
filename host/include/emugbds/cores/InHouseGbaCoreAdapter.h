@@ -53,6 +53,18 @@ public:
             core_->set_hidden_layers(mask);
         }
     }
+    void SetSunlight(uint32_t percent) noexcept {
+        if (core_) {
+            core_->set_sunlight(percent);
+        }
+    }
+    void SetMotion(int32_t x, int32_t y) noexcept {
+        if (core_) {
+            core_->set_motion(x, y);
+        }
+    }
+    bool HasMotionSensor() const noexcept { return loaded_ && (core_->bus().HasGyroSensor() || core_->bus().HasTiltSensor()); }
+    bool HasSolarSensor() const noexcept { return loaded_ && core_->bus().HasSolarSensor(); }
     void SetUnseen(bool unseen) noexcept {
         if (core_) {
             core_->set_unseen(unseen);

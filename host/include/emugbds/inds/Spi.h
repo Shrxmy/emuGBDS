@@ -3,7 +3,7 @@
 // ARM7 SPI bus (SPICNT/SPIDATA at 40001C0h) and its three devices: power
 // management, the firmware flash (backed by the loaded firmware image), and the
 // touchscreen controller (TSC2046-style X/Y conversions, and the microphone on AUX).
-// Transfers complete instantly.
+// The answer to a byte is there at once; the busy flag and the IRQ follow when the 8 bits are through.
 
 #include <array>
 #include <cstdint>
@@ -19,14 +19,22 @@ namespace emugbds::inds {
 class Spi {
 public:
     // Saves or loads this part of a save state (see core/StateStream.h).
-    void SyncState(core::StateStream& s);
+    void SyncState(core::StateStream& s, uint64_t now);
     static constexpr uint32_t kIrq = 1u << 23;
 
     void Reset() noexcept;
     // Word 40001C0h: SPICNT in the low half, SPIDATA in the high half.
-    uint32_t ReadWord() const noexcept { return spicnt_ | (static_cast<uint32_t>(spidata_) << 16u); }
-    // Returns true when a transfer completed with its IRQ enabled.
-    bool WriteWord(uint32_t value, uint32_t mask, std::vector<uint8_t>& firmware);
+    uint32_t ReadWord(uint64_t now) const noexcept {
+        return spicnt_ | (now < busy_until_ ? 0x80u : 0u) | (static_cast<uint32_t>(spidata_) << 16u);
+    }
+    void WriteWord(uint32_t value, uint32_t mask, uint64_t now, std::vector<uint8_t>& firmware);
+    // When the IRQ of the byte on its way is due.
+    uint64_t event_at() const noexcept { return irq_waiting_ ? busy_until_ : ~uint64_t{0}; }
+    bool ConsumeIrq(uint64_t now) noexcept {
+        const bool due = now >= event_at();
+        irq_waiting_ = irq_waiting_ && !due;
+        return due;
+    }
     // Increments whenever a firmware flash write or erase changes the image.
     uint64_t firmware_revision() const noexcept { return firmware_revision_; }
     // Pen state as the touchscreen controller sees it (12-bit ADC values).
@@ -47,11 +55,12 @@ public:
 private:
     enum class Device : uint8_t { PowerManagement = 0, Firmware = 1, Touchscreen = 2, None = 3 };
 
-    uint8_t Transfer(uint8_t out, std::vector<uint8_t>& firmware);
-    uint8_t FirmwareTransfer(uint8_t out, std::vector<uint8_t>& firmware);
+    uint8_t Transfer(uint8_t out, uint64_t now, std::vector<uint8_t>& firmware);
+    uint8_t FirmwareTransfer(uint8_t out, uint64_t now, std::vector<uint8_t>& firmware);
     uint8_t PowerTransfer(uint8_t out);
     uint8_t TouchscreenTransfer(uint8_t out) noexcept;
-    void Deselect() noexcept;
+    uint16_t Measure(uint32_t channel) noexcept;
+    void Deselect(uint64_t now) noexcept;
 
     uint64_t firmware_revision_ = 0;
     uint16_t spicnt_ = 0;
@@ -59,11 +68,14 @@ private:
     bool selected_ = false; // Chip select held from a previous transfer
     Device device_ = Device::None; // Device selected for the current command
     uint32_t position_ = 0; // Byte index within the current command
+    uint64_t busy_until_ = 0;
+    bool irq_waiting_ = false;
 
     // Firmware flash
     uint8_t flash_command_ = 0;
     uint32_t flash_address_ = 0;
     bool flash_write_enabled_ = false;
+    uint64_t flash_busy_until_ = 0; // writing or erasing
     // Power management
     uint8_t power_index_ = 0;
     std::array<uint8_t, 5> power_registers_{};
@@ -74,12 +86,13 @@ private:
     uint16_t sample_ = 0;      // Last conversion result
     uint32_t sample_phase_ = 0; // Result bytes still to shift out (2 = high, 1 = low)
     bool sample_8bit_ = false;  // the conversion was in 8-bit mode (control bit 3)
-    // Microphone input (not part of save states, like the pen and buttons)
+    // Microphone input. What comes from outside is not part of a state, like the buttons, but the noise's phase is.
     bool mic_blow_ = false;
     uint8_t mac_delta_ = 0;
     std::deque<int16_t> mic_samples_;
     int16_t mic_last_ = 0;
-    uint16_t mic_noise_ = 0xACE1u; // LFSR for blowing
+    static constexpr uint16_t kMicNoiseSeed = 0xACE1u;
+    uint16_t mic_noise_ = kMicNoiseSeed; // LFSR for blowing; never 0, which it could not leave
 };
 
 } // namespace emugbds::inds

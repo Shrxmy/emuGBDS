@@ -238,7 +238,9 @@ bool Core::RunFrame(std::string& error) {
         // Both CPUs at the fixed 2:1 clock ratio, interleaved in short slices of ARM7 cycles.
         uint32_t slice = 0u;
         for (uint32_t done = 0u; done < kArm7CyclesPerFrame; done += slice) {
-            slice = std::min(BothCpusIdle() ? IdleSlice(next_lcd_event - done) : kSliceCycles, kArm7CyclesPerFrame - done);
+            // A slice never runs past an event, so what the LCD, timers, cartridge and SPI do comes on its exact cycle.
+            const bool idle = Idle(0) && Idle(1);
+            slice = std::max(std::min({NextSlice(idle), next_lcd_event - done, io.CyclesUntilEvent()}), 1u);
             if (!RunCpu<0>(arm9_, slice * 2u, error) ||
                 (!io.gba_mode_requested() && !RunCpu<1>(arm7_, slice, error))) {
                 return false;
@@ -270,8 +272,7 @@ bool Core::RunFrame(std::string& error) {
             if (bus_.gpu3d().working()) {
                 io.AdvanceGeometry(slice);
             }
-            // Timer registers are exact within a slice (Io::SyncTimers); an overflow's IRQ waits for its end.
-            io.AdvanceTimers(slice);
+            io.AdvanceTimers(slice, idle);
             io.sound().Advance(slice);
             const uint32_t next_done = done + slice;
             if (next_done >= next_lcd_event) {
@@ -306,18 +307,27 @@ bool Core::RunFrame(std::string& error) {
     return true;
 }
 
-bool Core::BothCpusIdle() const noexcept {
+bool Core::Idle(int cpu) const noexcept {
     const Io& io = bus_.io();
-    return arm9_halted_ && arm7_halted_ && cycle_balance_[0] == 0 && cycle_balance_[1] == 0 && !io.dma_cycles_pending() &&
-        !io.WakeRequested(0) && !io.WakeRequested(1) && !bus_.gpu3d().working();
+    return (cpu == 0 ? arm9_halted_ : arm7_halted_) && cycle_balance_[static_cast<size_t>(cpu)] == 0 && !io.dma_cycles_pending() &&
+        !io.WakeRequested(cpu) && !bus_.gpu3d().working();
+}
+
+// Halted CPUs have nothing to interleave, so one slice reaches the next thing that can wake them. Wireless works in batches
+// that end with a slice: it gets the end that a row of short slices would have had, so the console runs the same either way.
+uint32_t Core::IdleSlice() const noexcept {
+    return ((bus_.io().CyclesUntilWifi() - 1u) / kSliceCycles + 1u) * kSliceCycles;
 }
 
 
-// Halted CPUs have nothing to interleave, so one slice reaches the next thing that can wake them.
-// It still ends on the short slices' grid: every event happens on the same cycle either way.
-uint32_t Core::IdleSlice(uint32_t until_lcd_event) const noexcept {
-    const uint32_t cycles = std::min(until_lcd_event, bus_.io().CyclesUntilEvent());
-    return std::max((cycles + kSliceCycles - 1u) / kSliceCycles, 1u) * kSliceCycles;
+// A CPU that only waits for the cartridge while the other one is halted needs no more slices than two halted ones.
+uint32_t Core::NextSlice(bool idle) const noexcept {
+    if (idle) {
+        return IdleSlice();
+    }
+    const Io& io = bus_.io();
+    const uint32_t wait = Idle(1) ? io.CardWait(0, arm9_.state().r[15]) : Idle(0) ? io.CardWait(1, arm7_.state().r[15]) : 0u;
+    return wait <= kSliceCycles ? kSliceCycles : std::min(IdleSlice(), wait / kSliceCycles * kSliceCycles);
 }
 
 
@@ -333,6 +343,12 @@ bool Core::RunCpu(arm::ArmCpu& cpu, uint32_t cycles, std::string& error) {
     Gpu3d& gpu3d = bus_.gpu3d();
     if (Index == 0 && gpu3d.fifo_overfull()) {
         cycle_balance_[0] = 0; // frozen in the write that found the geometry FIFO full
+        return true;
+    }
+    if (Index == 1 && gpu3d.fifo_overfull() && (cpu.state().r[15] >> 24u) == 2u) {
+        // The ARM9's frozen write holds the bus, so the ARM7 gets nothing from main memory either.
+        // shortcut: only its program counts; one in its own memory goes on, though its reads of main memory would wait too.
+        cycle_balance_[1] = 0;
         return true;
     }
     if (halted) {
@@ -357,7 +373,6 @@ bool Core::RunCpu(arm::ArmCpu& cpu, uint32_t cycles, std::string& error) {
         [&](int64_t& cur_balance) -> bool {
             if constexpr (Index == 0) {
                 if (gpu3d.fifo_overfull()) {
-                    // shortcut: only the ARM9 waits; on hardware the locked bus can hold the ARM7 too.
                     cur_balance = 0;
                     return true;
                 }
@@ -453,7 +468,8 @@ void Core::FlushSaveWhenIdle() {
     if (revision != save_revision_) {
         save_revision_ = revision;
         save_idle_frames_ = 0u;
-    } else if ((backup.file().dirty() || (!slot2_save_in_memory_ && slot2.file().dirty()) || FirmwareUnsaved()) &&
+    } else if ((backup.file().dirty() || (!slot2_save_in_memory_ && slot2.file().dirty()) || FirmwareUnsaved() ||
+                   bus_.io().rtc().clock().changed()) &&
                ++save_idle_frames_ >= kIdleFrames) {
         std::string error;
         if (!FlushSave(error)) {
@@ -471,11 +487,13 @@ bool Core::FirmwareUnsaved() const noexcept {
 
 
 bool Core::FlushSave(std::string& error) {
-    // All three saves are attempted; the first error is reported.
+    // All saves are attempted; the first error is reported.
     std::string slot2_error;
     std::string firmware_error;
+    std::string clock_error;
     const bool card = bus_.io().card().backup().Flush(error);
     const bool slot2 = slot2_save_in_memory_ || bus_.slot2_backup().Flush(slot2_error);
+    const bool clock = bus_.io().rtc().clock().Flush(clock_error);
     bool firmware = true;
     const uint64_t firmware_revision = bus_.io().firmware_revision();
     if (FirmwareUnsaved()) {
@@ -488,8 +506,10 @@ bool Core::FlushSave(std::string& error) {
         error = slot2_error;
     } else if (card && slot2 && !firmware) {
         error = firmware_error;
+    } else if (card && slot2 && firmware && !clock) {
+        error = clock_error;
     }
-    return card && slot2 && firmware;
+    return card && slot2 && firmware && clock;
 }
 
 
@@ -529,6 +549,7 @@ void Core::AdvanceLcd(uint32_t from, uint32_t to) {
 
 
 bool Core::Reset(std::string& error) {
+    saves_fit_ = true;
     bus_.ResetMemory();
     arm9_.Reset();
     arm7_.Reset();
@@ -676,7 +697,11 @@ void Core::SyncState(core::StateStream& s) {
     s.Value(frame_counter_);
     s.Value(firmware_menu_frame_counter_);
     s.Value(cycle_balance_);
+    for (const int64_t balance : cycle_balance_) { // far ahead, a CPU would run for hours before the next frame
+        s.Require(balance <= int64_t{kArm7CyclesPerFrame} * 2 && balance >= -(int64_t{1} << 40));
+    }
     s.Buffer(frame_);
+    bus_.SyncBios(s, arm9_.state().r[15], arm7_.state().r[15]);
 }
 
 
@@ -685,7 +710,7 @@ bool Core::SaveState(std::vector<uint8_t>& out, std::string& error) {
         error = "No DS game is running";
         return false;
     }
-    return core::StateStream::Save([this](core::StateStream& s) { SyncState(s); }, out);
+    return core::StateStream::Save([this](core::StateStream& s) { SyncState(s); }, out, saves_fit_);
 }
 
 
@@ -694,9 +719,21 @@ bool Core::LoadState(const std::vector<uint8_t>& data, std::string& error) {
         error = "No DS game is running";
         return false;
     }
+    // The state brings its own save chips and clock: what was saved or set last must be in the files before they go.
+    Backup& card = bus_.io().card().backup();
+    ingba::Backup& slot2 = bus_.slot2_backup();
+    if (!FlushSave(error)) {
+        error = "the game's last save is not in its file yet and would be lost (" + error + ")";
+        return false;
+    }
+    const std::vector<uint8_t> card_before = card.data();
+    const std::vector<uint8_t> slot2_before = slot2.data();
     if (!core::StateStream::Load([this](core::StateStream& s) { SyncState(s); }, data, error)) {
         return false;
     }
+    saves_fit_ = core::StateStream::HasSaves(data);
+    card.StateLoaded(card_before, saves_fit_);
+    slot2.StateLoaded(slot2_before, saves_fit_);
     pending_transition_.reset(); // the loaded machine has not asked for one
     return true;
 }

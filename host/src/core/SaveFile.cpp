@@ -16,7 +16,7 @@
 namespace emugbds::core {
 
 bool ReadWholeFile(const std::filesystem::path& path, std::vector<uint8_t>& out_bytes, std::string& error,
-                   size_t round_to) {
+                   size_t round_to, size_t largest) {
     std::error_code size_error;
     const uintmax_t size = std::filesystem::file_size(path, size_error);
     if (size_error) {
@@ -25,6 +25,10 @@ bool ReadWholeFile(const std::filesystem::path& path, std::vector<uint8_t>& out_
     }
     if (size == 0u) {
         error = "File is empty: " + path.u8string();
+        return false;
+    }
+    if (size > largest) {
+        error = "File is too large (" + std::to_string(size) + " bytes, at most " + std::to_string(largest) + "): " + path.u8string();
         return false;
     }
     std::ifstream input(path, std::ios::binary);
@@ -105,7 +109,14 @@ bool BatteryFile::Flush(const std::vector<uint8_t>& bytes, std::string& error) {
     }
     if (!archive_attempted_) {
         archive_failed_ = !ArchivePreviousSave(path_);
+        if (archive_failed_ && rewound_) {
+            write_failed_ = true;
+            error = "The save in " + path_.u8string() + " may be newer than the loaded state and could not be copied to " +
+                VaultFolder(path_).u8string() + ", so it was left alone. Check free space and write access there";
+            return false; // tried again with the next flush
+        }
         archive_attempted_ = true;
+        rewound_ = false;
     }
     write_failed_ = !WriteFileReplacing(path_, bytes, error);
     dirty_ = write_failed_;

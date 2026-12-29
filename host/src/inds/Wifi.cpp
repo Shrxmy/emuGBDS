@@ -492,7 +492,7 @@ void Wifi::TransmitEnded() {
             Reg(kTxStat) = 0x0800u;
             SetIrq(kIrqTxDone);
         }
-        cmd_wait_ = {true, slaves, 0u, header};
+        cmd_wait_ = {true, 0u, slaves, 0u, 0u, header};
         // shortcut: a CMD whose replies are missing is not sent again while W_CMD_COUNT lasts.
         cmd_ack_due_ = slaves == 0u || Reg(kCmdCount) == 0u || (Reg(kCmdCountCnt) & 1u) == 0u;
         tx_last_slot_ = TxSlot::None;
@@ -1109,14 +1109,19 @@ void Wifi::SyncState(core::StateStream& s) {
     s.Value(power_wake_us_);
     s.Value(rx_read_latch_);
     s.Value(tx_);
+    tx_.padding = {}; // before version 10 it held whatever was there
+    tx_.padding_end = {};
     s.Value(tx_last_slot_);
     s.Value(cmd_wait_);
+    cmd_wait_.padding = 0u;
+    cmd_wait_.padding_middle = 0u;
     s.Value(cmd_ack_due_);
     s.Value(reply_due_);
     s.Value(tx_retries_left_);
     s.Value(irq_line_);
     s.Value(irq_raised_);
     s.Require(tx_.slot <= TxSlot::None && tx_last_slot_ <= TxSlot::None && cycle_remainder_ < kCyclesPerSecond);
+    s.Require(pending_cycles_ < kBatchCycles && now_us_ < uint64_t{1} << 62);
     if (s.loading()) {
         transmitted_.clear();
         sent_.clear();

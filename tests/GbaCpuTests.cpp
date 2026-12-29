@@ -343,7 +343,7 @@ void TestIngbaSwiCpuSetInstruction(TestContext& t) {
         EncodeLdrLiteral(1, 0x18), // dst ptr at 0x24
         EncodeLdrLiteral(2, 0x18), // control at 0x28
         EncodeSwi(0x0B),           // CpuSet
-        EncodeLdrReg(3, 1, 0),
+        0xE5113004u,               // LDR r3, [r1, #-4]: like a BIOS, it leaves r1 behind the copied words
         EncodeBranchRelativeWords(-2),
     };
 
@@ -528,6 +528,13 @@ void TestIngbaSwiResults(TestContext& t) {
     t.Expect(r0(call(0x09u, {0x4000u, 0u, 0u, 0u})) == 0x2000u, "ArcTan of 1 is 45 degrees");
     t.Expect(r0(call(0x0Au, {0x1000u, 0x1000u, 0u, 0u})) == 0x2000u && r0(call(0x0Au, {0xFFFFF000u, 0u, 0u, 0u})) == 0x8000u &&
         r0(call(0x0Au, {0u, 0xFFFFF000u, 0u, 0u})) == 0xC000u, "ArcTan2 covers the whole circle");
+    const auto wide = call(0x0Au, {0xC000u, 0x8000u, 0u, 0u});
+    t.Expect(r0(wide) == 0x17F4u && wide->cpu().r[1] == 0xFFFFE390u && wide->cpu().r[3] == 0x170u,
+        "ArcTan2 takes all 32 bits, and leaves what it worked with");
+    const auto flat = call(0x09u, {0u, 5u, 0u, 5u});
+    t.Expect(r0(flat) == 0u && flat->cpu().r[1] == 0u && flat->cpu().r[3] == 0xA2F9u, "ArcTan does as well");
+    const auto by_zero = call(0x06u, {0xFFFFFFFFu, 0u, 0u, 0u});
+    t.Expect(r0(by_zero) == 0xFFFFFFFFu && by_zero->cpu().r[3] == 1u, "-1 divided by 0");
     const auto object = call(0x0Fu, {kSource, kOut, 1u, 2u}, {0x01000100u, 0x00004000u}); // 90 degrees, unscaled
     t.Expect(word(object, kOut) == 0xFF000000u && word(object, kOut + 4u) == 0x00000100u, "ObjAffineSet turns by 90 degrees");
     t.Expect(word(call(0x10u, {kSource, kOut, kSource + 4u, 0u}, {0x000000B1u, 0x04010001u, 0u}), kOut) == 0x10110001u,
@@ -545,6 +552,104 @@ void TestIngbaSwiResults(TestContext& t) {
     t.Expect(r0(call(0x25u, {0u, 0u, 0u, 0u})) == 1u, "MultiBoot reports a failure: no other GBA is there");
     t.Expect((call(0x01u, {0x00u, 0u, 0u, 0u})->dispcnt() & 0x80u) != 0u, "RegisterRamReset blanks the screen");
     t.Expect(call(0x01u, {0x20u, 0u, 0u, 0u})->bus().Io16(0x04000134u) == 0x8000u, "RegisterRamReset leaves the serial port in general-purpose mode");
+}
+
+// The BIOS's sound driver. The numbers are what a BIOS file leaves in memory after the same calls.
+void TestIngbaSoundDriver(TestContext& t) {
+    constexpr uint32_t kArea = 0x03001000u;
+    constexpr uint32_t kChannel = kArea + 0x50u;
+    constexpr uint32_t kWave = 0x02001000u;
+    constexpr uint32_t kCall = 0x03007000u; // where the program below takes its orders
+    auto core = RunGbaProgram(t, "sound-driver", BuildProgramGbaRom({
+        0xE3A08403u, // mov   r8,3000000h
+        0xE2888A07u, // add   r8,r8,7000h
+        0xE5989000u, // ldr   r9,[r8]       ; wait
+        0xE3590000u, // cmp   r9,0
+        0x0AFFFFFCu, // beq   wait
+        0xE2885010u, // add   r5,r8,10h
+        0xE895000Fu, // ldmia r5,{r0-r3}
+        0xE1A0E00Fu, // mov   r14,r15
+        0xE12FFF19u, // bx    r9
+        0xE5880020u, // str   r0,[r8,20h]
+        0xE3A09000u, // mov   r9,0
+        0xE5889000u, // str   r9,[r8]
+        0xEAFFFFF4u, // b     wait
+    }));
+    auto& bus = const_cast<emugbds::ingba::MemoryBus&>(core->bus());
+    std::string error;
+    const auto call = [&](uint32_t swi, uint32_t r0 = 0u, uint32_t r1 = 0u, uint32_t r2 = 0u) {
+        bus.Write32(kCall + 0x40u, EncodeSwi(static_cast<uint8_t>(swi)));
+        bus.Write32(kCall + 0x44u, 0xE12FFF1Eu);
+        bus.Write32(kCall + 0x10u, r0);
+        bus.Write32(kCall + 0x14u, r1);
+        bus.Write32(kCall + 0x18u, r2);
+        bus.Write32(kCall, kCall + 0x40u);
+        for (int i = 0; i < 5 && bus.Read32(kCall) != 0u; ++i) {
+            t.Expect(core->RunFrame(error), "a sound driver call runs: " + error);
+        }
+        return bus.Read32(kCall + 0x20u);
+    };
+    const auto frames = [&](int count) {
+        for (int i = 0; i < count; ++i) {
+            call(0x1Du);
+            call(0x1Cu);
+        }
+    };
+    const auto hash = [&](uint32_t address) { // FNV-1a of a sample buffer
+        uint32_t value = 2166136261u;
+        for (uint32_t i = 0u; i < 0x630u; ++i) {
+            value = (value ^ bus.Read8(address + i)) * 16777619u;
+        }
+        return value;
+    };
+    const auto expect = [&](std::array<uint32_t, 6u> state, const char* message) {
+        const std::array<uint32_t, 6u> now = {hash(kArea + 0x350u), hash(kArea + 0x980u), bus.Read32(kChannel), bus.Read32(kChannel + 8u),
+            bus.Read32(kChannel + 0x18u), bus.Read8(kArea + 4u)};
+        t.Expect(now == state, message);
+    };
+
+    constexpr uint32_t kSize = 400u;
+    bus.Write32(kWave, 0x40000000u); // loops
+    bus.Write32(kWave + 4u, 8192u * 1024u);
+    bus.Write32(kWave + 8u, 37u);
+    bus.Write32(kWave + 12u, kSize);
+    for (uint32_t i = 0u; i <= kSize; ++i) {
+        bus.Write8(kWave + 16u + i, static_cast<uint8_t>(i * 3u % 200u - 100u));
+    }
+    call(0x1Au, kArea);
+    t.Expect(bus.Read32(0x03007FF0u) == kArea && bus.Read32(kArea) == 0x68736D53u && bus.Io16(0x04000100u) == 0xFB1Au &&
+        bus.Io16(0x040000C6u) == 0xB600u && bus.Io32(0x040000C8u) == kArea + 0x980u, "SoundDriverInit starts both sound channels at 13379 Hz");
+    bus.Write32(kChannel + 4u, 0x9680C828u); // attack 28h, decay C8h, sustain 80h, release 96h
+    bus.Write32(kChannel + 0x20u, call(0x1Fu, kWave, 64u, 77u));
+    bus.Write32(kChannel + 0x24u, kWave);
+    bus.Write32(kChannel, 0x5AC80080u); // left 5Ah, right C8h, start
+    frames(3);
+    expect({0x113C2361u, 0x2CF7AA70u, 0x5AC80013u, 0x2A5D7800u, 0xEDu, 5u}, "a voice begins");
+    frames(9);
+    expect({0xFFB18197u, 0xA59970F2u, 0x5AC80011u, 0x2D648000u, 0x6Au, 3u}, "goes round its loop at the sustain level");
+    call(0x1Bu, 0xA5u);
+    bus.Write8(kChannel, static_cast<uint8_t>(bus.Read8(kChannel) | 0x40u));
+    frames(3);
+    expect({0xD7DE2277u, 0x3AECE105u, 0x5AC80051u, 0x08131900u, 0x130u, 7u}, "and fades out, with reverb");
+    call(0x1Bu, 0x70000u);
+    frames(3);
+    expect({0xB5A40F9Bu, 0x3A3103BBu, 0x5AC80051u, 0x01030400u, 0x8Cu, 2u}, "the same at 21024 Hz");
+    t.Expect(bus.Io16(0x04000100u) == 0xFCE2u, "for which the timer runs faster");
+    call(0x1Eu);
+    t.Expect(bus.Read8(kChannel) == 0u, "SoundChannelClear stops it");
+    call(0x28u);
+    t.Expect(bus.Io16(0x040000C6u) == 0u && bus.Read32(kArea + 0x350u) == 0u, "SoundDriverVSyncOff stops the DMA");
+    call(0x29u);
+    t.Expect(bus.Io16(0x040000C6u) == 0xB600u, "SoundDriverVSyncOn lets it go on");
+
+    // The player on top of the driver is not emulated, and says so instead of staying silent.
+    call(0x2Au, 0x02000000u);
+    const uint32_t function = bus.Read32(0x0200008Cu);
+    t.Expect(function != 0u && (function & 1u) != 0u, "SoundGetJumpList fills the list");
+    t.Expect(core->unsupported_arm_stats().software_interrupt == 0u, "every call so far is supported");
+    bus.Write32(kCall, function);
+    core->RunFrame(error);
+    t.Expect(core->unsupported_arm_stats().software_interrupt != 0u && core->last_unsupported_swi() == 0x20u, "a function from it is not");
 }
 
 // SWI 00h does not return: it goes to 8000000h, or 2000000h when 3007FFAh is set, with fresh stacks.
@@ -772,6 +877,127 @@ void TestIngbaLoadRotationAndLdmBase(TestContext& t) {
     t.Expect(core.cpu().r[6] == 0x0BADF00Du, "ingba Thumb LDMIA loads the following register");
 }
 
+// How long `code` takes from the end of a store to timer 0 to a load of it, at `address`, with this WAITCNT and display mode.
+uint32_t CodeCycles(TestContext& t, uint32_t address, uint16_t waitcnt, const std::vector<uint32_t>& code, uint16_t dispcnt = 0x0080u) {
+    std::vector<uint8_t> rom = BuildSyntheticGbaRom();
+    rom.resize(0x2000u, 0u);
+    const std::pair<uint32_t, uint32_t> setup[] = {
+        {8u, 0x04000100u}, {9u, 0x00800000u}, {11u, 0x04000204u}, {6u, waitcnt}, {10u, 0x04000000u}, {7u, dispcnt}, {1u, 0x06000000u}, {3u, address},
+        {0u, 0x08001000u}, {5u, address}, {2u, 0x200u}};
+    uint32_t pc = 0u;
+    for (const auto& [rd, value] : setup) {
+        WriteWordLe(rom, 0x100u + rd * 4u, value);
+        WriteWordLe(rom, pc, EncodeLdrLiteralAt(rd, pc, 0x100u + rd * 4u));
+        pc += 4u;
+    }
+    for (const uint32_t instruction : {0xE490C004u, 0xE485C004u, 0xE2522004u, 0x1AFFFFFBu, // copy the code to its place
+             EncodeStrhImm(6u, 11u, 0u), EncodeStrhImm(7u, 10u, 0u), EncodeArmBx(3u)}) {
+        WriteWordLe(rom, pc, instruction);
+        pc += 4u;
+    }
+    std::vector<uint32_t> body{EncodeStrReg(9u, 8u, 0u)};
+    body.insert(body.end(), code.begin(), code.end());
+    body.push_back(EncodeLdrhImm(4u, 8u, 0u));
+    body.push_back(EncodeBranchRelativeWords(-2));
+
+    for (size_t i = 0; i < body.size(); ++i) {
+        WriteWordLe(rom, 0x1000u + static_cast<uint32_t>(i) * 4u, body[i]);
+    }
+    return RunGbaProgram(t, "code-timing", rom)->cpu().r[4];
+}
+
+// The numbers are what the same snippets give in mGBA. Only its LDR PC differs in ROM (28 and 52): there it is GBATEK's 2S+2N+1I,
+// which without prefetch adds up to 8+6+1 (STR), 8+1+1 (LDR), 8+6 (refill), 6, 6 and 1, less the 2 that every row here lacks.
+void TestIngbaCodeTiming(TestContext& t) {
+    constexpr uint32_t nop = 0xE1A00000u;
+    constexpr uint32_t b_next = 0xEAFFFFFFu;
+    constexpr uint32_t bl_next = 0xEBFFFFFFu;
+    constexpr uint32_t sub_pc = 0xE24FF004u; // to the next instruction
+    const struct {
+        const char* name;
+        std::vector<uint32_t> code;
+        std::array<uint32_t, 4u> cycles; // ROM 3/1 with prefetch, ROM 4/2 without, IWRAM, EWRAM
+    } snippets[] = {
+        {"8 nop", std::vector<uint32_t>(8u, nop), {34u, 55u, 8u, 53u}},
+        {"b", {b_next}, {16u, 27u, 3u, 23u}},
+        {"4 b", std::vector<uint32_t>(4u, b_next), {58u, 87u, 12u, 77u}},
+        {"8 b", std::vector<uint32_t>(8u, b_next), {114u, 167u, 24u, 149u}},
+        {"4 bl", std::vector<uint32_t>(4u, bl_next), {58u, 87u, 12u, 77u}},
+        {"4 sub pc", std::vector<uint32_t>(4u, sub_pc), {58u, 87u, 12u, 77u}},
+        {"mov pc", {0xE1A0C00Fu, nop, 0xE28FC000u, 0xE1A0F00Cu, nop}, {32u, 51u, 7u, 47u}},
+        {"ldr pc", {0xE28FC004u, 0xE52DC004u, 0xE49DF004u, nop}, {30u, 50u, 9u, 44u}},
+        {"a loop of 20", {0xE3A00014u, 0xE2500001u, 0x1AFFFFFDu}, {356u, 519u, 79u, 479u}},
+        {"4 bne not taken", {0xE3A00001u, 0xE3500000u, 0x0A000004u, 0x0A000004u, 0x0A000004u, 0x0A000004u}, {26u, 43u, 6u, 41u}},
+        {"b over one", {0xEA000000u, nop}, {16u, 27u, 3u, 23u}},
+        {"nop and b", {nop, b_next, nop, b_next}, {38u, 59u, 8u, 53u}},
+    };
+    const std::pair<uint32_t, uint16_t> places[] = {
+        {0x08001000u, uint16_t{0x4317u}}, {0x08001000u, uint16_t{0u}}, {0x03001000u, uint16_t{0x4317u}}, {0x02001000u, uint16_t{0x4317u}}};
+    for (const auto& snippet : snippets) {
+        for (size_t i = 0; i < snippet.cycles.size(); ++i) {
+            const uint32_t cycles = CodeCycles(t, places[i].first, places[i].second, snippet.code);
+            t.Expect(cycles == snippet.cycles[i], std::string("ingba ") + snippet.name + " at place " + std::to_string(i) + " takes " +
+                std::to_string(snippet.cycles[i]) + " cycles, not " + std::to_string(cycles));
+        }
+    }
+
+    // While the picture is drawn, a mode 3 background leaves the CPU few of VRAM's cycles.
+    const std::vector<uint32_t> stores(64u, EncodeStrhImm(0u, 1u, 0u));
+    const uint32_t blank = CodeCycles(t, 0x03001000u, 0x4317u, stores);
+    const uint32_t drawing = CodeCycles(t, 0x03001000u, 0x4317u, stores, 0x0403u);
+    t.Expect(blank == 64u * 2u, "ingba VRAM stores do not wait in forced blank: " + std::to_string(blank));
+    t.Expect(drawing > blank, "ingba VRAM stores wait for the picture: " + std::to_string(drawing));
+}
+
+// The CPU sees a request 3 cycles after its flag, and also one that was withdrawn meanwhile.
+void TestIngbaInterruptDelay(TestContext& t) {
+    emugbds::ingba::MemoryBus bus;
+    bus.Write16(0x04000200u, 0x0008u);
+    bus.Write16(0x04000208u, 1u);
+    bus.Elapse(16u);
+    bus.SetInterruptRequest(0x0008u);
+    bus.Elapse(2u);
+    t.Expect(!bus.interrupt_line(), "ingba an interrupt takes 3 cycles to reach the CPU");
+    bus.Elapse(1u);
+    t.Expect(bus.interrupt_line(), "ingba an interrupt reaches the CPU after 3 cycles");
+    bus.Write16(0x04000202u, 0x0008u);
+    bus.Elapse(4u); // the write takes one of them
+    t.Expect(!bus.interrupt_line(), "ingba acknowledging takes it back");
+
+    bus.SetInterruptRequest(0x0008u);
+    bus.Elapse(1u);
+    bus.Write16(0x04000202u, 0x0008u);
+    bus.Elapse(2u);
+    t.Expect(bus.interrupt_line(), "ingba a request withdrawn after 1 cycle still arrives");
+    bus.Elapse(2u);
+    t.Expect(!bus.interrupt_line(), "ingba and is gone 2 cycles later");
+}
+
+// A cartridge gets one address per transfer and counts on by itself (nba-emu hw-test dma/burst-into-tears).
+void TestIngbaCartridgeDma(TestContext& t) {
+    std::vector<uint8_t> rom = BuildSyntheticGbaRom();
+    rom.resize(0x2000u, 0u);
+    WriteWordLe(rom, 0x1000u, 0x22221111u);
+    WriteWordLe(rom, 0x1004u, 0x44443333u);
+    const auto path = MakeTempRoot() / "ingba-programs" / "cartridge-dma.gba";
+    WriteFile(path, rom);
+    emugbds::ingba::MemoryBus bus;
+    std::string error;
+    t.Expect(bus.LoadRom(path, error), "ingba cartridge DMA ROM loads");
+    bus.Write16(0x04000204u, 0u);
+    bus.Write32(0x040000D4u, 0x08001000u);
+    bus.Write32(0x040000D8u, 0x02000000u);
+    bus.Write16(0x040000DCu, 4u);
+    bus.Write16(0x040000DEu, 0x8100u); // from a fixed address, as far as the DMA circuit knows
+    bus.Elapse(3u);
+    const uint64_t before = bus.now();
+    bus.RunDma();
+    t.Expect(bus.Read32(0x02000000u) == 0x22221111u && bus.Read32(0x02000004u) == 0x44443333u, "ingba a cartridge DMA reads on");
+    // 1 N (5) + 3 S (3), 4 EWRAM halfwords (3), and 2 to give the bus back
+    const uint64_t cycles = bus.now() - before;
+    t.Expect(cycles == 5u + 3u * 3u + 4u * 3u + 2u, "ingba a cartridge DMA takes its accesses' time: " + std::to_string(cycles));
+}
+
 } // namespace
 
 std::vector<NamedTest> GbaCpuTests() {
@@ -787,6 +1013,7 @@ std::vector<NamedTest> GbaCpuTests() {
         {"ingba_swi_lz77_uncomp_wram", &TestIngbaSwiLz77UnCompWram},
         {"ingba_swi_rl_uncomp_wram", &TestIngbaSwiRlUnCompWram},
         {"ingba_swi_results", &TestIngbaSwiResults},
+        {"ingba_sound_driver", &TestIngbaSoundDriver},
         {"ingba_swi_soft_reset", &TestIngbaSwiSoftReset},
         {"ingba_swi_bgaffineset", &TestIngbaSwiBgAffineSet},
         {"ingba_thumb_alu_and_branch", &TestIngbaThumbAluAndBranch},
@@ -795,6 +1022,9 @@ std::vector<NamedTest> GbaCpuTests() {
         {"ingba_thumb_bl_suffix_uses_lr", &TestIngbaThumbBlSuffixUsesLr},
         {"ingba_load_rotation_and_ldm_base", &TestIngbaLoadRotationAndLdmBase},
         {"ingba_thumb_register_shift_by_zero", &TestIngbaThumbRegisterShiftByZero},
+        {"ingba_code_timing", &TestIngbaCodeTiming},
+        {"ingba_interrupt_delay", &TestIngbaInterruptDelay},
+        {"ingba_cartridge_dma", &TestIngbaCartridgeDma},
     };
 }
 

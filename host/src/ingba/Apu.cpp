@@ -2,6 +2,8 @@
 #include "emugbds/core/StateStream.h"
 
 #include <algorithm>
+#include <cmath>
+#include <cstdlib>
 
 namespace emugbds::ingba {
 namespace {
@@ -440,8 +442,18 @@ void Apu::SyncState(core::StateStream& s) {
     s.Value(sequencer_step_);
     s.Value(psg_pending_);
     s.Value(sample_phase_);
-    s.Value(dc_input_);
-    s.Value(dc_output_);
+    for (std::array<double, 2u>* values : {&dc_input_, &dc_output_}) {
+        s.Value((*values)[0]);
+        s.Value((*values)[1]);
+    }
+    for (const Channel& channel : channels_) {
+        s.Require(channel.timer >= 0 && channel.timer <= 224 << 16 && channel.volume >= 0 && channel.volume <= 15 &&
+            std::abs(int64_t{channel.accumulated}) <= 0x10000);
+    }
+    s.Require(sequencer_phase_ < kSequencerCycles && sample_phase_ < kCyclesPerSample && psg_pending_ <= sample_phase_);
+    for (const std::array<double, 2u>& levels : {dc_input_, dc_output_}) {
+        s.Require(std::abs(levels[0]) < 1e6 && std::abs(levels[1]) < 1e6); // false for NaN, too
+    }
     if (s.loading()) {
         samples_.clear();
     }

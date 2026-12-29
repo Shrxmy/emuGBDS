@@ -72,16 +72,20 @@ private:
     enum class TxSlot : uint8_t { Loc1, Cmd, Loc2, Loc3, Beacon, Reply, CmdAck, None };
     struct CmdWait { // a multiplay CMD sent, waiting for its replies
         bool active = false;
+        uint8_t padding = 0; // no gap whose leftovers would get into save states
         uint16_t expected = 0; // slave bits from the CMD body
         uint16_t replied = 0;
+        uint16_t padding_middle = 0;
         uint32_t header = 0;   // byte address of the CMD's TX header
     };
     struct Transmit { // the frame on the air
         TxSlot slot = TxSlot::None;
+        std::array<uint8_t, 3> padding{}; // no gap whose leftovers would get into save states
         uint32_t address = 0;     // halfword address of its TX header
         uint64_t start_us = 0;    // data phase start (IRQ07)
         uint64_t end_us = 0;      // transmit end (IRQ01)
         bool started = false;     // IRQ07 happened
+        std::array<uint8_t, 7> padding_end{};
     };
 
     uint16_t Read16(uint32_t offset);

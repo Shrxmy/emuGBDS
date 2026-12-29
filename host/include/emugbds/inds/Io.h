@@ -23,6 +23,10 @@ namespace emugbds::core {
 class StateStream;
 }
 
+namespace emugbds::arm {
+class ArmCpu;
+}
+
 namespace emugbds::inds {
 
 class MemoryBus;
@@ -50,11 +54,21 @@ public:
     bool WriteWord(int cpu, uint32_t address, uint32_t value, uint32_t mask);
 
     // Scheduler hooks.
-    void AdvanceTimers(uint32_t cycles);
+    void AdvanceTimers(uint32_t cycles, bool cpus_idle = false);
     // A CPU is about to run `cycles` of its own clock, counting `balance` down to 0: timer accesses until the
     // next AdvanceTimers see the time within that slice.
     void BeginSlice(int cpu, const int64_t& balance, uint32_t cycles) noexcept { slice_clocks_[cpu] = {&balance, cycles, 0u}; }
     void EndSlice(int cpu) noexcept { slice_clocks_[cpu].balance = nullptr; }
+    void AttachCpus(arm::ArmCpu& arm9, arm::ArmCpu& arm7) noexcept { attached_cpus_ = {&arm9, &arm7}; }
+    // ARM7 cycles for which `cpu`, at `pc`, certainly does nothing but ask whether the cartridge's next word is there.
+    uint32_t CardWait(int cpu, uint32_t pc) const noexcept {
+        const CardPoll& poll = card_polls_[cpu];
+        const bool waits = pc - poll.pc < poll.loop_bytes && (time_ << (cpu == 0 ? 1u : 0u)) <= poll.at + poll.period &&
+            !IrqAsserted(cpu) && card_.event_at() > time_;
+        return waits ? static_cast<uint32_t>(std::min<uint64_t>(card_.event_at() - time_, 1u << 26)) : 0u;
+    }
+    // ARM7 cycles since power-on, at the instruction `cpu` is running.
+    uint64_t Now(int cpu) const noexcept { return time_ + SlicePosition(cpu); }
     void StartLine(uint16_t vcount);
     void StartHBlank();
     // The geometry engine for `cycles` ARM7 cycles, with the DMA and IRQ its FIFO drives.
@@ -66,14 +80,16 @@ public:
         return cycles;
     }
     bool dma_cycles_pending() const noexcept { return (dma_cycles_[0] | dma_cycles_[1]) != 0u; }
-    // ARM7 cycles until AdvanceTimers next has something to do.
+    // ARM7 cycles until a timer, the cartridge slot or the SPI bus has something to do: a slice ends exactly there.
     uint32_t CyclesUntilEvent() const noexcept {
-        uint32_t cycles = wifi_.CyclesUntilSync();
+        const uint64_t device = std::min(card_.event_at() == GameCard::kNever ? GameCard::kNever : CardDeadline(), spi_.event_at()) - time_;
+        uint32_t cycles = static_cast<uint32_t>(std::min<uint64_t>(device, 1u << 26));
         for (const TimerBatch& batch : timer_batches_) {
             cycles = std::min(cycles, batch.until_overflow - std::min(batch.pending, batch.until_overflow));
         }
         return cycles;
     }
+    uint32_t CyclesUntilWifi() const noexcept { return wifi_.CyclesUntilSync(); }
 
     // IME && (IE & IF): the CPU takes an IRQ unless CPSR.I is set.
     bool IrqAsserted(int cpu) const noexcept {
@@ -102,6 +118,8 @@ public:
     uint16_t vcount() const noexcept { return vcount_; }
     uint16_t powcnt(int cpu) const noexcept { return cpus_[cpu].powcnt; }
     GameCard& card() noexcept { return card_; }
+    Rtc& rtc() noexcept { return rtc_; }
+    const Rtc& rtc() const noexcept { return rtc_; }
     const GameCard& card() const noexcept { return card_; }
     uint64_t firmware_revision() const noexcept { return spi_.firmware_revision(); }
     // The CPU that owns the GBA slot (EXMEMCNT bit 7): 0 = ARM9, 1 = ARM7.
@@ -144,8 +162,10 @@ private:
         uint16_t dispstat = 0;
         uint16_t keycnt = 0;
         uint8_t postflg = 0;
+        uint8_t padding = 0; // no gap whose leftovers would get into save states
         uint16_t exmem_local = 0; // EXMEMCNT bits 0-6 are per CPU
         uint16_t powcnt = 0;
+        uint16_t padding_middle = 0;
         Timers timers{};
         std::array<DmaChannel, 4> dma{};
     };
@@ -163,10 +183,11 @@ private:
     void CollectIpcIrqs() noexcept;
     // KEYCNT enables its IRQ and its button condition is met; the IRQ comes when that becomes true.
     bool KeyCombinationHeld(int cpu) const noexcept;
+    uint32_t SlicePosition(int cpu) const noexcept;
     void SyncTimers(int cpu) noexcept;  // brings them up to the CPU's current instruction
     void FlushTimers(int cpu) noexcept; // counts the cycles saved up in timer_batches_
     void ChargeDma(int cpu, uint32_t source, uint32_t destination, uint32_t units, bool wide) noexcept;
-    uint32_t DmaStartMode(int cpu, uint32_t control) const noexcept;
+    static uint32_t DmaStartMode(int cpu, uint32_t control) noexcept;
     void WriteDma(int cpu, uint32_t channel, uint32_t field, uint32_t value, uint32_t mask);
     void RunDma(int cpu, uint32_t channel);
     void TriggerDma(int cpu, uint32_t mode);
@@ -174,6 +195,11 @@ private:
     // The CPU that owns the NDS slot (EXMEMCNT bit 11).
     int CardOwner() const noexcept { return (exmem_shared_ & (1u << 11)) != 0u ? 1 : 0; }
     void PumpCardDma();
+    // The DMA channel that waits for the cartridge's words; null: the program reads them itself.
+    const DmaChannel* CardDma() const noexcept;
+    void SyncCard(int cpu) noexcept; // brings the cartridge up to the CPU's current instruction
+    void SkipCardPolls(int cpu, uint32_t romctrl) noexcept;
+    uint64_t CardDeadline() const noexcept;
     uint16_t ExtKeys() const noexcept;
     void AssertGeometryIrq() noexcept;
     // Geometry command DMA (ARM9 start mode 7): 112-word bursts while the FIFO is less than half full.
@@ -203,12 +229,24 @@ private:
     bool sleeping_ = false;
     bool lid_closed_ = false;
     std::array<uint32_t, 2> dma_cycles_{};
+    uint64_t time_ = 0u; // ARM7 cycles since power-on, at the start of this slice
+    std::array<uint64_t, 2> math_busy_until_{}; // the divider, the square root
     struct SliceClock {
         const int64_t* balance = nullptr; // null between slices
         uint32_t cycles = 0u;
         uint32_t timers_done = 0u;        // ARM7 cycles of this slice the timers already counted
     };
     std::array<SliceClock, 2> slice_clocks_{};
+    // The last time a CPU asked for a word that had not come, in its own cycles.
+    struct CardPoll {
+        uint32_t pc = 0u;
+        uint64_t at = 0u;
+        uint64_t period = 0u; // since the time before
+        uint32_t loop_bytes = 0u; // from `pc` on, when the program is known to ask again and again
+        bool checked = false;     // whether it does
+    };
+    std::array<CardPoll, 2> card_polls_{};
+    std::array<arm::ArmCpu*, 2> attached_cpus_{};
     // The timers count in one go at the next overflow or register access.
     struct TimerBatch {
         uint32_t pending = 0u;

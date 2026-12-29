@@ -1,4 +1,6 @@
 #include "TestSupport.h"
+#include "emugbds/core/ConsoleClock.h"
+#include "emugbds/core/StateStream.h"
 
 namespace emugbds::tests {
 namespace {
@@ -12,6 +14,11 @@ void TestIndsEmptyCardSlot(TestContext& t) {
     arm7.Write32(0x04000210u, 1u << 19);         // IE: card transfer complete
     arm7.Write32(0x040001A8u, 0x00000090u);      // Command 90h: chip ID
     arm7.Write32(0x040001A4u, 0xA7000000u);      // Start, release reset, 4-byte block
+    t.Expect((arm7.Read32(0x040001A4u) & 0x80800000u) == 0x80000000u, "a card transfer is busy, its first word on the way");
+    bus.io().AdvanceTimers(0u);
+    bus.io().AdvanceTimers((8u + 4u) * 5u - 1u);
+    t.Expect((arm7.Read32(0x040001A4u) & 0x00800000u) == 0u, "which comes after the 8 command bytes and its own 4, 5 cycles each");
+    bus.io().AdvanceTimers(1u);
     t.Expect((arm7.Read32(0x040001A4u) & 0x80800000u) == 0x80800000u, "card transfer is busy with data ready");
     t.Expect(arm7.Read32(0x04100010u) == 0xFFFFFFFFu, "an empty NDS slot reads all ones");
     t.Expect((arm7.Read32(0x040001A4u) & 0x80800000u) == 0u, "the transfer ends after its last word");
@@ -21,7 +28,61 @@ void TestIndsEmptyCardSlot(TestContext& t) {
     arm9.Write32(0x040001A4u, 0x87000000u);
     t.Expect((arm7.Read32(0x040001A4u) & 0x80000000u) == 0u, "the CPU without slot rights cannot start a transfer");
     arm7.Write32(0x040001A4u, 0x80000000u);      // Reset bit 29 cannot be cleared; zero-length block
-    t.Expect((arm7.Read32(0x040001A4u) & 0xA0800000u) == 0x20000000u, "a zero-length transfer completes at once; RESB sticks");
+    bus.io().AdvanceTimers(8u * 5u);
+    t.Expect((arm7.Read32(0x040001A4u) & 0xA0800000u) == 0x20000000u, "a zero-length transfer ends with its command; RESB sticks");
+
+    // Two blocks of 200h bytes at the slow clock, 10h bytes of gap before the first and 3 before the second.
+    arm7.Write32(0x040001A4u, 0xAA030010u);
+    const auto wait = [&] {
+        uint32_t cycles = 0u;
+        for (; cycles < 1000u && (arm7.Read32(0x040001A4u) & 0x00800000u) == 0u; ++cycles) {
+            bus.io().AdvanceTimers(1u);
+        }
+        return cycles;
+    };
+    t.Expect(wait() == (8u + 0x10u + 4u) * 8u, "the leading gap and the slow clock count");
+    bool steady = true;
+    for (uint32_t word = 1u; word < 0x80u; ++word) {
+        arm7.Read32(0x04100010u);
+        steady = steady && wait() == 32u;
+    }
+    t.Expect(steady, "a word every 4 bytes");
+    arm7.Read32(0x04100010u);
+    t.Expect(wait() == (4u + 3u) * 8u, "a gap before the next 200h bytes");
+    bus.io().AdvanceTimers(1000u);
+    arm7.Read32(0x04100010u);
+    t.Expect((arm7.Read32(0x040001A4u) & 0x00800000u) != 0u, "one word waits in the console while the program does something else");
+    arm7.Read32(0x04100010u);
+    t.Expect((arm7.Read32(0x040001A4u) & 0x00800000u) == 0u && wait() == 32u, "but not two");
+    while ((arm7.Read32(0x040001A4u) & 0x80000000u) != 0u) {
+        arm7.Read32(0x04100010u);
+    }
+
+    // The same with a DMA per word: only the end of the block is news for the CPUs, and it comes on its exact cycle however
+    // the time is cut into slices.
+    constexpr uint32_t kLength = (8u + 0x10u + 0x400u + 3u) * 8u;
+    for (const uint32_t slice : {0u, 32u}) {
+        arm7.Write32(0x04000214u, 1u << 19);
+        arm7.Write32(0x040000D4u, 0x04100010u);
+        arm7.Write32(0x040000D8u, 0x02000000u);
+        arm7.Write32(0x040000DCu, 0xAF000001u); // DMA3: 32 bits, cartridge, repeat, fixed source
+        arm7.Write32(0x02000000u + 0x3FCu, 0u);
+        arm7.Write32(0x040001A4u, 0xAA030010u);
+        t.Expect(bus.io().CyclesUntilEvent() == kLength, "a DMA takes the whole block without a word being an event");
+        uint32_t done = 0u;
+        while ((arm7.Read32(0x04000214u) & (1u << 19)) == 0u && done < 2u * kLength) {
+            const uint32_t cycles = slice == 0u ? bus.io().CyclesUntilEvent() : std::min(slice, bus.io().CyclesUntilEvent());
+            bus.io().AdvanceTimers(cycles, slice == 0u);
+            done += cycles;
+        }
+        t.Expect(done == kLength && arm7.Read32(0x02000000u + 0x3FCu) == 0xFFFFFFFFu, "it ends with the last word");
+        const uint32_t stalled = bus.io().TakeDmaCycles(1);
+        t.Expect(slice == 0u ? stalled > 0u && stalled < 32u : stalled >= 0x100u, "halted CPUs feel only the last word's DMA");
+        arm7.Write32(0x040000DCu, 0u);
+    }
+    arm7.Write32(0x040000DCu, 0xEF000001u); // with an interrupt for every word
+    arm7.Write32(0x040001A4u, 0xAA030010u);
+    t.Expect(bus.io().CyclesUntilEvent() == (8u + 0x10u + 4u) * 8u, "a word with an interrupt of its own is an event");
 }
 
 void TestIndsSpiDevices(TestContext& t) {
@@ -76,6 +137,10 @@ void TestIndsSpiDevices(TestContext& t) {
     t.Expect(!mismatch.LoadFirmware(firmware, error) && !error.empty(), "a firmware save of the wrong size is refused");
     std::filesystem::remove(dir / "firmware.sav");
     exchange(kFlashHold, 0x05u);
+    t.Expect(exchange(kFlashLast, 0u) == 0x01u, "the flash is busy writing");
+    exchange(kFlashLast, 0x06u); // WREN, which it ignores now
+    bus.io().AdvanceTimers(11u * 33514u);
+    exchange(kFlashHold, 0x05u);
     t.Expect(exchange(kFlashLast, 0u) == 0x00u, "a completed page write clears write enable");
     exchange(kFlashHold, 0x03u); // READ left held, then the device switches
     exchange(0x8000u | 0x0800u, 0x80u); // power management, hold: must start a new command
@@ -100,10 +165,38 @@ void TestIndsSpiDevices(TestContext& t) {
 
     arm7.Write32(0x04000210u, 1u << 23);
     exchange(0x8000u | 0x4000u | 0x0200u, 0x90u); // touchscreen, IRQ enabled
+    t.Expect((arm7.Read16(0x040001C0u) & 0x80u) != 0u && (arm7.Read32(0x04000214u) & (1u << 23)) == 0u, "an SPI transfer takes a while");
+    bus.io().AdvanceTimers(64u);
+    t.Expect((arm7.Read16(0x040001C0u) & 0x80u) == 0u, "8 bits at 4 MHz take 64 cycles");
     t.Expect((arm7.Read32(0x04000214u) & (1u << 23)) != 0u, "an SPI transfer with IRQ enabled raises IF bit 23");
 
     arm7.Write16(0x04000504u, 0x0200u);
     t.Expect(arm7.Read16(0x04000504u) == 0x0200u, "SOUNDBIAS keeps the value the BIOS ramps");
+}
+
+// Everything the touchscreen chip measures besides X, Y and the microphone.
+void TestIndsTouchPressure(TestContext& t) {
+    emugbds::inds::MemoryBus bus;
+    auto& arm7 = bus.arm7();
+    const auto convert = [&](uint32_t channel) {
+        const auto exchange = [&](uint16_t spicnt, uint8_t out) {
+            arm7.Write16(0x040001C0u, spicnt);
+            arm7.Write16(0x040001C2u, out);
+            return static_cast<uint8_t>(arm7.Read16(0x040001C2u));
+        };
+        exchange(0x8A00u, static_cast<uint8_t>(0x80u | (channel << 4u)));
+        const uint32_t high = exchange(0x8A00u, 0u);
+        return static_cast<int>((high << 5u) | (exchange(0x8200u, 0u) >> 3u));
+    };
+    t.Expect(convert(3u) == 0 && convert(4u) == 0xFFF, "no pressure while nobody touches the screen");
+    const auto resistance = [&] { return convert(5u) * (convert(4u) - convert(3u)) / convert(3u); }; // GBATEK "Touchscreen Pressure"
+    bus.io().SetTouch(true, 0x800u, 0x800u);
+    const int middle = resistance();
+    bus.io().SetTouch(true, 0xC00u, 0x300u);
+    t.Expect(middle > 4000 && middle < 6000 && std::abs(resistance() - middle) < 200, "the same pressure everywhere on the screen");
+    const double kelvin = (convert(7u) - convert(0u)) * 8568.0 / 4096.0; // GBATEK "Temperature Calculation"
+    t.Expect(kelvin > 293.0 && kelvin < 303.0, "room temperature");
+    t.Expect(convert(2u) == 0, "the battery input is grounded");
 }
 
 // Card commands as the CPU issues them: 8 command bytes at 40001A8h, then a 4-byte or 200h block.
@@ -171,15 +264,18 @@ void TestIndsCardKey1Boot(TestContext& t) {
     card.AttachRom(&image);
     card.AttachKeyTable(&bios7);
     card.Reset();
-    card.WriteWord(0x00u, 0x8000u, 0xFFFFu); // slot enabled, ROM mode
+    uint64_t now = 0u;
+    card.WriteWord(0x00u, 0x8000u, 0xFFFFu, now); // slot enabled, ROM mode
     const auto send = [&](uint64_t command, uint32_t block) {
         uint32_t words[2] = {}; // register byte 0 is the command's most significant byte
         for (uint32_t i = 0u; i < 8u; ++i) {
             words[i / 4u] |= static_cast<uint32_t>((command >> ((7u - i) * 8u)) & 0xFFu) << ((i % 4u) * 8u);
         }
-        card.WriteWord(0x08u, words[0], 0xFFFFFFFFu);
-        card.WriteWord(0x0Cu, words[1], 0xFFFFFFFFu);
-        card.WriteWord(0x04u, 0xA0000000u | (block << 24u), 0xFFFFFFFFu);
+        card.WriteWord(0x08u, words[0], 0xFFFFFFFFu, now);
+        card.WriteWord(0x0Cu, words[1], 0xFFFFFFFFu, now);
+        card.WriteWord(0x04u, 0xA0000000u | (block << 24u), 0xFFFFFFFFu, now);
+        now = card.event_at();
+        card.Advance(now);
     };
     Key1 commands{};
     Key1 level3{};
@@ -192,15 +288,15 @@ void TestIndsCardKey1Boot(TestContext& t) {
     };
 
     send(0x9000000000000000ull, 7u);
-    const uint32_t chip_id = card.ReadData();
+    const uint32_t chip_id = card.ReadData(now);
     send(0x3C00000000000000ull, 0u); // activate KEY1
     send(encrypted(0x1000012345600001ull), 7u);
-    t.Expect(card.ReadData() == chip_id, "the KEY1 chip ID command returns the chip ID");
+    t.Expect(card.ReadData(now) == chip_id, "the KEY1 chip ID command returns the chip ID");
 
     std::vector<uint8_t> block(0x1000u);
     send(encrypted(0x2000412345600002ull), 4u); // secure area block 4 (4000h), 1000h bytes
     for (uint32_t i = 0u; i < 0x1000u; i += 4u) {
-        const uint32_t word = card.ReadData();
+        const uint32_t word = card.ReadData(now);
         std::memcpy(&block[i], &word, 4u);
     }
     // The BIOS's decryption: level 2 on the first 8 bytes, then level 3 over the first 2 KiB.
@@ -219,7 +315,7 @@ void TestIndsCardKey1Boot(TestContext& t) {
 
     send(encrypted(0xA000012345600003ull), 0u); // enter main data mode
     send(0xB700008000000000ull, 7u);          // B7h 00008000h
-    t.Expect(card.ReadData() == (rom[0x8000u] | (rom[0x8001u] << 8u) | (rom[0x8002u] << 16u) | (static_cast<uint32_t>(rom[0x8003u]) << 24u)),
+    t.Expect(card.ReadData(now) == (rom[0x8000u] | (rom[0x8001u] << 8u) | (rom[0x8002u] << 16u) | (static_cast<uint32_t>(rom[0x8003u]) << 24u)),
         "main data mode reads the ROM");
 }
 
@@ -290,6 +386,82 @@ void TestIndsBackupMemory(TestContext& t) {
     flash.Transfer(0x9Fu);
     t.Expect(flash.Transfer(0u) == 0x20u, "FLASH answers a JEDEC ID");
     flash.Deselect();
+
+    // What games send to a chip nobody has written yet, each on a fresh one.
+    using Bytes = std::vector<uint8_t>;
+    const auto send = [](emugbds::inds::Backup& chip, const Bytes& bytes) {
+        Bytes in;
+        for (uint8_t byte : bytes) {
+            in.push_back(chip.Transfer(byte));
+        }
+        chip.Deselect();
+        return in;
+    };
+    const auto write = [&](emugbds::inds::Backup& chip, Bytes command, size_t length) {
+        for (size_t i = 0u; i < length; ++i) {
+            command.push_back(static_cast<uint8_t>(i + 1u));
+        }
+        send(chip, {0x06u});
+        send(chip, command);
+    };
+    struct Case {
+        const char* name;
+        Bytes probe; // the one-byte read Nintendo's library starts with; empty: none
+        Bytes command;
+        size_t length;
+        uint32_t address_bytes;
+        size_t size;
+    };
+    const Case cases[] = {
+        {"Golden Sun Dark Dawn: 32 bytes with page write", {0x03u, 0u, 0u, 0u, 0u}, {0x0Au, 0u, 0u, 0u}, 32u, 3u, 0x40000u},
+        {"Metroid Prime Hunters: 8 bytes with page write", {0x03u, 0u, 0u, 0u, 0u}, {0x0Au, 0u, 1u, 0u}, 8u, 3u, 0x40000u},
+        {"page write alone means FLASH", {}, {0x0Au, 0u, 1u, 0u}, 8u, 3u, 0x40000u},
+        {"a short page program after a 3-byte read", {0x03u, 0u, 0u, 0u, 0u}, {0x02u, 0u, 1u, 0u}, 8u, 3u, 0x40000u},
+        {"a 16-byte write after a 2-byte read", {0x03u, 0u, 0u, 0u}, {0x02u, 0x1Fu, 0xF0u}, 16u, 2u, 0x2000u},
+        {"a one-byte write after a 1-byte read", {0x03u, 0u, 0u}, {0x02u, 0x10u}, 1u, 1u, 0x200u},
+        {"the upper half of a 0.5K EEPROM", {}, {0x0Au, 0x10u}, 16u, 1u, 0x200u},
+        {"a whole EEPROM page after a 2-byte read", {0x03u, 0u, 0u, 0u, 0u}, {0x02u, 0u, 0x40u}, 32u, 2u, 0x2000u},
+        {"a write past 32 bytes is a 64K EEPROM's", {0x03u, 0u, 0u, 0u}, {0x02u, 0u, 0x10u}, 100u, 2u, 0x10000u},
+    };
+    for (const Case& c : cases) {
+        const auto path = dir / "fresh.sav";
+        std::filesystem::remove(path);
+        emugbds::inds::Backup chip;
+        t.Expect(chip.Load(path, error), c.name);
+        if (!c.probe.empty()) {
+            t.Expect(send(chip, c.probe).back() == 0xFFu, c.name);
+        }
+        write(chip, c.command, c.length);
+        t.Expect(chip.address_bytes() == c.address_bytes && chip.data().size() == c.size, c.name);
+        t.Expect(chip.Flush(error) && std::filesystem::file_size(path) == c.size, c.name);
+        emugbds::inds::Backup again; // the next session
+        t.Expect(again.Load(path, error), c.name);
+        Bytes read = c.command;
+        read[0] = c.command.size() == 2u && c.command[0] == 0x0Au ? 0x0Bu : 0x03u;
+        read.resize(read.size() + c.length);
+        const Bytes in = send(again, read);
+        bool same = true;
+        for (size_t i = 0u; i < c.length; ++i) {
+            same = same && in[c.command.size() + i] == static_cast<uint8_t>(i + 1u);
+        }
+        t.Expect(same, c.name);
+    }
+
+    // A save file an earlier version left at 8K for a FLASH game: it grows, and the old file is kept.
+    const auto left = dir / "left.sav";
+    std::filesystem::remove_all(dir / "left.sav.vault");
+    Bytes old(0x2000u, 0xFFu);
+    old[0x1234u] = 0x77u;
+    WriteFile(left, old);
+    emugbds::inds::Backup wrong;
+    t.Expect(wrong.Load(left, error), "an 8K file of a FLASH game loads");
+    send(wrong, {0x0Au, 0x00u, 0x01u, 0x00u, 0x55u}); // no WREN: changes nothing
+    t.Expect(wrong.address_bytes() == 2u && !wrong.file().dirty(), "a refused FLASH write leaves an EEPROM save alone");
+    write(wrong, {0x0Au, 0x00u, 0x01u, 0x00u}, 8u);
+    t.Expect(send(wrong, {0x03u, 0x00u, 0x01u, 0x00u, 0x00u}).back() == 1u && wrong.data()[0x1234u] == 0x77u,
+        "a FLASH write turns it into a FLASH with the same bytes");
+    t.Expect(wrong.Flush(error) && std::filesystem::file_size(left) == 0x40000u &&
+        std::filesystem::file_size(dir / "left.sav.vault" / "previous-1.sav") == 0x2000u, "the 8K file is kept in the vault");
 }
 
 void TestIndsCardInfrared(TestContext& t) {
@@ -311,8 +483,8 @@ void TestIndsCardInfrared(TestContext& t) {
         size_t left = bytes.size();
         for (uint8_t byte : bytes) {
             const uint32_t control = --left == 0u ? 0xA000u : 0xA040u; // slot enabled, SPI mode, hold
-            card.WriteWord(0x00u, control | (static_cast<uint32_t>(byte) << 16u), 0x00FFFFFFu);
-            in.push_back(static_cast<uint8_t>(card.ReadWord(0x00u) >> 16u));
+            card.WriteWord(0x00u, control | (static_cast<uint32_t>(byte) << 16u), 0x00FFFFFFu, 0u);
+            in.push_back(static_cast<uint8_t>(card.ReadWord(0x00u, 0u) >> 16u));
         }
         return in;
     };
@@ -541,6 +713,49 @@ void TestIndsSlot2Cartridge(TestContext& t) {
     emugbds::inds::MemoryBus bus;
     t.Expect(bus.LoadSlot2Rom(dir / "slot2.gba", error) && bus.arm9().Read8(0x0A000010u) == 0x42u,
         "the GBA save file loads with the Slot-2 cartridge");
+
+    // The GBA Pokemon games' 128K FLASH. Pal Park reads it, wipes the Pokemon that moved and writes it back from the DS.
+    std::memcpy(rom.data() + 0x400u, "FLASH1M_V103", 12u);
+    WriteFile(dir / "flash.gba", rom);
+    const auto command = [](auto& cpu, uint8_t value) {
+        cpu.Write8(0x0A005555u, 0xAAu);
+        cpu.Write8(0x0A002AAAu, 0x55u);
+        cpu.Write8(0x0A005555u, value);
+    };
+    const auto program = [&](auto& cpu, uint32_t offset, uint8_t value) {
+        command(cpu, 0xA0u);
+        cpu.Write8(0x0A000000u + offset, value);
+    };
+    const auto bank = [&](auto& cpu, uint8_t number) {
+        command(cpu, 0xB0u);
+        cpu.Write8(0x0A000000u, number);
+    };
+    {
+        emugbds::inds::MemoryBus ds;
+        auto& arm9 = ds.arm9();
+        t.Expect(ds.LoadSlot2Rom(dir / "flash.gba", error), "a cartridge with 128K FLASH loads");
+        command(arm9, 0x90u);
+        t.Expect(arm9.Read8(0x0A000000u) == 0xC2u && arm9.Read8(0x0A000001u) == 0x09u, "a DS game reads the FLASH chip's ID");
+        command(arm9, 0xF0u);
+        program(arm9, 0x3010u, 0x12u);
+        bank(arm9, 1u);
+        program(arm9, 0x3010u, 0x34u);
+        program(arm9, 0x4010u, 0x56u);
+        command(arm9, 0x80u);
+        arm9.Write8(0x0A005555u, 0xAAu);
+        arm9.Write8(0x0A002AAAu, 0x55u);
+        arm9.Write8(0x0A003000u, 0x30u); // erase the 4 KiB sector at 3000h of this bank
+        t.Expect(arm9.Read8(0x0A003010u) == 0xFFu && arm9.Read8(0x0A004010u) == 0x56u, "a DS game erases one FLASH sector");
+        program(arm9, 0x3010u, 0x78u);
+        command(ds.arm7(), 0xB0u); // the slot is not the ARM7's: nothing reaches the chip
+        ds.arm7().Write8(0x0A000000u, 0u);
+        t.Expect(arm9.Read8(0x0A003010u) == 0x78u && ds.slot2_backup().Flush(error), "and writes it again");
+    }
+    emugbds::inds::MemoryBus again;
+    t.Expect(again.LoadSlot2Rom(dir / "flash.gba", error) && again.arm9().Read8(0x0A003010u) == 0x12u &&
+        std::filesystem::file_size(dir / "flash.sav") == 0x20000u, "both FLASH banks are in <gba rom>.sav");
+    bank(again.arm9(), 1u);
+    t.Expect(again.arm9().Read8(0x0A003010u) == 0x78u && again.arm9().Read8(0x0A004010u) == 0x56u, "with each bank's own bytes");
 }
 
 void TestIndsGeometryAndWifiStubs(TestContext& t) {
@@ -647,6 +862,168 @@ void TestIndsRtc(TestContext& t) {
     };
     t.Expect(valid_bcd(year, 0x00u, 0x99u) && valid_bcd(month, 0x01u, 0x12u) && valid_bcd(day, 0x01u, 0x31u),
         "RTC date reads as valid BCD");
+
+    // Setting it, the way the console's menu does.
+    using Bytes = std::vector<uint8_t>;
+    const auto read = [&](uint8_t command, size_t count) {
+        Bytes bytes(count);
+        begin(command);
+        for (uint8_t& byte : bytes) {
+            byte = receive_byte();
+        }
+        end();
+        return bytes;
+    };
+    const auto write = [&](const Bytes& bytes) {
+        begin(bytes[0]);
+        std::for_each(bytes.begin() + 1, bytes.end(), send_byte);
+        end();
+    };
+    constexpr std::time_t noon = 1767268800; // 2026-01-01 12:00, a Thursday
+    emugbds::core::fixed_console_time = noon;
+    t.Expect(read(0xA6u, 7u) == Bytes{0x26u, 0x01u, 0x01u, 3u, 0x52u, 0u, 0u}, "the clock follows the PC until it is set");
+    write({0x26u, 0x04u, 0x02u, 0x28u, 5u, 0x23u, 0x59u, 0x58u});
+    t.Expect(read(0xA6u, 7u) == Bytes{0x04u, 0x02u, 0x28u, 5u, 0x63u, 0x59u, 0x58u}, "it shows what was set");
+    emugbds::core::fixed_console_time = noon + 2;
+    t.Expect(read(0xA6u, 7u) == Bytes{0x04u, 0x02u, 0x29u, 6u, 0u, 0u, 0u}, "and runs on, over a leap day");
+    write({0x06u, 0x00u}); // status 1: 12 hours
+    write({0x66u, 0x43u, 0x15u, 0u});
+    t.Expect(read(0xE6u, 3u) == Bytes{0x43u, 0x15u, 0u}, "3:15 in the afternoon with 12 hours");
+    write({0x06u, 0x02u});
+    t.Expect(read(0xE6u, 3u) == Bytes{0x55u, 0x15u, 0u}, "is 15:15 with 24");
+    bus.io().Reset();
+    t.Expect(read(0xE6u, 3u) == Bytes{0x55u, 0x15u, 0u}, "the battery keeps it over a reset");
+    write({0x06u, 0x03u});
+    t.Expect(read(0xA6u, 7u) == Bytes{0u, 0x01u, 0x01u, 0u, 0u, 0u, 0u}, "the chip's own reset does not");
+
+    // It is kept beside the firmware, like the console's settings, and a state does not put an older time there.
+    const auto dir = MakeTempRoot() / "inds-rtc";
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir);
+    WriteFile(dir / "firmware.bin", std::vector<uint8_t>(0x20000u, 0xFFu));
+    std::string error;
+    {
+        auto core = std::make_unique<emugbds::inds::Core>();
+        t.Expect(core->Configure(std::nullopt, std::nullopt, dir / "firmware.bin", emugbds::core::DsBootMode::Direct, false, error) &&
+            core->Initialize(error), "a console with firmware: " + error);
+        auto& clock = const_cast<emugbds::inds::MemoryBus&>(core->memory()).io().rtc().clock();
+        clock.Write({0x10u, 0x05u, 0x06u, 3u, 0x07u, 0x08u, 0x09u}, true, true, 0x40u);
+        t.Expect(core->FlushSave(error) && std::filesystem::exists(dir / "firmware.rtc"), "the clock is written with the saves: " + error);
+        clock.Reset();
+        core->set_firmware_save_in_memory(true);
+        t.Expect(core->FlushSave(error), "a second console shares the firmware and leaves its files alone: " + error);
+    }
+    emugbds::inds::MemoryBus next;
+    t.Expect(next.LoadFirmware(dir / "firmware.bin", error) &&
+        next.io().rtc().clock().Read(true, 0x40u) == emugbds::core::SettableClock::Registers{0x10u, 0x05u, 0x06u, 3u, 0x07u, 0x08u, 0x09u},
+        "the next session goes on with it: " + error);
+    emugbds::core::fixed_console_time = 0;
+}
+
+
+// The save chip shows how long it writes in its status register; Nintendo's library waits for that after every page.
+void TestIndsSaveChipBusy(TestContext& t) {
+    const auto dir = MakeTempRoot() / "inds-save-busy";
+    std::filesystem::create_directories(dir);
+    WriteFile(dir / "card.nds", std::vector<uint8_t>(0x20000u, 0u));
+    emugbds::core::RomImage rom;
+    std::string error;
+    t.Expect(rom.Load(dir / "card.nds", error), "the card: " + error);
+    constexpr uint32_t kMs = 33514u;
+    uint64_t now = 1000u;
+    emugbds::inds::GameCard card;
+    const auto insert = [&](size_t size, const std::string& what) {
+        WriteFile(dir / "card.sav", std::vector<uint8_t>(size, 0u));
+        card = {};
+        card.AttachRom(&rom);
+        t.Expect(card.LoadSave(dir / "card.sav", error), what + " loads: " + error);
+    };
+    const auto session = [&](const std::vector<uint8_t>& bytes) {
+        for (size_t i = 0u; i < bytes.size(); ++i) {
+            const uint32_t hold = i + 1u < bytes.size() ? 0x40u : 0u;
+            card.WriteWord(0u, 0xA000u | hold | (static_cast<uint32_t>(bytes[i]) << 16u), 0x00FFFFFFu, now);
+            now += 64u;
+        }
+        return static_cast<uint8_t>(card.ReadWord(0u, now) >> 16u);
+    };
+    const auto check = [&](size_t size, const std::vector<uint8_t>& command, uint32_t expected, const std::string& what) {
+        insert(size, what);
+        session(command);
+        t.Expect((session({0x05u, 0u}) & 3u) == 0u, what + " without WREN: nothing to wait for");
+        session({0x06u});
+        session(command);
+        const uint64_t start = now;
+        t.Expect((session({0x05u, 0u}) & 3u) == (expected != 0u ? 3u : 0u), what + " is busy at once");
+        now = start + expected - std::min(expected, 200u);
+        t.Expect((session({0x05u, 0u}) & 1u) == (expected != 0u ? 1u : 0u), what + " still is just before the end");
+        now = start + expected;
+        t.Expect((session({0x05u, 0u}) & 3u) == 0u, what + " is ready then, with the latch off");
+    };
+    check(0x200u, {0x02u, 0u, 1u}, 5u * kMs, "a 0.5K EEPROM's write");
+    check(0x10000u, {0x02u, 0u, 0u, 1u}, 5u * kMs, "a 64K EEPROM's write");
+    check(0x10000u, {0x01u, 0u}, 5u * kMs, "a status register's write");
+    check(0x8000u, {0x02u, 0u, 0u, 1u}, 0u, "FRAM's write");
+    check(0x40000u, {0x02u, 0u, 0u, 0u, 1u}, kMs * 6u / 5u, "a FLASH page program");
+    check(0x40000u, {0x0Au, 0u, 0u, 0u, 1u}, 11u * kMs, "a FLASH page write");
+    check(0x40000u, {0xDBu, 0u, 0u, 0u}, 10u * kMs, "a FLASH page erase");
+    check(0x40000u, {0xD8u, 0u, 0u, 0u}, 1000u * kMs, "a FLASH sector erase");
+
+    // Reading takes no time, and leaves the write enable latch as it was.
+    for (const size_t size : {size_t{0x200u}, size_t{0x8000u}, size_t{0x10000u}, size_t{0x40000u}}) {
+        const std::string what = "a chip of " + std::to_string(size) + " bytes";
+        const std::vector<uint8_t> read = size == 0x200u ? std::vector<uint8_t>{0x03u, 0u, 0u}
+            : size == 0x40000u ? std::vector<uint8_t>{0x03u, 0u, 0u, 0u, 0u} : std::vector<uint8_t>{0x03u, 0u, 0u, 0u};
+        insert(size, what);
+        session(read);
+        t.Expect((session({0x05u, 0u}) & 3u) == 0u, what + " is not busy after a read");
+        session({0x06u});
+        session(read);
+        t.Expect((session({0x05u, 0u}) & 3u) == 2u, what + " stays write enabled over a read, and not busy");
+    }
+}
+
+
+// Waiting for the cartridge in the loop of Nintendo's library is not run round by round. The program cannot tell: it notes the
+// time at every word, and gets the same times when it writes the last test so that the emulator does not know the loop.
+void TestIndsCardWait(TestContext& t) {
+    const auto dir = MakeTempRoot() / "inds-card-wait";
+    std::filesystem::create_directories(dir);
+    const auto times = [&](uint32_t last_test, const std::vector<uint32_t>& arm7) {
+        const std::vector<uint32_t> arm9 = {
+            0xE3A00301u, 0xE2808F68u, // r0 = 4000000h, r8 = 40001A0h
+            0xE3A04102u, 0xE3A02641u, // r4 = 80000000h, r2 = 4100000h
+            0xE3A05402u, 0xE2855601u, // r5 = 2100000h
+            0xE3A06502u, 0xE5806100u, // timer 0 on
+            0xE3A030B7u, 0xE5883008u, // command B7h, address 0
+            0xE3A03000u, 0xE588300Cu,
+            0xE59F3024u, 0xE5883004u, // ROMCTRL = the word at the end
+            0xE5981004u,              // loop: ldr r1,[r8,#4]
+            0xE3110502u,              // tst r1,#800000h
+            0x15923010u, 0x14853004u, // ldrne r3,[r2,#10h]; strne r3,[r5],#4
+            0x15903100u, 0x14853004u, // ldrne r3,[r0,#100h]; strne r3,[r5],#4
+            last_test,                // tst r1,#80000000h
+            EncodeBranchRelativeWords(-9) ^ 0xF0000000u, // bne loop
+            0xEAFFFFFEu,
+            0xA1000657u,              // 200h bytes after a gap of 657h
+        };
+        WriteFile(dir / "wait.nds", BuildDualCpuNdsRom(arm9, arm7));
+        auto core = std::make_unique<emugbds::inds::Core>();
+        std::string error;
+        t.Expect(core->Configure(std::nullopt, std::nullopt, std::nullopt, emugbds::core::DsBootMode::Direct, false, error) &&
+            core->Initialize(error) && core->LoadPrimaryRom(dir / "wait.nds", error) && core->RunFrame(error), "the program runs: " + error);
+        std::vector<uint32_t> noted;
+        for (uint32_t i = 0u; i < 0x100u; ++i) {
+            noted.push_back(const_cast<emugbds::inds::MemoryBus&>(core->memory()).arm9().Read32(0x02100000u + i * 4u));
+        }
+        return noted;
+    };
+    const std::vector<uint32_t> spin = {0xEAFFFFFEu};
+    const std::vector<uint32_t> halt = {0xEF060000u, EncodeBranchRelativeWords(-3)};
+    const auto full = times(0xE1110004u, spin); // tst r1,r4
+    t.Expect((full[1] & 0xFFFFu) > 0x657u * 5u && (full[0xFFu] & 0xFFFFu) > (full[1] & 0xFFFFu) + 126u * 20u,
+        "the words come after the gap, one by one: " + std::to_string(full[1] & 0xFFFFu) + " to " + std::to_string(full[0xFFu] & 0xFFFFu));
+    t.Expect(times(0xE3110102u, spin) == full, "a known loop sees every word at the same time");
+    t.Expect(times(0xE3110102u, halt) == full && times(0xE1110004u, halt) == full, "also while the ARM7 is halted");
 }
 
 // Two consoles on one in-process link: frames reach the other, directed frames get their ACK.
@@ -1006,10 +1383,20 @@ void TestIndsMicrophone(TestContext& t) {
     exchange(0x8000u | 0x0800u, 0x02u); // power management register 2: amplifier on
     exchange(0x8000u, 0x01u);
     t.Expect(convert(kAux12, false) == 0x800u && convert(kAux8, true) == 0x80u, "a silent microphone reads mid-scale");
+    const auto gain = [&](uint8_t value) {
+        exchange(0x8000u | 0x0800u, 0x03u);
+        exchange(0x8000u, value);
+    };
+    gain(2u);
     bus.io().spi().PushMicrophoneSamples(loud, 2u);
     t.Expect(convert(kAux12, false) == 0xBE8u, "a microphone sample reads as an offset from mid-scale");
     t.Expect(convert(kAux8, true) == 0x41u, "8-bit conversions take the top 8 bits");
     t.Expect(convert(kAux12, false) == 0x800u, "after the samples run out the microphone is silent");
+    bus.io().spi().PushMicrophoneSamples(loud, 2u);
+    gain(0u);
+    const uint16_t quiet = convert(kAux12, false);
+    gain(3u);
+    t.Expect(quiet == 0x800u + 250u && convert(kAux12, false) == 0x800u - 2000u, "the amplifier's gain goes from a quarter to twice that");
     bus.io().spi().SetMicrophoneBlow(true);
     int loud_reads = 0;
     for (int i = 0; i < 16; ++i) {
@@ -1017,6 +1404,23 @@ void TestIndsMicrophone(TestContext& t) {
         loud_reads += (value < 0x400 || value > 0xC00) ? 1 : 0;
     }
     t.Expect(loud_reads == 16, "blowing gives loud readings");
+
+    std::string error;
+    std::vector<uint8_t> state;
+    const auto sync = [&](emugbds::core::StateStream& s) { bus.io().spi().SyncState(s, 0u); };
+    const auto noise = [&] {
+        std::array<uint16_t, 8> values{};
+        for (uint16_t& value : values) {
+            value = convert(kAux12, false);
+        }
+        return values;
+    };
+    emugbds::core::StateStream::Save(sync, state);
+    const auto first = noise();
+    t.Expect(noise() != first && emugbds::core::StateStream::Load(sync, state, error) && noise() == first, "a state brings back the same noise: " + error);
+    bus.io().spi().SetMicrophoneBlow(false);
+    bus.io().spi().PushMicrophoneSamples(loud, 2u);
+    t.Expect(emugbds::core::StateStream::Load(sync, state, error) && convert(kAux12, false) == 0x800u, "what was said before the load is not heard after it");
 }
 
 void TestIndsDefaultFirmware(TestContext& t) {
@@ -1213,6 +1617,7 @@ std::vector<NamedTest> DsDevicesTests() {
         {"inds_cartridge_reads", &TestIndsCartridgeReads},
         {"inds_card_key1_boot", &TestIndsCardKey1Boot},
         {"inds_microphone", &TestIndsMicrophone},
+        {"inds_touch_pressure", &TestIndsTouchPressure},
         {"inds_wifi", &TestIndsWifi},
         {"inds_wifi_link", &TestIndsWifiLink},
         {"inds_backup_memory", &TestIndsBackupMemory},
@@ -1222,6 +1627,8 @@ std::vector<NamedTest> DsDevicesTests() {
         {"inds_slot2_cartridge", &TestIndsSlot2Cartridge},
         {"inds_math_unit", &TestIndsMathUnit},
         {"inds_rtc", &TestIndsRtc},
+        {"inds_save_chip_busy", &TestIndsSaveChipBusy},
+        {"inds_card_wait", &TestIndsCardWait},
     };
 }
 

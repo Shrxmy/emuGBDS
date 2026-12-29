@@ -37,6 +37,8 @@ public:
     // offset = address - engine base (word aligned); mask selects byte lanes.
     uint32_t ReadWord(uint32_t offset) const noexcept;
     void WriteWord(uint32_t offset, uint32_t value, uint32_t mask) noexcept;
+    // The LCD starts line `vcount` (0-262): windows open and close.
+    void StartLine(uint32_t vcount) noexcept;
     // Renders line y (0-191) into ABGR8888 pixels; `enabled` is the engine's POWCNT1 bit.
     void RenderLine(uint32_t y, bool enabled, uint32_t* out) noexcept;
     // Debug: layers to leave out (bits 0-3 BG0-BG3, bit 4 OBJ); kept across Reset.
@@ -84,9 +86,9 @@ private:
         std::array<uint8_t, 4> bg_priority{};
     };
 
-    LineSetup SetupLine(uint32_t y) noexcept;
-    // Each pixel's visible layers (bits 0-3 BGs, 4 OBJ, 5 effects) on line y.
-    void FillWindowMasks(uint32_t y, std::array<uint8_t, kWidth>& masks) const noexcept;
+    LineSetup SetupLine() noexcept;
+    // Each pixel's visible layers (bits 0-3 BGs, 4 OBJ, 5 effects) on this line.
+    void FillWindowMasks(std::array<uint8_t, kWidth>& masks) const noexcept;
     void ComposeBlendLine(const LineSetup& setup) noexcept;
 
     VideoMemory& memory_;
@@ -95,6 +97,7 @@ private:
     uint8_t hidden_layers_ = 0;
     bool unseen_ = false;
     std::array<uint8_t, kRegisterBytes> regs_{};
+    std::array<bool, 2> window_open_{}; // windows 0 and 1: between their first and last line
     std::array<int32_t, 2> ref_x_{}; // BG2/BG3 internal affine reference points
     std::array<int32_t, 2> ref_y_{};
     std::array<std::array<int16_t, kWidth>, 4> bg_line_{};

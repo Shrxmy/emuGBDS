@@ -48,6 +48,11 @@ void TestIndsMemoryBus(TestContext& t) {
     t.Expect(bus.arm9_unmapped().reads.count(0x04000700u) == 1u, "inds logs unemulated I/O reads");
     arm9.Write16(0x0B000000u, 0x7FFFu);
     t.Expect(bus.arm9_unmapped().writes.count(0x0B000000u) == 1u, "inds logs writes to unemulated memory by block");
+    const size_t logged = bus.arm9_unmapped().reads.size();
+    const uint8_t* const peeked = bus.DebugPeek(true, kDsMainRamBase + 0x24u);
+    t.Expect(peeked != nullptr && *peeked == 0xA5u && bus.DebugPeek(false, 0x03800010u) != nullptr, "inds debug peek sees plain memory");
+    t.Expect(bus.DebugPeek(true, 0x06000000u) == nullptr && bus.DebugPeek(true, 0x04000208u) == nullptr && bus.DebugPeek(false, 0x04000208u) == nullptr &&
+        bus.arm9_unmapped().reads.size() == logged && bus.arm7_unmapped().reads.empty(), "and neither touches I/O nor logs what is not mapped");
 
     bus.ClearSlot2Rom();
     t.Expect(arm9.Read8(kDsSlot2Base) == 0x00, "inds clear slot2 ROM removes mapping");
@@ -216,6 +221,28 @@ void TestIndsIoInterruptsAndDma(TestContext& t) {
     io.StartLine(191u);
     io.StartLine(192u);
     t.Expect((arm9.Read16(0x02100020u) & 0x4u) != 0u, "V-Blank DMA sees the VCOUNT match of line 192");
+
+    // Start mode 3, by the GBA's video capture: a row of VCOUNT per line, from line 2 to 193.
+    arm9.Write32(0x040000B0u, 0x04000006u);       // DMA0 SAD: VCOUNT
+    arm9.Write32(0x040000B4u, 0x02100100u);       // DMA0 DAD
+    arm9.Write32(0x040000B8u, 0x9B000001u);       // enable, 16-bit, start of display, repeat, source fixed, 1 unit
+    for (uint16_t line = 0u; line < 194u; ++line) {
+        io.StartLine(line);
+    }
+    t.Expect(arm9.Read16(0x02100100u) == 2u && arm9.Read16(0x02100100u + 191u * 2u) == 193u && (arm9.Read32(0x040000B8u) >> 31u) == 1u,
+        "start of display DMA runs once a line");
+    io.StartLine(194u);
+    t.Expect(arm9.Read16(0x02100100u + 192u * 2u) == 0u && (arm9.Read32(0x040000B8u) >> 31u) == 0u, "and turns itself off after the last line");
+
+    // Divider and square root (GBATEK "DS Maths"): how long they are busy.
+    arm9.Write32(0x04000290u, 100u);
+    arm9.Write32(0x04000298u, 7u);
+    arm9.Write32(0x040002B8u, 81u);
+    t.Expect((arm9.Read16(0x04000280u) & 0x8000u) != 0u && (arm9.Read16(0x040002B0u) & 0x8000u) != 0u, "they are busy at first");
+    io.AdvanceTimers(13u);
+    t.Expect((arm9.Read16(0x04000280u) & 0x8000u) != 0u && (arm9.Read16(0x040002B0u) & 0x8000u) == 0u && arm9.Read32(0x040002B4u) == 9u, "13 cycles for a root");
+    io.AdvanceTimers(5u);
+    t.Expect((arm9.Read16(0x04000280u) & 0x8000u) == 0u && arm9.Read32(0x040002A0u) == 14u, "18 for 32 bits by 32");
 }
 
 void TestIndsIrqWakesHaltedArm9(TestContext& t) {
@@ -268,6 +295,46 @@ void TestIndsIrqWakesHaltedArm9(TestContext& t) {
     t.Expect(core.arm9().r[6] == 0x99u, "V-Blank IRQ enters the ARM9 handler through the vector");
     t.Expect(core.arm9().r[7] == 0x55u && !core.arm9_halted(), "the IRQ wakes the halted ARM9 and returns to its code");
     t.Expect((core.arm9().cpsr & 0x1Fu) == 0x1Fu, "the handler returns to System mode");
+}
+
+// The LCD's interrupts come on the cycle, not at the end of some slice of the emulation: a program that waits for H-Blank
+// sees every line take the same time.
+void TestIndsInterruptTiming(TestContext& t) {
+    const auto dir = MakeTempRoot() / "inds-irq-timing";
+    std::filesystem::create_directories(dir);
+    const uint32_t spin = EncodeBranchRelativeWords(-2);
+    WriteFile(dir / "x.nds", BuildDualCpuNdsRom({
+        0xE3A00301u, // mov r0, #4000000h
+        0xE3A01010u, // mov r1, #10h
+        0xE1C010B4u, // strh r1, [r0, #4]: H-Blank IRQ on
+        0xE2802C02u, // add r2, r0, #200h
+        0xE3A01001u, // mov r1, #1
+        0xE5821008u, // str r1, [r2, #8]: IME (the CPSR keeps interrupts off, so they only end the wait)
+        0xE3A01002u, // mov r1, #2
+        0xE5821010u, // str r1, [r2, #10h]: IE
+        0xE2803C01u, // add r3, r0, #100h
+        0xE3A04502u, // mov r4, #800000h
+        0xE5834000u, // str r4, [r3]: timer 0 counts every cycle
+        0xE3A05621u, // mov r5, #2100000h
+        0xEE070F90u, // wait for interrupt
+        0xE1D360B0u, // ldrh r6, [r3]
+        0xE5821014u, // str r1, [r2, #14h]: acknowledge
+        0xE0C560B2u, // strh r6, [r5], #2
+        0xEAFFFFFAu, // b to the wait
+    }, {spin}));
+    emugbds::inds::Core core;
+    std::string error;
+    if (!BootSyntheticDs(t, core, dir / "x.nds") || !core.RunFrame(error)) {
+        return;
+    }
+    auto& arm9 = const_cast<emugbds::inds::MemoryBus&>(core.memory()).arm9();
+    uint32_t steady = 0u;
+    for (uint32_t line = 1u; line < 263u; ++line) {
+        const uint16_t before = arm9.Read16(0x02100000u + line * 2u - 2u);
+        const uint16_t after = arm9.Read16(0x02100000u + line * 2u);
+        steady += static_cast<uint16_t>(after - before) == 2130u ? 1u : 0u;
+    }
+    t.Expect(steady == 262u, "355 dots of 6 cycles from every H-Blank to the next: " + std::to_string(steady) + " of 262");
 }
 
 void TestIndsCaches(TestContext& t) {
@@ -1121,6 +1188,7 @@ std::vector<NamedTest> DsTests() {
         {"inds_timers", &TestIndsTimers},
         {"inds_ipc", &TestIndsIpc},
         {"inds_io_interrupts_and_dma", &TestIndsIoInterruptsAndDma},
+        {"inds_interrupt_timing", &TestIndsInterruptTiming},
         {"inds_irq_wakes_halted_arm9", &TestIndsIrqWakesHaltedArm9},
         {"inds_hle_bios_swis", &TestIndsHleBiosSwis},
         {"inds_hle_bios_irq_and_intrwait", &TestIndsHleBiosIrqAndIntrWait},

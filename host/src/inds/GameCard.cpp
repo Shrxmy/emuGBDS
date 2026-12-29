@@ -16,6 +16,7 @@ constexpr uint32_t kSeedsLast = 0x18u;
 constexpr uint16_t kAuxSpiWritable = 0xE043u; // baudrate, hold, slot mode, IRQ enable, slot enable
 constexpr uint16_t kAuxSpiTransferIrq = 1u << 14;
 constexpr uint16_t kAuxSpiHold = 1u << 6;
+constexpr uint32_t kAuxSpiBusy = 1u << 7;
 constexpr uint16_t kAuxSpiSerialMode = 1u << 13; // the slot talks to the backup chip
 constexpr uint16_t kAuxSpiEnable = 1u << 15;
 constexpr uint32_t kRomCtrlRelease = 1u << 29;
@@ -53,24 +54,26 @@ bool GameCard::Infrared() const noexcept {
 }
 
 
-uint8_t GameCard::SpiTransfer(uint8_t out) {
+uint8_t GameCard::SpiTransfer(uint8_t out, uint64_t now) {
     if (!Infrared()) {
-        return backup_.Transfer(out);
+        return backup_.Transfer(out, now < save_busy_until_);
     }
     if (ir_position_++ == 0u) {
         ir_command_ = out;
         return 0xFFu;
     }
     switch (ir_command_) {
-    case 0x00u: return backup_.Transfer(out); // savedata access
+    case 0x00u: return backup_.Transfer(out, now < save_busy_until_); // savedata access
     case 0x08u: return ir_position_ == 2u ? 0xAAu : 0x00u; // firmware version
     default: return 0x00u; // IR receive: length 0 (no packet); IR transmit and memory access: ignored
     }
 }
 
 
-void GameCard::SpiDeselect() {
-    backup_.Deselect();
+void GameCard::SpiDeselect(uint64_t now) {
+    if (const uint32_t cycles = backup_.Deselect()) {
+        save_busy_until_ = now + cycles;
+    }
     ir_position_ = 0u;
 }
 
@@ -90,10 +93,10 @@ uint32_t GameCard::ChipId() const noexcept {
 }
 
 
-uint32_t GameCard::ReadWord(uint32_t offset) const noexcept {
+uint32_t GameCard::ReadWord(uint32_t offset, uint64_t now) const noexcept {
     switch (offset) {
     case kAuxSpi:
-        return auxspicnt_ | (static_cast<uint32_t>(auxspidata_) << 16u); // SPI is never busy here
+        return auxspicnt_ | (now < spi_busy_until_ ? kAuxSpiBusy : 0u) | (static_cast<uint32_t>(auxspidata_) << 16u);
     case kRomCtrl:
         return romctrl_;
     case kCommandLo:
@@ -106,20 +109,22 @@ uint32_t GameCard::ReadWord(uint32_t offset) const noexcept {
 }
 
 
-void GameCard::WriteWord(uint32_t offset, uint32_t value, uint32_t mask) noexcept {
+void GameCard::WriteWord(uint32_t offset, uint32_t value, uint32_t mask, uint64_t now) noexcept {
     const auto merge = [&](uint32_t old_value) { return (old_value & ~mask) | (value & mask); };
     switch (offset) {
     case kAuxSpi:
         auxspicnt_ = static_cast<uint16_t>((auxspicnt_ & ~(mask & kAuxSpiWritable)) | (value & mask & kAuxSpiWritable));
         if ((auxspicnt_ & (kAuxSpiSerialMode | kAuxSpiEnable)) != (kAuxSpiSerialMode | kAuxSpiEnable)) {
-            SpiDeselect(); // Leaving SPI mode releases the backup chip.
+            SpiDeselect(now); // Leaving SPI mode releases the backup chip.
         }
         if ((mask & 0x00FF0000u) != 0u) {
-            // Writing AUXSPIDATA starts an exchange that completes at once; no card answers FFh.
+            // Writing AUXSPIDATA starts an exchange; no card answers FFh. The answer is there at once, the busy flag
+            // stays for the 8 bits: at 4 MHz (8 cycles each) or a half, quarter or eighth of it.
+            spi_busy_until_ = now + (64u << (auxspicnt_ & 3u));
             const bool spi = (auxspicnt_ & (kAuxSpiSerialMode | kAuxSpiEnable)) == (kAuxSpiSerialMode | kAuxSpiEnable);
-            auxspidata_ = spi && rom_ != nullptr && !rom_->empty() ? SpiTransfer(static_cast<uint8_t>(value >> 16u)) : 0xFFu;
+            auxspidata_ = spi && rom_ != nullptr && !rom_->empty() ? SpiTransfer(static_cast<uint8_t>(value >> 16u), now) : 0xFFu;
             if ((auxspicnt_ & kAuxSpiHold) == 0u) {
-                SpiDeselect();
+                SpiDeselect(spi_busy_until_);
             }
         }
         return;
@@ -130,7 +135,7 @@ void GameCard::WriteWord(uint32_t offset, uint32_t value, uint32_t mask) noexcep
         const bool start = (mask & value & kBusy) != 0u && (romctrl_ & kBusy) == 0u;
         romctrl_ = (updated & ~kBusy) | (romctrl_ & kBusy);
         if (start) {
-            StartTransfer();
+            StartTransfer(now);
         }
         return;
     }
@@ -150,7 +155,7 @@ void GameCard::WriteWord(uint32_t offset, uint32_t value, uint32_t mask) noexcep
 }
 
 
-void GameCard::StartTransfer() noexcept {
+void GameCard::StartTransfer(uint64_t now) noexcept {
     const uint32_t block = (romctrl_ >> 24u) & 7u;
     words_remaining_ = block == 0u ? 0u : block == 7u ? 1u : (0x100u << block) / 4u;
     romctrl_ |= kBusy;
@@ -186,6 +191,17 @@ void GameCard::StartTransfer() noexcept {
     } else {
         source_ = Source::Zero; // Invalid commands in data mode return 00h bytes.
     }
+    // The 8 command bytes, the first gap, and the first word.
+    arrives_at_ = now + (8u + (romctrl_ & 0x1FFFu) + (words_remaining_ == 0u ? 0u : 4u)) * CyclesPerByte();
+}
+
+
+void GameCard::Advance(uint64_t now) noexcept {
+    if (now < arrives_at_) {
+        return;
+    }
+    next_at_ = arrives_at_ + WordCycles(offset_);
+    arrives_at_ = kNever;
     if (words_remaining_ == 0u) {
         FinishTransfer();
     } else {
@@ -261,14 +277,21 @@ void GameCard::StartKey1Command(uint64_t command) noexcept {
 }
 
 
-uint32_t GameCard::ReadData() noexcept {
+uint32_t GameCard::ReadData(uint64_t now) noexcept {
     if (words_remaining_ == 0u) {
         return kEmptySlotData;
     }
+    const uint64_t next_at = data_ready() ? next_at_ : arrives_at_ + WordCycles(offset_);
     const uint32_t word = NextWord();
+    romctrl_ &= ~kDataReady;
+    arrives_at_ = kNever;
+    next_at_ = 0u;
     if (--words_remaining_ == 0u) {
         FinishTransfer();
+        return word;
     }
+    arrives_at_ = std::max(next_at, now);
+    Advance(now);
     return word;
 }
 
@@ -317,7 +340,7 @@ void GameCard::FinishTransfer() noexcept {
 }
 
 
-void GameCard::SyncState(core::StateStream& s) {
+void GameCard::SyncState(core::StateStream& s, uint64_t now) {
     s.Tag("CARD");
     s.Value(auxspicnt_);
     s.Value(auxspidata_);
@@ -335,12 +358,27 @@ void GameCard::SyncState(core::StateStream& s) {
     s.Value(key1_);
     s.Vector(secure_area_);
     s.Require(secure_area_.empty() || secure_area_.size() == 0x4000u);
-    s.Require(source_ != Source::Secure || secure_area_.size() == 0x4000u);
+    // A key 1 command switches to the secure area without checking that it is there.
+    s.Require((source_ != Source::Secure && mode_ != Mode::Key1) || secure_area_.size() == 0x4000u);
+    s.Require(words_remaining_ <= 0x1000u); // the largest block is 16 KiB
     s.Value(last_secure_command_);
     s.Value(secure_offset_);
     s.Value(ir_position_);
     s.Value(ir_command_);
     backup_.SyncState(s);
+    if (s.version() >= 13u) {
+        s.Time(arrives_at_, now);
+        s.Time(next_at_, now);
+        s.Time(spi_busy_until_, now);
+    } else if (s.loading()) { // any word there was had already arrived
+        arrives_at_ = kNever;
+        next_at_ = spi_busy_until_ = 0u;
+    }
+    if (s.version() >= 14u) {
+        s.Time(save_busy_until_, now);
+    } else {
+        save_busy_until_ = 0u;
+    }
 }
 
 } // namespace emugbds::inds

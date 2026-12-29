@@ -51,6 +51,8 @@ class MemoryBus {
 public:
     // Saves or loads this part of a save state (see core/StateStream.h).
     void SyncState(core::StateStream& s);
+    // Which BIOS files the machine needs; last in a state.
+    void SyncBios(core::StateStream& s, uint32_t pc9, uint32_t pc7);
     static constexpr uint32_t kMainRamBase = 0x02000000u;
     static constexpr uint32_t kMainRamSize = 0x00400000u;
     static constexpr uint32_t kSharedWramSize = 0x00008000u;
@@ -74,8 +76,8 @@ public:
     void ClearNdsRom();
     void ClearSlot2Rom();
 
-    bool HasBios7() const noexcept { return !bios7_.empty(); }
-    bool HasBios9() const noexcept { return !bios9_.empty(); }
+    bool HasBios7() const noexcept { return use_bios7_ && !bios7_.empty(); }
+    bool HasBios9() const noexcept { return use_bios9_ && !bios9_.empty(); }
     bool HasFirmware() const noexcept { return has_real_firmware_; }
     bool HasNdsRom() const noexcept { return !nds_rom_.empty(); }
     bool HasSlot2Rom() const noexcept { return !slot2_rom_.empty(); }
@@ -89,8 +91,11 @@ public:
     std::vector<uint8_t>& firmware_image() noexcept { return firmware_; }
     const std::vector<uint8_t>& firmware_image() const noexcept { return firmware_; }
     const std::filesystem::path& firmware_save_path() const noexcept { return firmware_save_path_; }
-    // From now on firmware writes stay in memory; <firmware>.sav is left as it is.
-    void DetachFirmwareSave() noexcept { firmware_save_path_.clear(); }
+    // From now on firmware writes and the clock stay in memory; <firmware>.sav and .rtc are left as they are.
+    void DetachFirmwareSave() noexcept {
+        firmware_save_path_.clear();
+        io_.rtc().clock().DetachFile();
+    }
 
     // Clears RAM and TCM and restores power-on I/O, WRAMCNT, and CP15; loaded images stay.
     void ResetMemory();
@@ -125,6 +130,12 @@ public:
     const AccessLog& arm7_unmapped() const noexcept { return arm7_unmapped_; }
     // Debug: a byte as `arm9`'s DMA sees it (no TCM). Only memory regions are safe; I/O reads may have side effects.
     uint8_t DebugRead8(bool arm9, uint32_t address) const { return static_cast<uint8_t>(Read(arm9, address, 1u, false)); }
+    // Debug: the memory behind an address, without the TCMs. Null for I/O and where nothing is mapped, and
+    // unlike DebugRead8 it leaves no trace, not even in the logs above.
+    const uint8_t* DebugPeek(bool arm9, uint32_t address) const {
+        auto& self = const_cast<MemoryBus&>(*this); // only looks up the pointer
+        return arm9 ? self.Arm9Pointer(address, false, false) : self.Arm7Pointer(address, false);
+    }
 
 private:
     class View final : public arm::IBus {
@@ -228,6 +239,9 @@ private:
 
     std::vector<uint8_t> bios7_;
     std::vector<uint8_t> bios9_;
+    // Off after loading a state that ran in the built-in BIOS, until the next reset.
+    bool use_bios7_ = true;
+    bool use_bios9_ = true;
     std::vector<uint8_t> firmware_;
     bool has_real_firmware_ = false;
     std::filesystem::path firmware_save_path_;

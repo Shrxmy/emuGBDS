@@ -145,53 +145,115 @@ uint32_t* DrawTextBg(const uint8_t* vram, uint16_t cnt, uint32_t hofs, uint32_t 
 
 } // namespace
 
-void Core::AdvanceLcdTiming(uint32_t elapsed_cycles) noexcept {
-    const uint16_t vcount = static_cast<uint16_t>((elapsed_cycles / kCyclesPerScanline) % kTotalScanlines);
-    const uint32_t line_cycle = elapsed_cycles % kCyclesPerScanline;
-    const bool vblank = vcount >= kVisibleScanlines && vcount != kTotalScanlines - 1u; // GBATEK: not set in line 227
-    const bool hblank = line_cycle >= kHBlankStartCycle;
-    const uint16_t dispstat = bus_.Io16(kDispStatAddress);
-    const uint16_t vcount_target = static_cast<uint16_t>((dispstat >> 8u) & 0x00FFu);
-    const bool vcounter_match = vcount == vcount_target;
+// What happens in a line, in order. The flags change first, the interrupts follow (measured by nba-emu's ppu/status-irq-dma).
+enum LcdStep : uint32_t { kLineStart, kVCountCompare, kVBlankInterrupt, kVCountInterrupt, kHBlankStart, kHBlankInterrupt, kLcdSteps };
+const std::array<uint32_t, kLcdSteps> kLcdStepCycles = {0u, 1u, 2u, 3u, 1007u, 1009u};
 
-    if (vblank && !in_vblank_) {
-        if ((dispstat & kDispStatVBlankIrqEnable) != 0u) {
-            bus_.SetInterruptRequest(0x0001u);
-        }
-        bus_.TriggerDmaTiming(0x1u);
-    }
-    if (hblank && !in_hblank_) {
-        if (vcount < kVisibleScanlines) {
-            // The line is drawn by now; what H-Blank code changes belongs to the next one.
-            DrawLine(vcount, kWidth, bus_.video_registers(), bus_.ConsumeAffineWrites());
-        }
-        if ((dispstat & kDispStatHBlankIrqEnable) != 0u) {
-            bus_.SetInterruptRequest(0x0002u);
-        }
-        if (vcount < kVisibleScanlines) {
-            bus_.TriggerDmaTiming(0x2u);
-        }
-        if (vcount >= 2u && vcount < kVisibleScanlines + 2u) {
-            bus_.TriggerDmaTiming(0x3u); // video capture DMA (DMA3 only) runs in lines 2-161...
+void Core::ScheduleLcd() noexcept {
+    const auto now = static_cast<uint32_t>(bus_.now() - line_start_);
+    lcd_step_ = kLineStart;
+    for (uint32_t step = kLcdSteps; step-- > kVCountCompare;) {
+        if (kLcdStepCycles[step] > now) {
+            lcd_step_ = step;
         }
     }
-    if (vcount == kVisibleScanlines + 2u && !hblank && in_hblank_) {
-        bus_.StopVideoCaptureDma(); // ...and stops itself in line 162
-    }
-    if (vcounter_match && !in_vcounter_match_ && (dispstat & kDispStatVCounterIrqEnable) != 0u) {
-        bus_.SetInterruptRequest(0x0004u);
-    }
-    bus_.ForgetVideoWrites(); // what DMA changed here counts for the next line from its start
-    in_vblank_ = vblank;
-    in_hblank_ = hblank;
-    in_vcounter_match_ = vcounter_match;
-    bus_.SetLcdStatus(vcount, vblank, hblank, vcounter_match);
+    bus_.SetLineStart(line_start_);
+    bus_.SetLcdEvent(line_start_ + (lcd_step_ == kLineStart ? kCyclesPerScanline : kLcdStepCycles[lcd_step_]));
 }
 
 
-// GBATEK "Internal Reference Point Registers": BGxX/Y are copied in V-Blank, or at once when written
-// outside it, and move by PB/PD after every line.
-void Core::ReloadAffineReferences(uint8_t written, const uint8_t* io) noexcept {
+void Core::RestoreLcd(uint32_t frame_cycle, bool from_older_state) noexcept {
+    line_ = frame_cycle / kCyclesPerScanline;
+    line_start_ = bus_.now() - frame_cycle % kCyclesPerScanline;
+    ScheduleLcd();
+    if (from_older_state) { // before version 13 a line had two steps, at 0 and 1006
+        vcount_matched_ = false;
+        const bool hblank = (bus_.Io16(kDispStatAddress) & kDispStatHBlank) != 0u;
+        lcd_step_ = hblank ? kLineStart : kHBlankStart;
+        bus_.SetLcdEvent(line_start_ + (hblank ? kCyclesPerScanline : kLcdStepCycles[kHBlankStart]));
+    }
+}
+
+
+void Core::OnLcdEvent() {
+    const uint16_t dispstat = bus_.Io16(kDispStatAddress);
+    const auto line = static_cast<uint16_t>(line_);
+    switch (lcd_step_) {
+    case kLineStart: {
+        line_start_ += kCyclesPerScanline;
+        line_ = (line_ + 1u) % kTotalScanlines;
+        layers_lately_ = (layers_lately_ << 8u) | LayersOn();
+        const bool vblank = line_ >= kVisibleScanlines && line_ != kTotalScanlines - 1u; // GBATEK: not set in line 227
+        bus_.SetLcdStatus(static_cast<uint16_t>(line_), vblank, false, (dispstat & kDispStatVCounter) != 0u);
+        if (line_ == kVisibleScanlines) {
+            bus_.TriggerDmaTiming(1u);
+        } else if (line_ == 0u) {
+            frame_ended_ = true;
+            bus_.PauseDma(true);
+            bus_.StartVideoCapture();
+        }
+        if (line_ == kVisibleScanlines + 2u) {
+            bus_.StopVideoCapture(); // it runs in lines 2-161 and stops itself in line 162
+        } else if (line_ >= 2u && line_ < kVisibleScanlines + 2u) {
+            bus_.TriggerDmaTiming(3u);
+        }
+        break;
+    }
+    case kVCountCompare: {
+        if (line_ < kVisibleScanlines) {
+            ReloadAffineReferences(static_cast<uint8_t>(bus_.ConsumeAffineWrites() | (line_ == 0u ? 0x0Fu : 0u)));
+        }
+        const bool matched = line_ == static_cast<uint32_t>(dispstat >> 8u);
+        vcount_matched_ = matched;
+        bus_.SetLcdStatus(line, (dispstat & kDispStatVBlank) != 0u, false, matched);
+        break;
+    }
+    case kVBlankInterrupt:
+        if (line_ == kVisibleScanlines && (dispstat & kDispStatVBlankIrqEnable) != 0u) {
+            bus_.SetInterruptRequest(0x0001u);
+        }
+        break;
+    case kVCountInterrupt:
+        if (vcount_matched_ && (dispstat & kDispStatVCounterIrqEnable) != 0u) {
+            bus_.SetInterruptRequest(0x0004u);
+        }
+        break;
+    case kHBlankStart:
+        if (line_ < kVisibleScanlines) {
+            // The line is drawn by now; what H-Blank code changes belongs to the next one.
+            DrawLine(line_, kWidth, bus_.video_registers());
+            bus_.TriggerDmaTiming(2u);
+        }
+        bus_.SetLcdStatus(line, (dispstat & kDispStatVBlank) != 0u, true, (dispstat & kDispStatVCounter) != 0u);
+        break;
+    default:
+        if ((dispstat & kDispStatHBlankIrqEnable) != 0u) {
+            bus_.SetInterruptRequest(0x0002u);
+        }
+        break;
+    }
+    ScheduleLcd();
+}
+
+
+void Core::CompareVCount() {
+    const uint16_t dispstat = bus_.Io16(kDispStatAddress);
+    const bool matched = line_ == static_cast<uint32_t>(dispstat >> 8u);
+    const bool before = (dispstat & kDispStatVCounter) != 0u;
+    if (matched == before) {
+        return;
+    }
+    bus_.SetLcdStatus(static_cast<uint16_t>(line_), (dispstat & kDispStatVBlank) != 0u, (dispstat & kDispStatHBlank) != 0u, matched);
+    if (matched && (dispstat & kDispStatVCounterIrqEnable) != 0u) {
+        bus_.SetInterruptRequest(0x0004u);
+    }
+}
+
+
+// GBATEK "Internal Reference Point Registers": BGxX/Y are copied when a frame starts, or a line after they were written
+// (nba-emu's hw-test ppu/bgx: not within the line), and move by PB/PD after every line.
+void Core::ReloadAffineReferences(uint8_t written) noexcept {
+    const uint8_t* const io = bus_.video_registers();
     const auto reference = [io](uint32_t address) {
         return static_cast<int32_t>(Load<uint32_t>(io + (address - kIoBase)) << 4u) >> 4;
     };
@@ -260,34 +322,31 @@ void Core::RefreshVideoCaches() noexcept {
 }
 
 
-void Core::DrawBeforeWrite(uint32_t y, uint32_t line_cycle) {
-    const uint8_t* previous = bus_.previous_video_registers();
-    // shortcut: every register takes effect at the pixel being shown. The hardware fetches backgrounds a few pixels ahead
+void Core::DrawSoFar() {
+    const auto line_cycle = static_cast<uint32_t>(bus_.now() - line_start_);
+    // shortcut: every register but BGxX/Y takes effect at the pixel being shown. The hardware fetches backgrounds a few pixels ahead
     // and objects a line ahead; palette, OAM and VRAM writes show from the next register write or line on.
-    if (previous != nullptr && y < kVisibleScanlines && line_cycle > kDrawStartCycle) {
+    if (line_ < kVisibleScanlines && lcd_step_ != kLineStart && lcd_step_ <= kHBlankStart && line_cycle > kDrawStartCycle) {
         const uint32_t end = std::min((line_cycle - kDrawStartCycle + 3u) / 4u, kWidth - 1u); // H-Blank finishes the line
         if (end > drawn_x_) {
-            DrawLine(y, end, previous, bus_.ConsumePreviousAffineWrites());
+            DrawLine(line_, end, bus_.video_registers());
         }
     }
-    bus_.ForgetVideoWrites();
 }
 
 
-void Core::DrawLine(uint32_t y, uint32_t end, const uint8_t* io, uint8_t written) {
+void Core::DrawLine(uint32_t y, uint32_t end, const uint8_t* io) {
     const auto parameter = [io](uint32_t bg2_or_3, uint32_t index) {
         return static_cast<int32_t>(Load<int16_t>(io + (kBg2AffineAddress - kIoBase) + bg2_or_3 * 0x10u + index * 2u));
     };
-    ReloadAffineReferences(static_cast<uint8_t>(written | (y == 0u && drawn_x_ == 0u ? 0x0Fu : 0u)), io);
     const int32_t first = static_cast<int32_t>(drawn_x_);
     std::array<int32_t, 2u> line_x;
     std::array<int32_t, 2u> line_y;
     for (uint32_t i = 0u; i < 2u; ++i) {
         const int32_t pa = parameter(i, 0u);
         const int32_t pc = parameter(i, 2u);
-        // GBATEK: a new reference point is the origin of the current line.
-        line_x[i] = first == 0 || (written & (1u << (i * 2u))) != 0u ? affine_x_[i] : pixel_x_[i] - pa * first;
-        line_y[i] = first == 0 || (written & (2u << (i * 2u))) != 0u ? affine_y_[i] : pixel_y_[i] - pc * first;
+        line_x[i] = first == 0 ? affine_x_[i] : pixel_x_[i] - pa * first;
+        line_y[i] = first == 0 ? affine_y_[i] : pixel_y_[i] - pc * first;
         pixel_x_[i] = line_x[i] + pa * static_cast<int32_t>(end);
         pixel_y_[i] = line_y[i] + pc * static_cast<int32_t>(end);
         if (end == kWidth) {
@@ -300,12 +359,22 @@ void Core::DrawLine(uint32_t y, uint32_t end, const uint8_t* io, uint8_t written
         return; // the rest only makes pixels
     }
     uint32_t* const dst = video_buffer_.data() + static_cast<size_t>(y) * kWidth;
+    const auto compose = [&](uint32_t* out) {
+        ComposeLine(y, io, line_x, line_y, out);
+        if ((io[kGreenSwapAddress - kIoBase] & 1u) != 0u) { // GBATEK "Undocumented - Green Swap": each two dots exchange their green
+            for (uint32_t x = 0u; x < kWidth; x += 2u) {
+                const uint32_t difference = (out[x] ^ out[x + 1u]) & 0x0000FF00u;
+                out[x] ^= difference;
+                out[x + 1u] ^= difference;
+            }
+        }
+    };
     if (first == 0 && end == kWidth) {
-        ComposeLine(y, io, line_x, line_y, dst);
+        compose(dst);
         return;
     }
     Line line;
-    ComposeLine(y, io, line_x, line_y, line.data());
+    compose(line.data());
     std::copy(line.begin() + first, line.begin() + end, dst + first);
 }
 
@@ -316,8 +385,11 @@ void Core::ComposeLine(uint32_t y, const uint8_t* io, const std::array<int32_t, 
     const auto affine_parameter = [io16](uint32_t bg2_or_3, uint32_t index) {
         return static_cast<int32_t>(static_cast<int16_t>(io16(kBg2AffineAddress + bg2_or_3 * 0x10u + index * 2u)));
     };
-    const uint32_t dispcnt = io16(kDispCntAddress) & ~(static_cast<uint32_t>(hidden_layers_) << 8u);
-    if ((dispcnt & 0x80u) != 0u) { // forced blank
+    // A background turned on, and the picture after a forced blank, show from the third line that starts with it
+    // (nba-emu's hw-test ppu/dispcnt-latch); GBATEK's "following the display of two vertical lines".
+    const uint32_t lately = layers_lately_ & (layers_lately_ >> 8u) & (layers_lately_ >> 16u);
+    const uint32_t dispcnt = io16(kDispCntAddress) & ~(static_cast<uint32_t>(hidden_layers_) << 8u) & (0xFFFFF0FFu | ((lately & 0x0Fu) << 8u));
+    if ((dispcnt & 0x80u) != 0u || (lately & 0x80u) == 0u) { // forced blank
         std::fill_n(dst, kWidth, 0xFFFFFFFFu);
         return;
     }
@@ -340,6 +412,10 @@ void Core::ComposeLine(uint32_t y, const uint8_t* io, const std::array<int32_t, 
         const uint32_t mosaic_h = ((mosaic >> 8u) & 15u) + 1u;
         const uint32_t mosaic_v = (mosaic >> 12u) + 1u;
         const bool one_dimensional = (dispcnt & 0x40u) != 0u;
+        constexpr uint8_t kNoMosaic = 0xFFu;
+        std::array<uint8_t, kWidth> obj_mosaic; // the priority of the mosaic object there, also where it is transparent
+        obj_mosaic.fill(kNoMosaic);
+        bool mosaic_seen = false;
         for (uint32_t i = 0u; i < object_count_; ++i) {
             const VideoObject& object = objects_[i];
             uint32_t sample_y = y;
@@ -383,8 +459,13 @@ void Core::ComposeLine(uint32_t y, const uint8_t* io, const std::array<int32_t, 
             const auto texel = [&](const uint8_t* row, uint32_t source_x) -> uint32_t {
                 return object.color_256 ? row[source_x & 7u] : (row[(source_x & 7u) >> 1u] >> ((source_x & 1u) * 4u)) & 15u;
             };
-            const bool mosaic_x = object.mosaic && mosaic_h > 1u;
-            if (!object.affine && !mosaic_x) {
+            if (object.mosaic && mosaic_h > 1u) {
+                for (uint32_t x = start; x < end; ++x) {
+                    obj_mosaic[x] = std::min(obj_mosaic[x], object.priority);
+                }
+                mosaic_seen = true;
+            }
+            if (!object.affine) {
                 const uint32_t source_y = object.vflip ? object.height - 1u - local_y : local_y;
                 const uint32_t flip = object.hflip ? object.width - 1u : 0u; // sizes are powers of two
                 for (uint32_t x = start; x < end;) {
@@ -401,23 +482,23 @@ void Core::ComposeLine(uint32_t y, const uint8_t* io, const std::array<int32_t, 
                 continue;
             }
             for (uint32_t x = start; x < end; ++x) {
-                const uint32_t sample_x = mosaic_x ? std::max(x - x % mosaic_h, start) : x;
-                const int32_t local_x = static_cast<int32_t>(sample_x) - object.x;
-                uint32_t source_x;
-                uint32_t source_y;
-                if (object.affine) {
-                    const int32_t dx = local_x - object.draw_width / 2;
-                    const int32_t dy = static_cast<int32_t>(local_y) - object.draw_height / 2;
-                    source_x = static_cast<uint32_t>(((object.matrix[0] * dx + object.matrix[1] * dy) >> 8) + object.width / 2);
-                    source_y = static_cast<uint32_t>(((object.matrix[2] * dx + object.matrix[3] * dy) >> 8) + object.height / 2);
-                    if (source_x >= object.width || source_y >= object.height) {
-                        continue;
-                    }
-                } else {
-                    source_x = object.hflip ? object.width - 1u - local_x : static_cast<uint32_t>(local_x);
-                    source_y = object.vflip ? object.height - 1u - local_y : local_y;
+                const int32_t dx = static_cast<int32_t>(x) - object.x - object.draw_width / 2;
+                const int32_t dy = static_cast<int32_t>(local_y) - object.draw_height / 2;
+                const uint32_t source_x = static_cast<uint32_t>(((object.matrix[0] * dx + object.matrix[1] * dy) >> 8) + object.width / 2);
+                const uint32_t source_y = static_cast<uint32_t>(((object.matrix[2] * dx + object.matrix[3] * dy) >> 8) + object.height / 2);
+                if (source_x < object.width && source_y < object.height) {
+                    put(x, texel(tile_row(source_x >> 3u, source_y), source_x));
                 }
-                put(x, texel(tile_row(source_x >> 3u, source_y), source_x));
+            }
+        }
+        // The mosaic repeats dots of the finished line, whichever objects they are from, until one of higher priority comes
+        // (nba-emu's hw-test ppu/sprite-hmosaic).
+        for (uint32_t x = 1u; mosaic_seen && x < kWidth; ++x) {
+            if (x % mosaic_h != 0u && obj_mosaic[x] != kNoMosaic && obj_mosaic[x - 1u] <= obj_mosaic[x]) {
+                obj_mosaic[x] = obj_mosaic[x - 1u];
+                obj_color[x] = obj_color[x - 1u];
+                obj_priority[x] = obj_priority[x - 1u];
+                obj_window[x] = obj_window[x - 1u];
             }
         }
     }

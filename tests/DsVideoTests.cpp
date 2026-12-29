@@ -30,6 +30,65 @@ void TestIndsVramBanking(TestContext& t) {
     arm9.Write16(0x05000402u, 0x7FFFu);
     t.Expect(arm9.Read16(0x05000C02u) == 0x7FFFu && bus.video().Palette(1, false, 1u) == 0x7FFFu,
         "palette RAM mirrors every 2 KiB; 5000400h is engine B's BG palette");
+
+    // Two banks in one place: reads are ORed, writes reach both.
+    arm9.Write8(0x04000240u, 0x80u); // A and B: LCDC
+    arm9.Write8(0x04000241u, 0x80u);
+    arm9.Write32(0x06800000u, 0x0000FF01u);
+    arm9.Write32(0x06820000u, 0x00FF0002u);
+    arm9.Write8(0x04000240u, 0x81u); // both to engine A's BG area
+    arm9.Write8(0x04000241u, 0x81u);
+    t.Expect(arm9.Read32(0x06000000u) == 0x00FFFF03u, "overlapping banks answer together");
+    arm9.Write32(0x06000004u, 0x12345678u);
+    t.Expect(arm9.Read32(0x06000004u) == 0x12345678u, "a write to both reads back");
+    arm9.Write8(0x04000240u, 0x80u);
+    arm9.Write8(0x04000241u, 0x80u);
+    t.Expect(arm9.Read32(0x06800000u) == 0x0000FF01u && arm9.Read32(0x06820000u) == 0x00FF0002u, "apart again, each has its own");
+    t.Expect(arm9.Read32(0x06800004u) == 0x12345678u && arm9.Read32(0x06820004u) == 0x12345678u, "and what was written to both");
+}
+
+// GBATEK "DS Window Glitches": lines 256-262 count as 0-6 for a window's first line.
+void TestIndsWindowLines(TestContext& t) {
+    emugbds::inds::MemoryBus bus;
+    auto& arm9 = bus.arm9();
+    auto& engine = bus.engine(0);
+    std::vector<uint32_t> line(256u);
+    arm9.Write32(0x04000304u, 0x0003u);
+    arm9.Write16(0x05000000u, 0x7FFFu);     // white backdrop,
+    arm9.Write16(0x04000050u, 0x00E0u);     // which effects darken
+    arm9.Write16(0x04000054u, 16u);
+    arm9.Write16(0x04000048u, 0x0020u);     // inside window 0 only
+    arm9.Write16(0x0400004Au, 0x0000u);
+    arm9.Write16(0x04000040u, 0x00FFu);     // the whole line but its last pixel
+    const auto lines = [&](uint32_t control, uint32_t blank_control, uint16_t range) { // which lines of a second frame are in the window
+        arm9.Write16(0x04000044u, range);
+        std::string shown;
+        for (uint32_t frame = 0u; frame < 2u; ++frame) {
+            for (uint32_t vcount = 0u; vcount < 263u; ++vcount) {
+                arm9.Write32(0x04000000u, vcount >= 192u ? blank_control : control);
+                engine.StartLine(vcount);
+                if (vcount < 192u) {
+                    engine.RenderLine(vcount, true, line.data());
+                    if (frame == 1u && ((line[0] & 0xFFu) == 0u) != (!shown.empty() && shown.back() == '+')) {
+                        shown += std::to_string(vcount) + ((line[0] & 0xFFu) == 0u ? "+" : "-");
+                    }
+                }
+            }
+        }
+        return shown;
+    };
+    constexpr uint32_t kWindow = 0x00012000u;
+    constexpr uint32_t kOff = 0x00010000u;
+    const std::string plain = lines(kWindow, kWindow, 0x0A14u);
+    t.Expect(plain == "10+20-", "a window from line 10 to 19: " + plain);
+    const std::string early = lines(kWindow, kWindow, 0x0314u);
+    t.Expect(early == "0+20-", "one from line 3 opens in V-Blank and shows from line 0: " + early);
+    const std::string off = lines(kWindow, kOff, 0x0314u);
+    t.Expect(off == "3+20-", "not when it is off in V-Blank: " + off);
+    const std::string wrapped = lines(kWindow, kWindow, 0xB40Au);
+    t.Expect(wrapped == "0+10-180+", "one that ends above its start wraps around: " + wrapped);
+    const std::string empty = lines(kWindow, kWindow, 0x1414u);
+    t.Expect(empty.empty(), "one of no lines never shows: " + empty);
 }
 
 // Display capture (GBATEK "DS Video Capture"): engine A's composed picture into an LCDC VRAM bank.
@@ -337,6 +396,26 @@ void TestIndsGpu3dEffects(TestContext& t) {
     t.Expect(gpu.color(128u, 96u) == 0x001Fu, "the interior keeps the polygon colour");
     gpu.RenderFrame(0u); // the same list without edge marking
     t.Expect(gpu.color(64u, 96u) == 0x001Fu, "no outline when edge marking is off");
+
+    // Polygon mode 2: toon takes the table colour of the red component; highlight adds it to the red as a grey.
+    constexpr uint32_t kShaded = kSolid | kBothSides | (2u << 4);
+    quad(kShaded, 0x7C10u, -0x0800, -0x0800, 0x0800, 0x0800, 0); // red 16 of 31; blue is not used
+    reg(0x040003A0u, 0x03E0u); // TOON_TABLE entry 16: green
+    frame(0u, 0u);
+    t.Expect(gpu.color(128u, 96u) == 0x03E0u, "toon shading shows the table colour");
+    gpu.RenderFrame(1u << 1);
+    t.Expect(gpu.color(128u, 96u) == 0x43F0u, "highlight shading adds the table colour to the grey");
+    reg(0x040003A0u, 0u);
+    gpu.RenderFrame(1u << 1);
+    t.Expect(gpu.color(128u, 96u) == 0x4210u, "highlight shading with a black table leaves the grey");
+
+    // 3D as the first target of 2D blending uses its own alpha: a solid pixel ignores BLDALPHA (here 0, 0).
+    emugbds::inds::Engine2d engine(video, 0, &gpu);
+    std::array<uint32_t, 256> screen{};
+    engine.WriteWord(0x00u, 0x00010108u, 0xFFFFFFFFu); // graphics, BG0 on and 3D
+    engine.WriteWord(0x50u, 0x00002041u, 0xFFFFFFFFu); // BLDCNT: alpha blending, BG0 over the backdrop
+    engine.RenderLine(96u, true, screen.data());
+    t.Expect(screen[128] == 0xFF848484u, "a solid 3D pixel is not blended by EVA and EVB");
 
     // Fog: full density everywhere turns fogged polygon pixels the fog colour; the rear plane has no fog.
     reg(0x04000358u, 0x001F7C00u); // FOG_COLOR: blue, alpha 31
@@ -647,6 +726,7 @@ void TestIndsEngine2dRendering(TestContext& t) {
 std::vector<NamedTest> DsVideoTests() {
     return {
         {"inds_vram_banking", &TestIndsVramBanking},
+        {"inds_window_lines", &TestIndsWindowLines},
         {"inds_display_capture", &TestIndsDisplayCapture},
         {"inds_gpu3d", &TestIndsGpu3d},
         {"inds_gpu3d_effects", &TestIndsGpu3dEffects},

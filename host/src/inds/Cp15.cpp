@@ -1,6 +1,8 @@
 #include "emugbds/inds/Cp15.h"
 #include "emugbds/core/StateStream.h"
 
+#include <algorithm>
+
 namespace emugbds::inds {
 namespace {
 
@@ -162,6 +164,9 @@ void Cp15::SyncState(core::StateStream& s) {
     if (s.version() >= 7u) {
         s.Value(caches_.code);
         s.Value(caches_.data);
+        const auto is_way = [](uint8_t way) { return way < 4u; };
+        s.Require(std::all_of(caches_.code.victim.begin(), caches_.code.victim.end(), is_way) &&
+            std::all_of(caches_.data.victim.begin(), caches_.data.victim.end(), is_way));
     } else {
         caches_ = {};
     }

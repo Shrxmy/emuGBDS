@@ -27,6 +27,14 @@ constexpr uint8_t kFlashPageWrite = 0x0Au;
 constexpr uint8_t kFlashPageProgram = 0x02u;
 constexpr uint8_t kFlashPageErase = 0xDBu;
 constexpr uint8_t kFlashSectorErase = 0xD8u;
+constexpr uint8_t kFlashIgnored = 0u; // what a command counts as while the chip is still writing
+
+// How long they typically take (GBATEK "DS Firmware Serial Flash Memory"), in cycles of the 33.51 MHz clock.
+constexpr uint64_t kMillisecond = 33514u;
+constexpr uint64_t kPageWriteTime = 11u * kMillisecond;
+constexpr uint64_t kPageProgramTime = kMillisecond * 12u / 10u;
+constexpr uint64_t kPageEraseTime = 10u * kMillisecond;
+constexpr uint64_t kSectorEraseTime = 1000u * kMillisecond;
 
 } // namespace
 
@@ -39,35 +47,37 @@ void Spi::Reset() noexcept {
 }
 
 
-bool Spi::WriteWord(uint32_t value, uint32_t mask, std::vector<uint8_t>& firmware) {
+void Spi::WriteWord(uint32_t value, uint32_t mask, uint64_t now, std::vector<uint8_t>& firmware) {
     if ((mask & 0xFFFFu) != 0u) {
         const uint16_t old_spicnt = spicnt_;
         spicnt_ = static_cast<uint16_t>((spicnt_ & ~(mask & kSpiCntWritable)) | (value & mask & kSpiCntWritable));
         if ((spicnt_ & kEnable) == 0u || ((spicnt_ ^ old_spicnt) & kDeviceMask) != 0u) {
-            Deselect(); // Disabling the bus or switching devices ends the held command.
+            Deselect(now); // Disabling the bus or switching devices ends the held command.
         }
     }
     if ((mask & 0x00FF0000u) == 0u || (spicnt_ & kEnable) == 0u) {
-        return false; // Only a write to SPIDATA with the bus enabled starts a transfer.
+        return; // Only a write to SPIDATA with the bus enabled starts a transfer.
     }
-    spidata_ = Transfer(static_cast<uint8_t>(value >> 16u), firmware);
+    spidata_ = Transfer(static_cast<uint8_t>(value >> 16u), now, firmware);
+    busy_until_ = now + (64u << (spicnt_ & 3u)); // 8 bits at 4 MHz, or a half, quarter or eighth of it
     if ((spicnt_ & kHold) == 0u) {
-        Deselect(); // Chip select drops after this byte: the command ends.
+        Deselect(now); // Chip select drops after this byte: the command ends.
     }
-    return (spicnt_ & kIrqEnable) != 0u;
+    irq_waiting_ = (spicnt_ & kIrqEnable) != 0u;
 }
 
 
-void Spi::Deselect() noexcept {
-    if (selected_ && device_ == Device::Firmware &&
+void Spi::Deselect(uint64_t now) noexcept {
+    if (selected_ && device_ == Device::Firmware && flash_write_enabled_ &&
         (flash_command_ == kFlashPageWrite || flash_command_ == kFlashPageProgram) && position_ > 4u) {
+        flash_busy_until_ = now + (flash_command_ == kFlashPageWrite ? kPageWriteTime : kPageProgramTime);
         flash_write_enabled_ = false; // A completed page write resets WEL.
     }
     selected_ = false;
 }
 
 
-uint8_t Spi::Transfer(uint8_t out, std::vector<uint8_t>& firmware) {
+uint8_t Spi::Transfer(uint8_t out, uint64_t now, std::vector<uint8_t>& firmware) {
     if (!selected_) {
         selected_ = true;
         position_ = 0u;
@@ -76,7 +86,7 @@ uint8_t Spi::Transfer(uint8_t out, std::vector<uint8_t>& firmware) {
     uint8_t in = 0u;
     switch (device_) {
     case Device::PowerManagement: in = PowerTransfer(out); break;
-    case Device::Firmware: in = FirmwareTransfer(out, firmware); break;
+    case Device::Firmware: in = FirmwareTransfer(out, now, firmware); break;
     case Device::Touchscreen: in = TouchscreenTransfer(out); break;
     default: break; // Reserved device: nothing answers.
     }
@@ -85,8 +95,11 @@ uint8_t Spi::Transfer(uint8_t out, std::vector<uint8_t>& firmware) {
 }
 
 
-uint8_t Spi::FirmwareTransfer(uint8_t out, std::vector<uint8_t>& firmware) {
+uint8_t Spi::FirmwareTransfer(uint8_t out, uint64_t now, std::vector<uint8_t>& firmware) {
     if (position_ == 0u) {
+        if (now < flash_busy_until_ && out != kFlashReadStatus) {
+            out = kFlashIgnored;
+        }
         flash_command_ = out;
         flash_address_ = 0u;
         if (out == kFlashWriteEnable) {
@@ -101,7 +114,7 @@ uint8_t Spi::FirmwareTransfer(uint8_t out, std::vector<uint8_t>& firmware) {
     };
     switch (flash_command_) {
     case kFlashReadStatus:
-        return flash_write_enabled_ ? 0x02u : 0x00u; // WIP is never set: writes finish instantly
+        return static_cast<uint8_t>((flash_write_enabled_ ? 0x02u : 0x00u) | (now < flash_busy_until_ ? 0x01u : 0x00u));
     case kFlashReadId: {
         // ST M45PE20-style JEDEC ID; the capacity byte follows the image size (12h = 256 KiB).
         uint8_t capacity = 0x12u;
@@ -130,6 +143,7 @@ uint8_t Spi::FirmwareTransfer(uint8_t out, std::vector<uint8_t>& firmware) {
                 }
                 ++firmware_revision_;
                 flash_write_enabled_ = false;
+                flash_busy_until_ = now + (flash_command_ == kFlashPageErase ? kPageEraseTime : kSectorEraseTime);
             }
             return 0u;
         }
@@ -186,6 +200,47 @@ void Spi::PushMicrophoneSamples(const int16_t* samples, size_t count) {
 }
 
 
+// One conversion of the touchscreen chip, 12 bits (GBATEK "DS Touch Screen Controller").
+uint16_t Spi::Measure(uint32_t channel) noexcept {
+    // A finger joins the two plates of the screen, and Z1 and Z2 are the voltages on both sides of it. Rough values in
+    // ohms for a pen pressed firmly: real screens differ, and games only compare pressures with each other.
+    constexpr uint32_t kPlateX = 400u;
+    constexpr uint32_t kPlateY = 300u;
+    constexpr uint32_t kTouch = 500u;
+    // 25 degrees: 600 mV that fall by 2.1 mV per degree, and a second diode 1/2573 V per kelvin above it, against 3.33 V.
+    constexpr uint16_t kTemperature0 = 738u;
+    constexpr uint16_t kTemperature1 = 881u;
+    const uint32_t below = kPlateX * adc_x_ / 4096u;
+    const uint32_t whole = kPlateY * (4096u - adc_y_) / 4096u + kTouch + below;
+    switch (channel) {
+    case 0u: return kTemperature0;
+    case 1u: return pen_down_ ? adc_y_ : uint16_t{0xFFFu}; // released, Y floats to FFFh and X to 0
+    case 3u: return pen_down_ ? static_cast<uint16_t>(4095u * below / whole) : uint16_t{0u};
+    case 4u: return pen_down_ ? static_cast<uint16_t>(4095u * (below + kTouch) / whole) : uint16_t{0xFFFu};
+    case 5u: return pen_down_ ? adc_x_ : uint16_t{0u};
+    case 6u: break; // AUX: the microphone, centred on the middle of the range
+    case 7u: return kTemperature1;
+    default: return 0u; // the battery's input is grounded
+    }
+    if ((power_registers_[2] & 1u) == 0u) {
+        mic_last_ = 0; // the amplifier is off, as it is until a program turns it on
+    } else if (mic_blow_) {
+        mic_noise_ = static_cast<uint16_t>((mic_noise_ >> 1u) ^ ((mic_noise_ & 1u) != 0u ? 0xB400u : 0u));
+        const int32_t level = (mic_noise_ & 0x8000u) != 0u ? -28000 : 28000;
+        mic_last_ = static_cast<int16_t>(level + static_cast<int32_t>(mic_noise_ & 0x0FFFu)); // it clips at any gain
+    } else if (!mic_samples_.empty()) {
+        // Gains of 20, 40, 80 and 160. What a PC records is already a good level, so it passes as it is at 80, which
+        // Phantom Hourglass sets for its shouting.
+        const int32_t amplified = mic_samples_.front() * (1 << (power_registers_[3] & 3u)) / 4;
+        mic_last_ = static_cast<int16_t>(std::clamp(amplified, -0x8000, 0x7FFF));
+        mic_samples_.pop_front();
+    } else {
+        mic_last_ = 0;
+    }
+    return static_cast<uint16_t>(0x800 + mic_last_ / 16);
+}
+
+
 uint8_t Spi::TouchscreenTransfer(uint8_t out) noexcept {
     // After a control byte comes one dummy zero bit, then the result MSB first: a 12-bit result
     // is bits 11-5 in the next byte and bits 4-0 (then zeros) in the one after; an 8-bit result
@@ -200,28 +255,7 @@ uint8_t Spi::TouchscreenTransfer(uint8_t out) noexcept {
         --sample_phase_;
     }
     if ((out & 0x80u) != 0u) { // Start bit: a control byte begins a conversion
-        const uint32_t channel = (out >> 4u) & 7u;
-        uint16_t value = 0u;
-        if (channel == 6u) {
-            // AUX: the microphone, centred on the middle of the range.
-            if ((power_registers_[2] & 1u) == 0u) {
-                mic_last_ = 0; // the amplifier is off, as it is until a program turns it on
-            } else if (mic_blow_) {
-                mic_noise_ = static_cast<uint16_t>((mic_noise_ >> 1u) ^ ((mic_noise_ & 1u) != 0u ? 0xB400u : 0u));
-                const int32_t level = (mic_noise_ & 0x8000u) != 0u ? -28000 : 28000;
-                mic_last_ = static_cast<int16_t>(level + static_cast<int32_t>(mic_noise_ & 0x0FFFu));
-            } else if (!mic_samples_.empty()) {
-                mic_last_ = mic_samples_.front();
-                mic_samples_.pop_front();
-            } else {
-                mic_last_ = 0;
-            }
-            value = static_cast<uint16_t>(0x800 + mic_last_ / 16);
-        } else {
-            // shortcut: only X (5), Y (1) and AUX (6) are measured; pressure and temperature read 0.
-            // Released, Y floats to FFFh and X to 0.
-            value = channel == 1u ? (pen_down_ ? adc_y_ : uint16_t{0xFFFu}) : channel == 5u && pen_down_ ? adc_x_ : uint16_t{0u};
-        }
+        const uint16_t value = Measure((out >> 4u) & 7u);
         sample_8bit_ = (out & 0x08u) != 0u;
         sample_ = sample_8bit_ ? static_cast<uint16_t>(value >> 4u) : value;
         sample_phase_ = 2u;
@@ -244,7 +278,7 @@ uint8_t Spi::PowerTransfer(uint8_t out) {
 }
 
 
-void Spi::SyncState(core::StateStream& s) {
+void Spi::SyncState(core::StateStream& s, uint64_t now) {
     // The firmware flash contents are not included: they stay as they are in <firmware>.sav.
     s.Tag("SPI_");
     s.Value(sample_8bit_);
@@ -263,6 +297,23 @@ void Spi::SyncState(core::StateStream& s) {
     s.Value(adc_y_);
     s.Value(sample_);
     s.Value(sample_phase_);
+    if (s.version() >= 12u) {
+        s.Value(mic_noise_);
+        s.Require(mic_noise_ != 0u);
+    } else if (s.loading()) {
+        mic_noise_ = kMicNoiseSeed;
+    }
+    if (s.version() >= 13u) {
+        s.Time(busy_until_, now);
+        s.Value(irq_waiting_);
+        s.Time(flash_busy_until_, now);
+    } else if (s.loading()) {
+        busy_until_ = flash_busy_until_ = 0u;
+        irq_waiting_ = false;
+    }
+    if (s.loading()) {
+        mic_samples_.clear(); // what was said before the load
+    }
 }
 
 } // namespace emugbds::inds

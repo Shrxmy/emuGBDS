@@ -21,9 +21,9 @@ uint32_t LaneMask(uint32_t address, uint32_t size) {
     return lanes << ((address & 3u) * 8u);
 }
 
-bool LoadWords(const std::filesystem::path& path, std::vector<uint8_t>& out_bytes, std::string& error) {
+bool LoadWords(const std::filesystem::path& path, std::vector<uint8_t>& out_bytes, std::string& error, size_t largest) {
     // Word-multiple sizes keep aligned 32-bit reads inside mirrored images.
-    return core::ReadWholeFile(path, out_bytes, error, 4u);
+    return core::ReadWholeFile(path, out_bytes, error, 4u, largest);
 }
 
 } // namespace
@@ -51,13 +51,13 @@ MemoryBus::MemoryBus()
 }
 
 bool MemoryBus::LoadBios7(const std::filesystem::path& bios_path, std::string& error) {
-    const bool loaded = LoadWords(bios_path, bios7_, error);
+    const bool loaded = LoadWords(bios_path, bios7_, error, core::kMaxBiosSize);
     RefreshDirectRegions();
     return loaded;
 }
 
 bool MemoryBus::LoadBios9(const std::filesystem::path& bios_path, std::string& error) {
-    const bool loaded = LoadWords(bios_path, bios9_, error);
+    const bool loaded = LoadWords(bios_path, bios9_, error, core::kMaxBiosSize);
     RefreshDirectRegions();
     return loaded;
 }
@@ -69,11 +69,11 @@ void MemoryBus::RefreshDirectRegions() {
         cpu[0x02u] = {main_ram_.data(), kMainRamBase, 0x01000000u, kMainRamSize - 1u, true};
     }
     direct_[1][0x03u] = {arm7_wram_.data(), 0x03800000u, 0x00800000u, kArm7WramSize - 1u, true};
-    const uint8_t* bios7_ptr = bios7_.empty() ? HleBios::Arm7Image() : bios7_.data();
-    const uint32_t bios7_size = bios7_.empty() ? HleBios::kArm7ImageSize : static_cast<uint32_t>(bios7_.size());
+    const uint8_t* bios7_ptr = !HasBios7() ? HleBios::Arm7Image() : bios7_.data();
+    const uint32_t bios7_size = !HasBios7() ? HleBios::kArm7ImageSize : static_cast<uint32_t>(bios7_.size());
     direct_[1][0x00u] = {const_cast<uint8_t*>(bios7_ptr), 0u, bios7_size, 0xFFFFFFFFu, false};
-    const uint8_t* bios9_ptr = bios9_.empty() ? HleBios::Arm9Image() : bios9_.data();
-    const size_t bios9_size = bios9_.empty() ? HleBios::kArm9ImageSize : bios9_.size();
+    const uint8_t* bios9_ptr = !HasBios9() ? HleBios::Arm9Image() : bios9_.data();
+    const size_t bios9_size = !HasBios9() ? HleBios::kArm9ImageSize : bios9_.size();
     if (bios9_size != 0u && (bios9_size & (bios9_size - 1u)) == 0u) { // mirrors by masking
         direct_[0][0xFFu] = {const_cast<uint8_t*>(bios9_ptr), kArm9BiosBase, kArm9BiosRegionSize, static_cast<uint32_t>(bios9_size - 1u), false};
     }
@@ -172,8 +172,8 @@ void MemoryBus::RefreshArm7Pages() {
     std::fill(arm7_write_pages_.begin(), arm7_write_pages_.end(), nullptr);
 
     // BIOS7: 0x00000000..size (read-only).
-    const uint8_t* bios7_ptr = bios7_.empty() ? HleBios::Arm7Image() : bios7_.data();
-    const size_t bios7_size = bios7_.empty() ? HleBios::kArm7ImageSize : bios7_.size();
+    const uint8_t* bios7_ptr = !HasBios7() ? HleBios::Arm7Image() : bios7_.data();
+    const size_t bios7_size = !HasBios7() ? HleBios::kArm7ImageSize : bios7_.size();
     const uint32_t bios7_pages = static_cast<uint32_t>(std::min<size_t>(bios7_size / kSize, 0x01000000u >> kShift));
     for (uint32_t p = 0u; p < bios7_pages; ++p) {
         arm7_read_pages_[p] = bios7_ptr + (p << kShift);
@@ -228,7 +228,7 @@ void MemoryBus::RefreshWramPages() {
 
 bool MemoryBus::LoadFirmware(const std::filesystem::path& firmware_path, std::string& error) {
     std::vector<uint8_t> loaded;
-    if (!LoadWords(firmware_path, loaded, error)) {
+    if (!LoadWords(firmware_path, loaded, error, core::kMaxFirmwareSize)) {
         return false;
     }
     std::filesystem::path save_path = firmware_path;
@@ -236,7 +236,7 @@ bool MemoryBus::LoadFirmware(const std::filesystem::path& firmware_path, std::st
     std::error_code exists_error;
     if (std::filesystem::exists(save_path, exists_error)) {
         std::vector<uint8_t> saved;
-        if (!LoadWords(save_path, saved, error)) {
+        if (!LoadWords(save_path, saved, error, core::kMaxFirmwareSize)) {
             return false;
         }
         if (saved.size() != loaded.size()) {
@@ -247,6 +247,7 @@ bool MemoryBus::LoadFirmware(const std::filesystem::path& firmware_path, std::st
     }
     firmware_ = std::move(loaded);
     firmware_save_path_ = std::move(save_path);
+    io_.rtc().clock().Load(std::filesystem::path(firmware_path).replace_extension(".rtc"));
     has_real_firmware_ = true;
     return true;
 }
@@ -254,6 +255,7 @@ bool MemoryBus::LoadFirmware(const std::filesystem::path& firmware_path, std::st
 void MemoryBus::LoadDefaultFirmware() {
     firmware_ = BuildDefaultFirmware();
     firmware_save_path_.clear();
+    io_.rtc().clock().Load({});
     has_real_firmware_ = false;
 }
 
@@ -295,7 +297,8 @@ void MemoryBus::ResetMemory() {
     }
     wramcnt_ = 3u; // Power-on: all shared WRAM belongs to the ARM7.
     cp15_.Reset();
-    RefreshArm7Pages();
+    use_bios7_ = use_bios9_ = true;
+    RefreshDirectRegions();
     RefreshCpuMaps();
     video_.Reset();
     gpu3d_.Reset();
@@ -339,8 +342,8 @@ uint8_t* MemoryBus::Arm9Pointer(uint32_t address, bool write, bool use_tcm) {
         if (write || address - kArm9BiosBase >= kArm9BiosRegionSize) {
             return nullptr;
         }
-        const uint8_t* base = bios9_.empty() ? HleBios::Arm9Image() : bios9_.data();
-        const size_t size = bios9_.empty() ? HleBios::kArm9ImageSize : bios9_.size();
+        const uint8_t* base = !HasBios9() ? HleBios::Arm9Image() : bios9_.data();
+        const size_t size = !HasBios9() ? HleBios::kArm9ImageSize : bios9_.size();
         return const_cast<uint8_t*>(&base[(address - kArm9BiosBase) % size]);
     }
     default:
@@ -355,8 +358,8 @@ uint8_t* MemoryBus::Arm7Pointer(uint32_t address, bool write) {
         if (write) {
             return nullptr;
         }
-        const uint8_t* base = bios7_.empty() ? HleBios::Arm7Image() : bios7_.data();
-        const size_t size = bios7_.empty() ? HleBios::kArm7ImageSize : bios7_.size();
+        const uint8_t* base = !HasBios7() ? HleBios::Arm7Image() : bios7_.data();
+        const size_t size = !HasBios7() ? HleBios::kArm7ImageSize : bios7_.size();
         return address < size ? const_cast<uint8_t*>(&base[address]) : nullptr;
     }
     case 0x02u:
@@ -568,6 +571,38 @@ void MemoryBus::SyncState(core::StateStream& s) {
         RefreshDirectRegions();
         RefreshCpuMaps();
     }
+}
+
+
+// The CPUs wait, and take their interrupts, inside the BIOS. No two of them have that code in the same place, so a state only
+// goes on in the BIOS it was made with.
+void MemoryBus::SyncBios(core::StateStream& s, uint32_t pc9, uint32_t pc7) {
+    using core::StateStream;
+    const uint64_t own7 = StateStream::BiosId(bios7_);
+    const uint64_t own9 = StateStream::BiosId(bios9_);
+    uint64_t file7 = HasBios7() ? own7 : 0u;
+    uint64_t file9 = HasBios9() ? own9 : 0u;
+    if (s.version() >= StateStream::kBiosVersion) {
+        s.Value(file7);
+        s.Value(file9);
+        if (!s.loading()) {
+            return;
+        }
+    } else {
+        // Older states do not say. Most often the ARM7 waits in its BIOS, and that settles it: the built-in one ends at 200h,
+        // where a console's still has the card encryption's tables. The ARM9's real one has code in both places; people have both files or none.
+        const auto needs_file = [](uint32_t offset, uint32_t size) { return offset >= HleBios::kCodeEnd && offset < size; };
+        const bool built_in = pc7 >= 0x40u && pc7 < HleBios::kCodeEnd;
+        file7 = needs_file(pc7, HleBios::kArm7ImageSize) ? std::max<uint64_t>(own7, 1u) : built_in ? 0u : own7;
+        file9 = needs_file(pc9 - kArm9BiosBase, kArm9BiosRegionSize) ? std::max<uint64_t>(own9, 1u) : built_in ? 0u : own9;
+    }
+    if ((file7 != 0u && file7 != own7) || (file9 != 0u && file9 != own9)) {
+        s.Fail("this state was made with DS BIOS files and needs the same ones. Select them in Settings > BIOS files and restart the game");
+        return;
+    }
+    use_bios7_ = file7 != 0u;
+    use_bios9_ = file9 != 0u;
+    RefreshDirectRegions();
 }
 
 } // namespace emugbds::inds

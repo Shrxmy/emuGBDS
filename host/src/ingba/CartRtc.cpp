@@ -1,6 +1,5 @@
 #include "emugbds/ingba/CartRtc.h"
 
-#include "emugbds/core/ConsoleClock.h"
 #include "emugbds/core/StateStream.h"
 
 namespace emugbds::ingba {
@@ -8,11 +7,8 @@ namespace {
 
 constexpr uint8_t k24Hour = 1u << 6;          // control register
 constexpr uint8_t kControlWritable = 0x6Au;   // bits 1, 3, 5, 6 (bit 7, power-off, is read-only)
+constexpr uint8_t kMinuteInterrupt = 1u << 3; // control register: low for the first 30 seconds of each minute
 constexpr uint8_t kPm = 1u << 7;              // hour register (bit 6 on the DS)
-
-uint8_t Bcd(int value) noexcept {
-    return static_cast<uint8_t>(((value / 10) << 4) | (value % 10));
-}
 
 uint8_t ReverseBits(uint8_t value) noexcept {
     uint8_t reversed = 0u;
@@ -24,8 +20,24 @@ uint8_t ReverseBits(uint8_t value) noexcept {
 
 } // namespace
 
-void CartRtc::Reset() noexcept {
+void CartRtc::Load(const std::filesystem::path& path) {
     *this = CartRtc{};
+    control_ = clock_.Load(path, control_) & kControlWritable;
+}
+
+
+bool CartRtc::Flush(std::string& error) {
+    return clock_.Flush(error, control_);
+}
+
+
+bool CartRtc::ConsumeInterrupt() noexcept {
+    // The console takes the falling edge of its pin, and the cartridge inverts the chip's: the interrupt comes when that rises.
+    const bool low = (control_ & kMinuteInterrupt) != 0u && clock_.Now().tm_sec < 30;
+    const bool taken = interrupt_ || (interrupt_low_ && !low);
+    interrupt_low_ = low;
+    interrupt_ = false;
+    return taken;
 }
 
 
@@ -67,8 +79,8 @@ void CartRtc::ClockIn(bool bit) noexcept {
     bit_index_ = 0u;
     if (byte_index_ == 0u) {
         StartCommand(shift_);
-    } else if (!reading_ && register_ == Register::Control && byte_index_ == 1u) {
-        control_ = static_cast<uint8_t>((control_ & ~kControlWritable) | (shift_ & kControlWritable));
+    } else if (!reading_) {
+        StoreParameter(byte_index_ - 1u, shift_);
     }
     ++byte_index_;
     shift_ = 0u;
@@ -90,9 +102,12 @@ void CartRtc::StartCommand(uint8_t command) noexcept {
     register_ = kRegisters[(command >> 4u) & 7u];
     reading_ = (command & 0x80u) != 0u;
     if (register_ == Register::ForceReset) {
-        control_ = 0u; // strobed by any access; the date and time keep following the host clock
+        control_ = 0u; // strobed by any access, a read too
+        clock_.Reset();
+    } else if (register_ == Register::ForceIrq) {
+        interrupt_ = true; // low for a moment, whatever was there before
     } else if (reading_ && (register_ == Register::DateTime || register_ == Register::Time)) {
-        LatchDateTime();
+        date_time_ = clock_.Read((control_ & k24Hour) != 0u, kPm);
     }
 }
 
@@ -107,16 +122,23 @@ uint8_t CartRtc::ParameterByte(uint32_t index) const noexcept {
 }
 
 
-void CartRtc::LatchDateTime() noexcept {
-    const std::tm local = core::ConsoleLocalTime();
-    int hour = local.tm_hour;
-    const bool pm = hour >= 12;
-    if ((control_ & k24Hour) == 0u) {
-        hour %= 12; // 12-hour mode: 12 o'clock reads as 00h
+void CartRtc::StoreParameter(uint32_t index, uint8_t value) noexcept {
+    if (register_ == Register::Control && index == 0u) {
+        const uint8_t control = static_cast<uint8_t>((control_ & ~kControlWritable) | (value & kControlWritable));
+        if (control != control_) {
+            clock_.MarkChanged();
+        }
+        control_ = control;
+        return;
     }
-    date_time_ = {Bcd(local.tm_year % 100), Bcd(local.tm_mon + 1), Bcd(local.tm_mday),
-        static_cast<uint8_t>((local.tm_wday + 6) % 7), // 0 = Monday, as on the DS
-        static_cast<uint8_t>(Bcd(hour) | (pm ? kPm : 0u)), Bcd(local.tm_min), Bcd(local.tm_sec)};
+    const uint32_t first = register_ == Register::DateTime ? 0u : register_ == Register::Time ? 4u : 7u;
+    if (first + index >= date_time_.size()) {
+        return;
+    }
+    date_time_[first + index] = value;
+    if (first + index == 6u) { // the chip takes the new time over with its last byte
+        clock_.Write(date_time_, first == 0u, (control_ & k24Hour) != 0u, kPm);
+    }
 }
 
 
@@ -126,12 +148,21 @@ void CartRtc::SyncState(core::StateStream& s) {
     s.Value(sio_out_);
     s.Value(selected_);
     s.Value(bit_index_);
+    s.Require(bit_index_ < 8u);
     s.Value(byte_index_);
     s.Value(shift_);
     s.Value(register_);
     s.Value(reading_);
     s.Value(control_);
     s.Value(date_time_);
+    if (s.version() >= 13u) {
+        clock_.SyncState(s);
+        s.Value(interrupt_low_);
+        s.Value(interrupt_);
+    } else {
+        clock_.FollowPc();
+        interrupt_low_ = interrupt_ = false;
+    }
 }
 
 } // namespace emugbds::ingba

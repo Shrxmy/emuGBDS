@@ -65,7 +65,8 @@ const uint8_t* MapFile(const std::filesystem::path& path, size_t& size) {
     }
     const void* view = nullptr;
     LARGE_INTEGER length{};
-    if (GetFileSizeEx(file, &length) && length.QuadPart >= static_cast<LONGLONG>(RomImage::kMapFrom)) {
+    if (GetFileSizeEx(file, &length) && length.QuadPart >= static_cast<LONGLONG>(RomImage::kMapFrom) &&
+        length.QuadPart <= static_cast<LONGLONG>(kMaxRomSize)) { // a larger one fails in ReadWholeFile
         if (HANDLE mapping = CreateFileMappingW(file, nullptr, PAGE_READONLY, 0u, 0u, nullptr)) {
             view = MapViewOfFile(mapping, FILE_MAP_READ, 0u, 0u, 0u);
             CloseHandle(mapping); // the view keeps the mapping and the file open

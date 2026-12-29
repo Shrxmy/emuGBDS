@@ -31,6 +31,7 @@ VideoMemory::VideoMemory() : palette_(0x800u, 0u), oam_(0x800u, 0u) {
 
 
 void VideoMemory::Reset() {
+    overlaps_.clear();
     for (auto& bank : banks_) {
         std::fill(bank.begin(), bank.end(), 0u);
     }
@@ -59,12 +60,47 @@ void VideoMemory::MapPages(Area area, uint32_t first_page, uint32_t bank) {
     auto& pages = pages_[static_cast<size_t>(area)];
     const uint32_t count = kBankSize[bank] / kPageSize;
     for (uint32_t page = 0u; page < count && first_page + page < kAreaPages[static_cast<size_t>(area)]; ++page) {
-        pages[first_page + page] = &banks_[bank][page * kPageSize];
+        Map(pages[first_page + page], &banks_[bank][page * kPageSize], kPageSize);
+    }
+}
+
+
+void VideoMemory::Map(uint8_t*& slot, uint8_t* data, uint32_t size) {
+    if (slot == nullptr) {
+        slot = data;
+        return;
+    }
+    auto overlap = std::find_if(overlaps_.begin(), overlaps_.end(), [&](const Overlap& o) { return o.view.data() == slot; });
+    if (overlap == overlaps_.end()) {
+        overlaps_.push_back({{slot}, std::vector<uint8_t>(slot, slot + size), {}});
+        overlap = overlaps_.end() - 1;
+        slot = overlap->view.data();
+    }
+    overlap->banks.push_back(data);
+    for (uint32_t i = 0u; i < size; ++i) {
+        overlap->view[i] = static_cast<uint8_t>(overlap->view[i] | data[i]);
+    }
+    overlap->mapped = overlap->view;
+}
+
+
+void VideoMemory::FlushOverlaps() noexcept {
+    for (Overlap& overlap : overlaps_) {
+        for (size_t i = 0u; i < overlap.view.size(); ++i) {
+            if (overlap.view[i] != overlap.mapped[i]) {
+                for (uint8_t* bank : overlap.banks) {
+                    bank[i] = overlap.view[i];
+                }
+            }
+        }
+        overlap.mapped = overlap.view;
     }
 }
 
 
 void VideoMemory::Remap() {
+    FlushOverlaps();
+    overlaps_.clear();
     for (auto& area : pages_) {
         area.fill(nullptr);
     }
@@ -81,7 +117,7 @@ void VideoMemory::Remap() {
         const uint32_t mst = control & kMstMask[bank];
         const uint32_t ofs = (control >> 3u) & 3u;
         const uint32_t small_ofs = (ofs & 1u) + (ofs >> 1u) * 4u; // F/G: 4000h*OFS.0 + 10000h*OFS.1, in pages
-        const uint8_t* data = banks_[bank].data();
+        uint8_t* data = banks_[bank].data();
         switch (mst) {
         case 0u:
             MapPages(Area::Lcdc, kLcdcOffset[bank] / kPageSize, bank);
@@ -110,7 +146,7 @@ void VideoMemory::Remap() {
                 MapPages(Area::EngineAObj, small_ofs, bank);
             } else if (bank == H) {
                 for (uint32_t slot = 0u; slot < 4u; ++slot) {
-                    bg_ext_[1][slot] = data + slot * kExtSlotSize;
+                    Map(bg_ext_[1][slot], data + slot * kExtSlotSize, kExtSlotSize);
                 }
             } else {
                 MapPages(Area::EngineBObj, 0u, bank); // I
@@ -124,7 +160,7 @@ void VideoMemory::Remap() {
             } else if (bank == F || bank == G) {
                 MapPages(Area::TexturePalette, small_ofs, bank); // palette slot OFS.0 + OFS.1 * 4
             } else if (bank == I) {
-                obj_ext_[1] = data;
+                Map(obj_ext_[1], data, kExtSlotSize);
             }
             break;
         case 4u:
@@ -134,17 +170,17 @@ void VideoMemory::Remap() {
                 MapPages(Area::EngineBObj, 0u, bank);
             } else if (bank == E) {
                 for (uint32_t slot = 0u; slot < 4u; ++slot) {
-                    bg_ext_[0][slot] = data + slot * kExtSlotSize;
+                    Map(bg_ext_[0][slot], data + slot * kExtSlotSize, kExtSlotSize);
                 }
             } else if (bank == F || bank == G) {
                 const uint32_t first = (ofs & 1u) * 2u;
-                bg_ext_[0][first] = data;
-                bg_ext_[0][first + 1u] = data + kExtSlotSize;
+                Map(bg_ext_[0][first], data, kExtSlotSize);
+                Map(bg_ext_[0][first + 1u], data + kExtSlotSize, kExtSlotSize);
             }
             break;
         case 5u:
             if (bank == F || bank == G) {
-                obj_ext_[0] = data;
+                Map(obj_ext_[0], data, kExtSlotSize);
             }
             break;
         default:
@@ -262,6 +298,7 @@ void VideoMemory::WriteLcdcBank16(uint32_t bank, uint32_t pixel, uint16_t value)
 
 void VideoMemory::SyncState(core::StateStream& s) {
     s.Tag("VRAM");
+    FlushOverlaps();
     for (std::vector<uint8_t>& bank : banks_) {
         s.Buffer(bank);
     }
@@ -269,6 +306,7 @@ void VideoMemory::SyncState(core::StateStream& s) {
     s.Buffer(palette_);
     s.Buffer(oam_);
     if (s.loading()) {
+        overlaps_.clear(); // the banks are the loaded ones now
         Remap();
     }
 }

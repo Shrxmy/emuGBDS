@@ -8,11 +8,13 @@ namespace emugbds::ingba {
 
 inline constexpr uint32_t kCyclesPerFrame = 280896u;
 inline constexpr uint32_t kCyclesPerScanline = 1232u;
-inline constexpr uint32_t kHBlankStartCycle = 1006u; // the drawing takes 960, but the flag stays 0 for 1006 (GBATEK)
-inline constexpr uint32_t kDrawStartCycle = kHBlankStartCycle - 960u; // of the first pixel; then 4 cycles for each
+inline constexpr uint32_t kDrawStartCycle = 46u; // of the first pixel; then 4 cycles for each
+inline constexpr uint32_t kFetchStartCycle = 31u; // the backgrounds read VRAM from here...
+inline constexpr uint32_t kFetchEndCycle = 1006u; // ...to here
 inline constexpr uint32_t kVisibleScanlines = 160u;
 inline constexpr uint32_t kTotalScanlines = 228u;
 inline constexpr uint32_t kDispCntAddress = 0x04000000u;
+inline constexpr uint32_t kGreenSwapAddress = 0x04000002u;
 inline constexpr uint32_t kDispStatAddress = 0x04000004u;
 inline constexpr uint32_t kVCountAddress = 0x04000006u;
 inline constexpr uint32_t kBgCntAddressBase = 0x04000008u;

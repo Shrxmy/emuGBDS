@@ -350,7 +350,7 @@ void Engine2d::ComposeLine(uint32_t y, uint32_t control) noexcept {
         }
         RenderObjs(y, control);
     }
-    const LineSetup setup = SetupLine(y);
+    const LineSetup setup = SetupLine();
     const uint32_t bld_mode = (setup.bldcnt >> 6u) & 3u;
     uint32_t active_mask = 1u << kLayerBackdrop;
     for (uint32_t i = 0u; i < setup.bg_count; ++i) {
@@ -1071,13 +1071,20 @@ void Engine2d::RenderObjs(uint32_t y, uint32_t control) noexcept {
 }
 
 
-void Engine2d::FillWindowMasks(uint32_t y, std::array<uint8_t, kWidth>& masks) const noexcept {
+// GBATEK "DS Window Glitches": a window opens on the line equal to Y1 and closes on the one equal to Y2, and only the lower 8
+// bits of all 263 lines are compared. Lines 256-262 pass for 0-6, so a window with Y1 = 1-6 opens in V-Blank and shows from
+// line 0. Games get around it by turning the window off in V-Blank: one that is off does not open.
+void Engine2d::StartLine(uint32_t vcount) noexcept {
+    for (uint32_t window = 0u; window < 2u; ++window) {
+        const uint32_t range = Reg16(kWin0H + 4u + window * 2u);
+        const bool on = (dispcnt() & (1u << (13u + window))) != 0u;
+        window_open_[window] = (window_open_[window] || (on && (range >> 8u) == (vcount & 0xFFu))) && (range & 0xFFu) != (vcount & 0xFFu);
+    }
+}
+
+
+void Engine2d::FillWindowMasks(std::array<uint8_t, kWidth>& masks) const noexcept {
     const uint32_t control = dispcnt();
-    const auto inside = [](uint32_t value, uint32_t range) {
-        const uint32_t end = range & 0xFFu;
-        const uint32_t start = range >> 8u;
-        return start <= end ? value >= start && value < end : value >= start || value < end;
-    };
     // Lowest priority first, so window 0 lands last: outside, OBJ window, window 1, window 0.
     masks.fill(static_cast<uint8_t>(Reg16(kWinOut) & kAllLayers));
     if ((control & (1u << 15)) != 0u && obj_window_any_) {
@@ -1089,7 +1096,7 @@ void Engine2d::FillWindowMasks(uint32_t y, std::array<uint8_t, kWidth>& masks) c
         }
     }
     for (uint32_t window = 2u; window-- > 0u;) {
-        if ((control & (1u << (13u + window))) == 0u || !inside(y, Reg16(kWin0H + 4u + window * 2u))) {
+        if ((control & (1u << (13u + window))) == 0u || !window_open_[window]) {
             continue;
         }
         const uint8_t mask = static_cast<uint8_t>((Reg16(kWinIn) >> (window * 8u)) & kAllLayers);
@@ -1106,7 +1113,7 @@ void Engine2d::FillWindowMasks(uint32_t y, std::array<uint8_t, kWidth>& masks) c
 }
 
 
-Engine2d::LineSetup Engine2d::SetupLine(uint32_t y) noexcept {
+Engine2d::LineSetup Engine2d::SetupLine() noexcept {
     LineSetup setup;
     setup.backdrop = static_cast<uint16_t>(memory_.Palette(engine_, false, 0u) & 0x7FFFu);
     setup.bldcnt = Reg16(kBldCnt);
@@ -1116,9 +1123,12 @@ Engine2d::LineSetup Engine2d::SetupLine(uint32_t y) noexcept {
     setup.evy = std::min<uint32_t>(Reg16(kBldY) & 31u, 16u);
     setup.windows = (dispcnt() & 0xE000u) != 0u;
     if (setup.windows) {
-        FillWindowMasks(y, window_mask_);
+        FillWindowMasks(window_mask_);
     }
     const uint32_t bld_mode = (setup.bldcnt >> 6u) & 3u;
+    if (bld_mode == 1u && engine_ == 0 && ((dispcnt() & (1u << 3)) != 0u || (dispcnt() & 7u) == 6u)) {
+        setup.bldcnt &= ~1u; // 3D over 2D blends by each 3D pixel's own alpha, never by EVA/EVB: solid ones stay solid
+    }
     if (bld_mode >= 2u) {
         setup.effect = BrightnessTable(bld_mode - 1u, setup.evy); // BLDCNT modes 2/3: up/down
     }
@@ -1297,6 +1307,14 @@ void Engine2d::SyncState(core::StateStream& s) {
     s.Value(capturing_);
     s.Deque(mmem_fifo_);
     s.Value(mmem_line_);
+    if (s.version() >= 13u) {
+        s.Value(window_open_[0]);
+        s.Value(window_open_[1]);
+    } else if (s.loading()) {
+        for (uint32_t line = 0u; line < 263u; ++line) {
+            StartLine(line); // as if the last frame had had these registers
+        }
+    }
 }
 
 } // namespace emugbds::inds

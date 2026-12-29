@@ -1,5 +1,7 @@
 #include "TestSupport.h"
 
+#include "emugbds/core/ConsoleClock.h"
+
 namespace emugbds::tests {
 namespace {
 
@@ -107,6 +109,8 @@ void TestIngbaBackup(TestContext& t) {
         bus.Write32(0x040000D4u, source);
         bus.Write32(0x040000D8u, destination);
         bus.Write32(0x040000DCu, count | (0x8000u << 16u)); // enable, immediate, 16-bit, incrementing
+        bus.Elapse(3u);
+        bus.RunDma();
     };
     const auto send = [&](const std::vector<uint8_t>& bits) {
         for (size_t i = 0u; i < bits.size(); ++i) {
@@ -344,9 +348,11 @@ void TestIngbaMemoryBus(TestContext& t) {
     t.Expect(bus.Read16(0x04000004u) == 0x002Bu, "ingba DISPSTAT write keeps read-only LCD status bits");
     bus.Write16(0x04000100u, 0xFFFEu);
     bus.Write16(0x04000102u, 0x00C0u);
-    bus.AdvanceTimers(1u);
+    bus.Elapse(2u);
+    t.Expect(bus.Read16(0x04000100u) == 0xFFFEu, "ingba a timer begins to count two cycles after the write");
+    bus.Elapse(1u);
     t.Expect(bus.Read16(0x04000100u) == 0xFFFFu, "ingba timer advances at its configured rate");
-    bus.AdvanceTimers(1u);
+    bus.Elapse(1u);
     t.Expect(bus.Read16(0x04000100u) == 0xFFFEu, "ingba timer reloads after overflow");
     t.Expect((bus.Read16(0x04000202u) & 0x0008u) != 0u, "ingba timer overflow requests its IRQ");
     emugbds::ingba::MemoryBus timer_bus;
@@ -354,9 +360,17 @@ void TestIngbaMemoryBus(TestContext& t) {
     timer_bus.Write16(0x04000100u, 0xFFF0u);
     timer_bus.Write16(0x04000102u, 0x0081u); // Enabled, prescaler 64.
     t.Expect(timer_bus.CyclesUntilTimerOverflow() == 1024u, "ingba timer overflow bound covers the prescaler");
-    timer_bus.AdvanceTimers(24u);
+    timer_bus.Elapse(24u);
     t.Expect(timer_bus.CyclesUntilTimerOverflow() == 1000u, "ingba timer overflow bound includes prescaler phase");
+    timer_bus.Write16(0x04000106u, 0x0081u);
+    timer_bus.Elapse(40u);
+    t.Expect(timer_bus.Read16(0x04000104u) == 1u, "ingba one prescaler serves all timers: starting one does not restart it");
+    bus.SetCpuInBios(false);
     bus.Write8(0x04000301u, 0x00u);
+    t.Expect(!bus.ConsumeHaltRequest(), "ingba HALTCNT is out of reach for code outside the BIOS");
+    bus.SetCpuInBios(true);
+    bus.Write8(0x04000301u, 0x00u);
+    bus.SetCpuInBios(false);
     t.Expect(bus.ConsumeHaltRequest(), "ingba HALTCNT write requests a CPU halt");
     t.Expect(!bus.ConsumeHaltRequest(), "ingba HALTCNT request is consumed once");
     bus.Write16(0x05000002u, 0x7C00u);
@@ -375,6 +389,13 @@ void TestIngbaMemoryBus(TestContext& t) {
     t.Expect(bus.Read16(0x06008000u) == 0x3333u, "ingba VRAM middle bank remains distinct");
     t.Expect(bus.Read16(0x06010000u) == 0x2222u, "ingba OBJ VRAM ignores byte writes in tile modes");
     t.Expect(bus.Read16(0x06018000u) == 0x2222u, "ingba VRAM upper mirror maps to the upper physical bank");
+    bus.Write16(0x04000000u, 3u); // a bitmap mode, where the first half of that mirror is not there
+    bus.Write16(0x06018000u, 0x4444u);
+    bus.Write8(0x06018000u, 0x44u);
+    bus.Write16(0x0601C000u, 0x5555u);
+    t.Expect(bus.Read16(0x06018000u) == 0u && bus.Read16(0x06010000u) == 0x2222u && bus.Read16(0x06014000u) == 0x5555u,
+        "ingba bitmap modes answer only in the second half of the upper mirror");
+    bus.Write16(0x04000000u, 0u);
 
     bus.Write16(0x07000000u, 0x1234u);
     bus.Write8(0x07000001u, 0xAAu);
@@ -385,9 +406,281 @@ void TestIngbaMemoryBus(TestContext& t) {
     bus.Write32(0x040000D8u, 0x06000000u); // DMA3 destination
     bus.Write16(0x040000DCu, 1u);          // word count
     bus.Write16(0x040000DEu, 0xC400u);     // immediate + 32-bit + IRQ + enable
+    t.Expect(bus.Read32(0x06000000u) != 0x12345678u, "ingba an immediate DMA begins a few cycles later");
+    bus.Elapse(3u);
+    bus.RunDma();
     t.Expect(bus.Read32(0x06000000u) == 0x12345678u, "ingba immediate DMA3 copies source word into VRAM");
     t.Expect((bus.Read16(0x04000202u) & 0x0800u) != 0u, "ingba DMA3 completion requests its IRQ");
     t.Expect((bus.Read16(0x040000DEu) & 0x8000u) == 0u, "ingba immediate DMA3 clears enable bit after transfer");
+}
+
+// The solar sensor the way GBATEK reads it ("GBA Cart Solar Sensor"), on the pins it shares with the clock chip.
+void TestIngbaSolarSensor(TestContext& t) {
+    const auto dir = MakeTempRoot() / "ingba-solar";
+    std::filesystem::create_directories(dir);
+    std::vector<uint8_t> rom = BuildSyntheticGbaRom();
+    WriteFile(dir / "plain.gba", rom);
+    rom[0xACu] = 'U'; // the game code's first letter
+    WriteFile(dir / "solar.gba", rom);
+    std::string error;
+    emugbds::ingba::Core core;
+    t.Expect(core.Initialize(error) && core.LoadRom(dir / "solar.gba", error), "a solar cartridge loads: " + error);
+    auto& bus = const_cast<emugbds::ingba::MemoryBus&>(core.bus());
+    constexpr uint32_t kData = 0x080000C4u;
+    const auto start = [&](emugbds::ingba::MemoryBus& on) {
+        on.Write16(0x080000C8u, 1u);
+        on.Write16(0x080000C6u, 7u); // the flag, bit 3, is the only input
+        on.Write16(kData, 2u);       // reset
+        on.Write16(kData, 0u);
+    };
+    const auto go_on = [&](emugbds::ingba::MemoryBus& on, uint32_t limit = 256u) {
+        uint32_t count = 0u;
+        for (; count < limit && (on.Read16(kData) & 8u) == 0u; ++count) {
+            on.Write16(kData, 1u);
+            on.Write16(kData, 0u);
+        }
+        return count;
+    };
+    const auto read = [&] {
+        start(bus);
+        return go_on(bus);
+    };
+    t.Expect(bus.HasSolarSensor() && read() == 0xE9u, "in the dark the flag comes after E8h counts"); // GBATEK's reading
+    core.set_sunlight(100u);
+    t.Expect(read() == 0x51u, "in full sun after 50h");
+    core.set_sunlight(50u);
+    const uint32_t half = read();
+    t.Expect(half > 0x51u && half < 0xE9u && read() == half, "and in between for less light, every time the same");
+    core.set_sunlight(1000u);
+    t.Expect(read() == 0x51u, "there is no more than full sun");
+
+    // The clock chip's select line is pin 2. Talking to it leaves the clock right, and the next reading starts at zero.
+    const auto clock_control = [&] {
+        uint8_t byte = 0u;
+        bus.Write16(kData, 1u);
+        for (uint32_t i = 0u; i < 8u; ++i) {
+            const uint16_t sio = ((0xC6u >> i) & 1u) != 0u ? 2u : 0u;
+            bus.Write16(kData, static_cast<uint16_t>(4u | sio));
+            bus.Write16(kData, static_cast<uint16_t>(5u | sio));
+        }
+        bus.Write16(0x080000C6u, 5u);
+        for (uint32_t i = 0u; i < 8u; ++i) {
+            bus.Write16(kData, 4u);
+            bus.Write16(kData, 5u);
+            byte = static_cast<uint8_t>(byte | (((bus.Read16(kData) >> 1u) & 1u) << i));
+        }
+        bus.Write16(0x080000C6u, 7u);
+        bus.Write16(kData, 1u);
+        return byte;
+    };
+    start(bus);
+    go_on(bus, 20u);
+    t.Expect(clock_control() == 0x40u && read() == 0x51u && clock_control() == 0x40u, "clock and sensor share the pins");
+
+    // A state keeps the count, not the light.
+    core.set_sunlight(0u);
+    start(bus);
+    go_on(bus, 0x30u);
+    std::vector<uint8_t> state;
+    t.Expect(core.SaveState(state, error) && go_on(bus) == 0xE9u - 0x30u, "a state in the middle of a reading");
+    core.set_sunlight(100u);
+    t.Expect(core.LoadState(state, error) && go_on(bus) == 0x51u - 0x30u, "goes on where it was, in the light of now: " + error);
+
+    emugbds::ingba::MemoryBus plain;
+    t.Expect(plain.LoadRom(dir / "plain.gba", error), "a cartridge without one");
+    plain.set_sunlight(100u);
+    start(plain);
+    t.Expect(!plain.HasSolarSensor() && go_on(plain) == 256u, "never raises the flag");
+
+    // Every cartridge known to have one: Boktai, Boktai 2 and the Japanese Boktai 3 (IDs from mGBA's overrides.c by endrift).
+    // Then ones with other chips on the same pins: WarioWare Twisted (gyro), Pokemon Ruby (clock), Drill Dozer (rumble).
+    for (const char* id : {"U3IJ", "U3IE", "U3IP", "U32J", "U32E", "U32P", "U33J", "RZWE", "AXVE", "V49E"}) {
+        std::copy_n(id, 4u, rom.begin() + 0xAC);
+        WriteFile(dir / "id.gba", rom);
+        emugbds::ingba::MemoryBus cart;
+        t.Expect(cart.LoadRom(dir / "id.gba", error), std::string(id) + " loads: " + error);
+        cart.set_sunlight(100u);
+        start(cart);
+        t.Expect(go_on(cart) == (id[0] == 'U' ? 0x51u : 256u), std::string(id) + (id[0] == 'U' ? " sees the sun" : " has no light sensor"));
+    }
+}
+
+// What the game sets its clock to counts from then on, also for the next session.
+void TestIngbaCartRtcWrites(TestContext& t) {
+    const auto dir = MakeTempRoot() / "ingba-rtc-writes";
+    std::filesystem::create_directories(dir);
+    std::filesystem::remove(dir / "set.rtc");
+    WriteFile(dir / "set.gba", BuildSyntheticGbaRom());
+    static constexpr uint8_t kSck = 1u, kSio = 2u, kCs = 4u;
+    using emugbds::ingba::CartRtc;
+    const auto send = [](CartRtc& rtc, const std::vector<uint8_t>& bytes) {
+        rtc.WritePins(kSck);
+        rtc.WritePins(kCs | kSck);
+        for (const uint32_t byte : bytes) {
+            for (uint32_t i = 0u; i < 8u; ++i) {
+                const uint8_t sio = ((byte >> i) & 1u) != 0u ? kSio : uint8_t{0u};
+                rtc.WritePins(kCs | sio);
+                rtc.WritePins(kCs | kSck | sio);
+            }
+        }
+    };
+    const auto read = [&](CartRtc& rtc, uint8_t command, uint32_t count) {
+        std::vector<uint8_t> bytes(count);
+        send(rtc, {command});
+        for (uint8_t& byte : bytes) {
+            for (uint32_t i = 0u; i < 8u; ++i) {
+                rtc.WritePins(kCs);
+                rtc.WritePins(kCs | kSck);
+                byte = static_cast<uint8_t>(byte | ((rtc.sio() ? 1u : 0u) << i));
+            }
+        }
+        rtc.WritePins(kSck);
+        return bytes;
+    };
+    using Bytes = std::vector<uint8_t>;
+    constexpr std::time_t noon = 1767268800; // 2026-01-01 12:00, a Thursday
+    emugbds::core::fixed_console_time = noon;
+    std::string error;
+    {
+        emugbds::ingba::Core core;
+        t.Expect(core.Initialize(error) && core.LoadRom(dir / "set.gba", error), "the clock's cartridge loads: " + error);
+        CartRtc& rtc = const_cast<emugbds::ingba::MemoryBus&>(core.bus()).rtc();
+        t.Expect(read(rtc, 0xA6u, 7u) == Bytes{0x26u, 0x01u, 0x01u, 3u, 0x92u, 0u, 0u}, "a new cartridge shows the host's time");
+        send(rtc, {0x26u, 0x04u, 0x02u, 0x28u, 5u, 0x23u, 0x59u, 0x58u}); // date and time
+        rtc.WritePins(kSck);
+        t.Expect(read(rtc, 0xA6u, 7u) == Bytes{0x04u, 0x02u, 0x28u, 5u, 0xA3u, 0x59u, 0x58u}, "the clock shows what the game set");
+        emugbds::core::fixed_console_time = noon + 2;
+        t.Expect(read(rtc, 0xA6u, 7u) == Bytes{0x04u, 0x02u, 0x29u, 6u, 0u, 0u, 0u}, "and runs on from there, over a leap day");
+        send(rtc, {0x66u, 0x86u, 0x15u, 0x30u}); // time only
+        t.Expect(read(rtc, 0xA6u, 7u) == Bytes{0x04u, 0x02u, 0x29u, 6u, 0x06u, 0x15u, 0x30u}, "24-hour mode takes no notice of the PM flag");
+        t.Expect(core.FlushSave(error), "the clock is written with the save: " + error);
+    }
+    emugbds::ingba::Core core;
+    t.Expect(core.Initialize(error) && core.LoadRom(dir / "set.gba", error), "the next session: " + error);
+    auto& bus = const_cast<emugbds::ingba::MemoryBus&>(core.bus());
+    CartRtc& rtc = bus.rtc();
+    t.Expect(read(rtc, 0xE6u, 3u) == Bytes{0x06u, 0x15u, 0x30u}, "goes on with the game's clock");
+
+    // A state brings its own clock. What the game set last is in the file first, and stays there.
+    const auto set_time = [&](uint8_t hour) {
+        send(rtc, {0x66u, hour, 0u, 0u});
+        rtc.WritePins(kSck);
+    };
+    const auto hour_on_disk = [&] {
+        CartRtc other;
+        other.Load(dir / "set.rtc");
+        return read(other, 0xE6u, 3u)[0];
+    };
+    std::vector<uint8_t> state;
+    set_time(0x08u);
+    t.Expect(core.SaveState(state, error), "a state with the clock at 8: " + error);
+    set_time(0x09u);
+    t.Expect(core.LoadState(state, error) && read(rtc, 0xE6u, 3u)[0] == 0x08u, "the state's clock is back: " + error);
+    t.Expect(hour_on_disk() == 0x09u && core.FlushSave(error) && hour_on_disk() == 0x09u, "the file keeps the newest time");
+    set_time(0x10u);
+    t.Expect(core.FlushSave(error) && hour_on_disk() == 0x10u, "until the game sets the clock again");
+    set_time(0x11u);
+    std::filesystem::remove(dir / "set.rtc");
+    std::filesystem::create_directories(dir / "set.rtc" / "in the way");
+    t.Expect(!core.LoadState(state, error) && read(rtc, 0xE6u, 3u)[0] == 0x11u && rtc.changed(), "a time that cannot be written stops the load");
+    std::filesystem::remove_all(dir / "set.rtc");
+    t.Expect(core.FlushSave(error) && hour_on_disk() == 0x11u, "and is not lost: " + error);
+
+    // Two centuries is the most any PC can be off, in a state as in the file.
+    const auto clock_of = [](int64_t offset, uint8_t weekday) {
+        std::vector<uint8_t> bytes(sizeof(offset));
+        std::memcpy(bytes.data(), &offset, sizeof(offset));
+        bytes.push_back(weekday);
+        return bytes;
+    };
+    const auto loads = [](const std::vector<uint8_t>& bytes) {
+        emugbds::core::SettableClock clock;
+        auto stream = emugbds::core::StateStream::Reader(bytes);
+        clock.SyncState(stream);
+        return stream.ok();
+    };
+    constexpr int64_t kDay = 86400;
+    t.Expect(loads(clock_of(-9000 * kDay, 6u)) && !loads(clock_of(80000 * kDay, 0u)) && !loads(clock_of(INT64_MIN, 0u)) &&
+        !loads(clock_of(INT64_MAX, 0u)) && !loads(clock_of(0, 7u)), "a state's clock is checked");
+    send(rtc, {0x26u, 0xFFu, 0xFFu, 0xFFu, 0xFFu, 0xFFu, 0xFFu, 0xFFu}); // no date at all
+    t.Expect(core.SaveState(state, error) && core.LoadState(state, error), "whatever the game sets can be loaded again: " + error);
+    send(rtc, {0x66u, 0x06u, 0x15u, 0x30u});
+
+    // The minute interrupt: the chip holds its pin low for 30 seconds and the cartridge inverts it, so it comes at half past.
+    const auto interrupt = [&] {
+        bus.Write16(0x04000202u, 0x2000u);
+        t.Expect(core.RunFrame(error), "a frame: " + error);
+        return (bus.Read16(0x04000202u) & 0x2000u) != 0u;
+    };
+    t.Expect(!interrupt(), "no interrupt unless asked for");
+    send(rtc, {0x46u, 0x48u}); // control: 24 hours, once a minute
+    emugbds::core::fixed_console_time = noon + 2 + 30;
+    t.Expect(!interrupt(), "none at the full minute");
+    emugbds::core::fixed_console_time = noon + 2 + 60;
+    t.Expect(interrupt() && !interrupt(), "one 30 seconds later");
+    emugbds::core::fixed_console_time = noon + 2 + 120;
+    t.Expect(!interrupt(), "a whole minute between two frames shows no edge");
+    send(rtc, {0x36u}); // force IRQ
+    t.Expect(interrupt() && !interrupt(), "the game can ask for one at any time");
+    send(rtc, {0x06u}); // force reset
+    t.Expect(read(rtc, 0xC6u, 1u) == Bytes{0u} && read(rtc, 0xA6u, 7u) == Bytes{0u, 1u, 1u, 0u, 0u, 0u, 0u}, "a reset starts at 2000-01-01");
+    emugbds::core::fixed_console_time = 0;
+}
+
+
+// WarioWare: Twisted!'s gyro and the tilt sensor of Yoshi's Universal Gravitation, read the way GBATEK shows.
+void TestIngbaMotionSensors(TestContext& t) {
+    const auto dir = MakeTempRoot() / "ingba-motion";
+    std::filesystem::create_directories(dir);
+    std::vector<uint8_t> rom = BuildSyntheticGbaRom();
+    std::string error;
+    const auto load = [&](emugbds::ingba::MemoryBus& bus, uint8_t letter) {
+        rom[0xACu] = letter;
+        WriteFile(dir / "motion.gba", rom);
+        t.Expect(bus.LoadRom(dir / "motion.gba", error), "the sensor's cartridge loads: " + error);
+    };
+    const auto gyro = [](emugbds::ingba::MemoryBus& bus) {
+        constexpr uint32_t kData = 0x080000C4u;
+        bus.Write16(0x080000C8u, 1u);
+        bus.Write16(0x080000C6u, 0x0Bu);
+        bus.Write16(kData, 3u);
+        bus.Write16(kData, 2u);
+        uint32_t value = 0u;
+        for (int i = 0; i < 16; ++i) {
+            value = value * 2u + ((bus.Read16(kData) >> 2u) & 1u);
+            bus.Write16(kData, 0u);
+            bus.Write16(kData, 2u);
+        }
+        return value;
+    };
+    emugbds::ingba::MemoryBus twisted;
+    load(twisted, 'R');
+    t.Expect(gyro(twisted) == 0x6C0u, "the gyro at rest"); // GBATEK's readings, here and below
+    twisted.set_motion(100, 0);
+    t.Expect(gyro(twisted) == 0x9E3u, "a jerk clockwise");
+    twisted.set_motion(-300, 0);
+    t.Expect(gyro(twisted) == 0x39Du && gyro(twisted) == 0x39Du, "and the other way, no farther than it can tell");
+
+    const auto tilt = [](emugbds::ingba::MemoryBus& bus) {
+        bus.Write8(0x0E008000u, 0x55u);
+        bus.Write8(0x0E008100u, 0xAAu);
+        return std::array<uint32_t, 2u>{(bus.Read8(0x0E008300u) & 15u) * 256u + bus.Read8(0x0E008200u),
+            (bus.Read8(0x0E008500u) & 15u) * 256u + bus.Read8(0x0E008400u)};
+    };
+    emugbds::ingba::MemoryBus yoshi;
+    load(yoshi, 'K');
+    t.Expect(tilt(yoshi) == std::array<uint32_t, 2u>{0x392u, 0x3A0u} && (yoshi.Read8(0x0E008300u) & 0x80u) != 0u, "a level console");
+    yoshi.set_motion(50, -100);
+    t.Expect(yoshi.Read8(0x0E008200u) == 0x92u, "a reading stays until the next one is asked for");
+    t.Expect(tilt(yoshi) == std::array<uint32_t, 2u>{0x392u + 0x70u, 0x3A0u - 0xE0u}, "then it follows the console");
+    yoshi.set_motion(0, 0);
+    yoshi.Write8(0x0E008100u, 0xAAu);
+    t.Expect(yoshi.Read8(0x0E008200u) == 0x02u, "only both writes start one");
+
+    emugbds::ingba::MemoryBus plain;
+    load(plain, 'A');
+    plain.set_motion(100, 100);
+    t.Expect(tilt(plain) == std::array<uint32_t, 2u>{0xFFFu, 0xFFFu} && (gyro(plain) & 0xFFFu) != 0x9E3u, "other cartridges have neither");
 }
 
 void TestIngbaCoreRunFrame(TestContext& t) {
@@ -749,10 +1042,15 @@ void TestIngbaSoundDmaRefillsFifo(TestContext& t) {
     const auto play_first_sample = [&]() {
         bus.apu().ClearSamples();
         bus.Write16(0x04000102u, 0x0080u);
-        bus.AdvanceTimers(1u);   // Empty FIFO asks for data.
-        bus.AdvanceTimers(1u);   // First byte plays; 15 left, so DMA refills again.
-        bus.Write16(0x04000102u, 0u); // The timer stops: the sample point still has the first byte.
-        bus.AdvanceTimers(510u);
+        bus.Elapse(6u);  // The empty FIFO asks for data,
+        t.Expect(bus.dma_ready(), "ingba an empty FIFO starts its DMA");
+        bus.Write16(0x04000102u, 0u);
+        bus.RunDma();
+        bus.Write16(0x04000102u, 0x0080u); // plays the first byte
+        bus.Elapse(2u);
+        bus.Write16(0x04000102u, 0u);      // and stops: the sample point still has it.
+        bus.Elapse(512u);
+        bus.SyncTimers();
         return bus.apu().samples().empty() ? -1 : bus.apu().samples()[0];
     };
     t.Expect(play_first_sample() == 1 * 4 * 64, "ingba sound DMA feeds the FIFO and the sample holds its first byte");
@@ -776,7 +1074,8 @@ void TestIngbaTimerEdges(TestContext& t) {
     }
     bus.Write16(0x04000100u, 0x10000u - 500u);
     bus.Write16(0x04000102u, 0x0080u);
-    bus.AdvanceTimers(1024u); // one long step: bytes play at 500 and 1000, samples are taken at 512 and 1024
+    bus.Elapse(1024u); // one long step: bytes play at 502 and 1002, samples are taken at 512 and 1024
+    bus.SyncTimers();
     const std::vector<int16_t>& samples = bus.apu().samples();
     t.Expect(samples.size() == 4u && samples[0] == 1 * 4 * 64 && samples[2] == 2 * 4 * 64,
         "ingba sound samples inside a long step get the FIFO byte of their time");
@@ -784,16 +1083,16 @@ void TestIngbaTimerEdges(TestContext& t) {
     bus.Write16(0x04000102u, 0u);
     bus.Write16(0x04000100u, 0u);
     bus.Write16(0x04000102u, 0x0084u);
-    bus.AdvanceTimers(100u);
+    bus.Elapse(102u);
     t.Expect(bus.Read16(0x04000100u) == 100u, "ingba timer 0 counts the clock even with its unused count-up bit set");
 
     bus.Write16(0x04000102u, 0u);
     bus.Write16(0x04000100u, 0xFFFFu);
     bus.Write16(0x04000102u, 0x0083u); // 1024 cycles per count
-    bus.AdvanceTimers(1000u);
+    bus.Elapse(400u);
     bus.Write16(0x04000200u, 0x0008u);
     bus.Write8(0x04000102u, 0xC0u); // now every cycle
-    t.Expect(bus.CyclesUntilTimerOverflow() == 1u, "ingba a faster prescaler overflows on its own schedule");
+    t.Expect(bus.CyclesUntilTimerOverflow() == 2u, "ingba a faster prescaler overflows on its own schedule");
 }
 
 // STOP ends with a key, not with V-Blank (GBATEK SWI 03h); HALT ends with either.
@@ -813,6 +1112,7 @@ void TestIngbaStop(TestContext& t) {
         store(0x04000200u, 0x1001u); // IE: keypad, V-Blank
         store(0x04000004u, 0x0008u);
         store(0x04000132u, 0x4001u); // KEYCNT: A
+        store(0x04000102u, 0x0080u); // timer 0 runs
         WriteWordLe(rom, pc, EncodeSwi(swi));
         WriteWordLe(rom, pc + 4u, EncodeMovImm(5u, 1u));
         WriteWordLe(rom, pc + 8u, EncodeBranchRelativeWords(-2));
@@ -822,8 +1122,18 @@ void TestIngbaStop(TestContext& t) {
         std::vector<uint8_t> state;
         t.Expect(core->SaveState(state, error) && core->LoadState(state, error) && core->RunFrame(error) &&
             core->cpu().r[5] == (swi == 2u ? 1u : 0u), "ingba a save state keeps STOP");
+        if (swi == 3u) { // the LCD, timers and sound stand still, but time passes for the listener
+            const uint16_t line = core->bus().Read16(0x04000006u);
+            const uint16_t timer = core->bus().Read16(0x04000100u);
+            t.Expect(core->RunFrame(error) && core->bus().Read16(0x04000006u) == line &&
+                core->bus().Read16(0x04000100u) == timer && timer != 0u, "ingba STOP stops the LCD and timers");
+            const auto& samples = core->bus().apu().samples();
+            t.Expect(samples.size() == 548u * 2u && std::all_of(samples.begin(), samples.end(),
+                [](int16_t sample) { return sample == 0; }), "ingba STOP is silent for a frame");
+        }
         core->ApplyInputMasks(1u, 0u);
         t.Expect(core->RunFrame(error) && core->cpu().r[5] == 1u, "ingba a key ends STOP");
+        t.Expect(core->bus().Read16(0x04000006u) == 0u, "ingba the picture goes on where STOP left it");
     }
 }
 
@@ -844,6 +1154,8 @@ void TestIngbaDmaLatchesCountOnEnable(TestContext& t) {
     bus.Write16(0x040000DEu, 0x9400u);     // Enable, VBlank timing, 32-bit.
     bus.Write16(0x040000DCu, 2u);          // Rewritten while armed: must not affect this run.
     bus.TriggerDmaTiming(0x1u);
+    bus.Elapse(3u);
+    bus.RunDma();
     t.Expect(bus.Read32(0x02000100u) == 0x11111111u, "ingba VBlank DMA copies its first unit");
     t.Expect(bus.Read32(0x02000104u) == 0u, "ingba DMA uses the word count latched on enable");
 }
@@ -917,6 +1229,9 @@ std::vector<NamedTest> GbaTests() {
         {"ingba_memory_bus", &TestIngbaMemoryBus},
         {"ingba_backup", &TestIngbaBackup},
         {"ingba_cart_rtc", &TestIngbaCartRtc},
+        {"ingba_cart_rtc_writes", &TestIngbaCartRtcWrites},
+        {"ingba_motion_sensors", &TestIngbaMotionSensors},
+        {"ingba_solar_sensor", &TestIngbaSolarSensor},
         {"ingba_core_run_frame", &TestIngbaCoreRunFrame},
         {"ingba_direct_boot_state", &TestIngbaDirectBootState},
         {"ingba_irq_wakes_halt", &TestIngbaIrqWakesHalt},

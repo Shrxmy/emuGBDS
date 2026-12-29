@@ -18,12 +18,18 @@ public:
     uint32_t Advance(uint32_t cycles) noexcept;
     // Cycles until the next overflow; nothing but the counters changes before it.
     uint32_t CyclesUntilOverflow() const noexcept;
+    void ClearPadding() noexcept { // before version 10 save states had whatever was there
+        for (Timer& timer : timers_) {
+            timer.padding = 0u;
+        }
+    }
 
 private:
     struct Timer {
         uint16_t reload = 0;
         uint16_t counter = 0;
         uint16_t control = 0;
+        uint16_t padding = 0; // no gap whose leftovers would get into save states
         uint32_t phase = 0; // Cycles accumulated toward the next prescaled tick.
     };
 

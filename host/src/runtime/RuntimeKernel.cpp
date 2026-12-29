@@ -201,6 +201,8 @@ bool RuntimeKernel::InjectInput(const InputSnapshot& input, std::string& error) 
     if (active_mode() == core::EmuMode::GBA) {
         if (auto* inhouse_gba = dynamic_cast<cores::InHouseGbaCoreAdapter*>(active_core_)) {
             inhouse_gba->ApplyInputMasks(input.gba_press_mask, input.gba_release_mask);
+            inhouse_gba->SetSunlight(input.sunlight);
+            inhouse_gba->SetMotion(input.motion_x, input.motion_y);
         }
     } else if (auto* inhouse_ds = dynamic_cast<cores::InHouseDsCoreAdapter*>(active_core_)) {
         inhouse_ds->ApplyInput(input);
