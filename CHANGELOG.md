@@ -35,8 +35,11 @@ GBA accuracy
 - The sensors of gyro and tilt cartridges (WarioWare: Twisted!, Yoshi Topsy-Turvy, Koro Koro Puzzle): use the right stick,
   or hold the mouse button on the picture and move away from the middle. Written from the documents and not yet tried
   with these games. WarioWare's rumble is not passed on.
-- Without a BIOS file, division, square root and the arctangents take as long as in the console's BIOS. A square root of a large
-  number was up to 715 cycles off.
+- Without a BIOS file, division, square root, the arctangents, CpuSet, CpuFastSet and Halt take as long as in the console's BIOS, to the
+  cycle. A square root of a large number was up to 715 cycles off.
+- The serial port reads as it does on a console with nothing plugged in, and a transfer with the GBA's own clock ends and gives its
+  interrupt. It never did, and a program could wait for it forever.
+- Multiplications leave the carry flag that an ARM7 does, and MOSAIC reads as the write-only register it is.
 - Sound samples get the FIFO byte of their exact time. Channel 1's sweep and the noise channel's highest shifts
   follow the hardware.
 - Timer 0 ignores its count-up bit, and changing a running timer's prescaler keeps its phase in range.
@@ -68,7 +71,8 @@ DS accuracy
 - Cartridge reads, the firmware's memory and the SPI devices take their time, so games load as slowly as on a DS:
   Shadow Dragon's first screens come 0.7 seconds later.
 - The console's clock can be set, in the DS menu or by a game. It is kept in a small `.rtc` file beside the firmware.
-- The cartridge's save chip shows that it is busy for as long as a write takes.
+- The cartridge's save chip shows that it is busy for as long as a write takes, and ignores other commands until then.
+- The clock's alarms work, as do its interrupts every minute or up to 32,768 times a second. An alarm wakes a sleeping console.
 - Waiting for the cartridge costs the PC much less: about 40% less work while The World Ends with You loads.
 - DMA at the start of the display, windows that reach into V-Blank, VRAM banks mapped over each other, touch pressure and the
   microphone's gain follow the hardware.

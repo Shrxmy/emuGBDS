@@ -75,6 +75,7 @@ decoding is unaffected.
 | `Swi.cpp` | BIOS/SWI behavior (the `ICpuHost` implementation) |
 | `SoundDriver.cpp` | the BIOS sound driver (SWI 1Ah-1Eh, 28h, 29h) for playing without a BIOS file |
 | `MemoryBus.cpp` | address map, MMIO, timers, the console's clock and its events, routing to the save chip |
+| `Serial.cpp` | the serial port with nothing plugged in: what its registers read in each mode, and transfers with the GBA's own clock |
 | `Dma.cpp` | the four DMA channels: triggers, priorities, one unit at a time |
 | `VideoMemory.cpp` | when the LCD circuit reads VRAM, OAM and the palette, and how long the CPU and DMA wait for it |
 | `Backup.cpp` | cartridge save chip picked from the ROM ID string: SRAM/FRAM, FLASH 64K/128K, EEPROM over DMA3; `<rom>.sav` files |
@@ -110,7 +111,7 @@ moment matters; LCD steps, timer overflows, DMA and interrupts then run in their
 | `Engine2d.cpp` | one 2D engine: registers and a scanline renderer (BGs, OBJs, windows, blending, brightness), the 3D picture as engine A BG0, display capture |
 | `Gpu3d.cpp` | 3D geometry engine: command FIFO and geometry DMA, matrices and stacks, lighting, vertices, clipping, culling, box/position/vector tests, SWAP_BUFFERS at V-Blank |
 | `Gpu3dRender.cpp` | 3D renderer: rear plane, opaque then translucent polygons, depth buffer, textures in all formats, shading and blending |
-| `Rtc.cpp` | ARM7 bit-banged Seiko RTC on 4000138h; `core::SettableClock` as in GBA cartridges, `<firmware>.rtc` |
+| `Rtc.cpp` | ARM7 bit-banged Seiko RTC on 4000138h, its alarms and other interrupts through RCNT's SI line; `core::SettableClock` as in GBA cartridges, `<firmware>.rtc` |
 | `MathUnit.cpp` | ARM9 divider and square root |
 | `Cp15.cpp` | ARM9 CP15: ID and control registers, TCM regions, wait for interrupt |
 

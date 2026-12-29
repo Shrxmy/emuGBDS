@@ -55,12 +55,15 @@ Still missing or simplified:
   objects are not fetched ahead of the pixel, as the hardware does; only the waits of the CPU and DMA for them are counted.
 - A few cycles against nba-emu's hardware tests: V-Blank and H-Blank interrupts and DMA started from them are 1 cycle off in some
   cases, a copy or timer read right after HALT 1-2, and DMA3 over a 128 KiB cartridge boundary 3.
-- mGBA's test suite: all memory, BIOS math, timing, DMA, timer and timer interrupt tests pass (without a BIOS file, all but the timing of
-  BIOS functions), and 52 of 72 carry flags of long multiplications (undefined by ARM). Its serial port tests fail: there is no link cable.
+- mGBA's test suite passes with and without a BIOS file, but for its 7 values of "DMA prefetch" and "H-blank bit start". Why the
+  first (10002B1Ch, not 10002A94h) differs is not known. For the second the suite's downloadable ROM cannot give its own reference
+  values: its loops go round every 8 cycles, and 87h is not on that grid. They must be from another build of it. The multi-player
+  transfers count as skipped there: they need a second console.
+- The serial port answers as with nothing plugged in. There is no link cable, and UART mode sends nothing.
 - Without a BIOS file, CpuSet and CpuFastSet run as ARM code of our own in the built-in BIOS, and unpacking moves the data at
-  once and then waits as long as a BIOS does (it does not wait for the picture when it unpacks to VRAM). Div, DivArm, Sqrt, ArcTan and
-  ArcTan2 wait as long as a BIOS file was measured to take: within 6 cycles for Div, DivArm, Sqrt and ArcTan, 13 for ArcTan2.
-  IntrWait is ARM code of our own too, and takes as long to the cycle as with a BIOS file.
+  once and then waits as long as a BIOS does (it does not wait for the picture when it unpacks to VRAM). Div, DivArm, Sqrt, ArcTan,
+  ArcTan2, CpuSet, CpuFastSet, Halt and IntrWait take as long to the cycle as with a BIOS file, in 1,100 calls compared.
+  RegisterRamReset takes no time.
   The music player functions (SWI 20h-24h) need a BIOS file: nothing describes them. MultiBoot reports that no console answered.
 - STOP freezes the LCD, timers and sound with the CPU, to the end of the frame it began in. The picture stays; a console turns it off.
 - The tilt and gyro sensors were checked through their registers only. No game that reads them was at hand (our WarioWare:
@@ -115,10 +118,11 @@ Goal: an in-house DS core that plays commercial games.
     - DMA mode 3 (start of display) keeps the pace measured on the GBA. No DS measurement of it was found.
     - The ARM7 waits for the ARM9's full 3D FIFO only while its code runs from main memory, not for single accesses there.
     - Writing overlapping VRAM banks just the value they gave together does not make them equal.
-    - Touch pressure uses typical plate resistances, headphones always count as plugged in, and the clock's
-      alarms do not ring.
-    - The save chip shows that it is busy for the time its data sheet gives, but still takes commands meanwhile. An 8K chip may be
-      FRAM or EEPROM, and nothing in the save file tells which.
+    - Touch pressure uses typical plate resistances, and headphones always count as plugged in.
+    - The clock's alarms, minute and frequency interrupts work and wake a sleeping console. They were checked against the data sheet
+      with test programs, not yet with a game. A console reset forgets them, and they come on a grid of 1/128 s.
+    - An 8K save chip may be FRAM, which is never busy, or EEPROM, and nothing in the save file tells which. It counts as FRAM from the
+      moment a game does not wait for it.
     - Without BIOS files, calls a console does not know stop the game with an error. A console hangs there.
 
 ## Phase 4: Runtime and Tooling
