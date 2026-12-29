@@ -265,6 +265,45 @@ void TestIngbaMultiplyInstruction(TestContext& t) {
     t.Expect(core.unsupported_arm_stats().multiply == 0u, "ingba multiply handled without unsupported multiply class");
 }
 
+// What the carry flag is after a long multiplication on a console, from mGBA's test suite.
+void TestIngbaMultiplyCarry(TestContext& t) {
+    struct Case {
+        uint32_t rm, rs;
+        bool is_signed, carry;
+    };
+    constexpr std::array<Case, 16> kCases = {{
+        {0x80000001u, 0x7FFFFFFFu, false, true}, {0x80000000u, 0x80000001u, false, true}, {0x7FFFFFFFu, 0x80000001u, true, true},
+        {0x80000000u, 0x7FFFFFFFu, true, true}, {0x7FFFFFFFu, 0x80000000u, true, true}, {0x00000000u, 0x80000001u, true, true},
+        {0x00000001u, 0x80000000u, true, true}, {0x80000001u, 0x80000001u, false, true}, {0x00000000u, 0x80000000u, false, false},
+        {0x00000001u, 0x7FFFFFFFu, false, false}, {0xFFFFFFFFu, 0x00000000u, true, false}, {0x7FFFFFFFu, 0x7FFFFFFFu, true, false},
+        {0x00000000u, 0x00000000u, true, false}, {0x80000000u, 0xFFFFFFFFu, true, false}, {0xFFFFFFFFu, 0x00000001u, true, false},
+        {0x00000000u, 0x7FFFFFFFu, false, false},
+    }};
+    std::vector<uint32_t> program;
+    for (const Case& c : kCases) {
+        program.insert(program.end(), {0xE59F1000u, 0xE59F2000u, 0xEA000001u, c.rm, c.rs}); // ldr r1 / ldr r2 / b over them
+        program.push_back(0xE1500000u);                                                      // cmp r0,r0: carry set
+        program.push_back((c.is_signed ? 0xE0D00090u : 0xE0900090u) | 4u << 16u | 3u << 12u | 2u << 8u | 1u); // xMULLS r3,r4,r1,r2
+        program.push_back(0xE0A66006u);                                                      // adc r6,r6,r6: the flag goes in at the bottom
+        program.push_back(0xE0277004u);                                                      // eor r7,r7,r4: the result's high half still counts
+    }
+    program.push_back(EncodeBranchRelativeWords(-2));
+    for (size_t i = 0u; i < kCases.size(); ++i) { // where the literals are
+        program[i * 9u] |= 4u;
+        program[i * 9u + 1u] |= 4u;
+    }
+    const auto core = RunGbaProgram(t, "multiply-carry", BuildProgramGbaRom(program));
+    uint32_t high = 0u;
+    for (size_t i = 0u; i < kCases.size(); ++i) {
+        const Case& c = kCases[i];
+        t.Expect(((core->cpu().r[6] >> (kCases.size() - 1u - i)) & 1u) == (c.carry ? 1u : 0u), "the carry of multiplication " + std::to_string(i));
+        const uint64_t product = c.is_signed ? static_cast<uint64_t>(static_cast<int64_t>(static_cast<int32_t>(c.rm)) * static_cast<int32_t>(c.rs))
+            : static_cast<uint64_t>(c.rm) * c.rs;
+        high ^= static_cast<uint32_t>(product >> 32u);
+    }
+    t.Expect(core->cpu().r[7] == high, "the products are right");
+}
+
 void TestIngbaBlockTransferInstruction(TestContext& t) {
     const auto dir = MakeTempRoot() / "ingba-block-transfer";
     std::filesystem::create_directories(dir);
@@ -1006,6 +1045,7 @@ std::vector<NamedTest> GbaCpuTests() {
         {"ingba_fiq_user_bank_transfers", &TestIngbaFiqUserBankTransfers},
         {"ingba_irq_returns_to_thumb", &TestIngbaIrqReturnsToThumb},
         {"ingba_multiply_instruction", &TestIngbaMultiplyInstruction},
+        {"ingba_multiply_carry", &TestIngbaMultiplyCarry},
         {"ingba_block_transfer_instruction", &TestIngbaBlockTransferInstruction},
         {"ingba_arm_halfword_transfer", &TestIngbaArmHalfwordTransfer},
         {"ingba_swi_cpuset_instruction", &TestIngbaSwiCpuSetInstruction},

@@ -842,6 +842,41 @@ bool ArmCpu::ExecuteArmHalfwordTransfer(
 }
 
 
+// How the ARM7TDMI multiplies was worked out by zaydlang ("The ARM7TDMI's Multiplication Algorithm",
+// https://bmchtech.github.io/post/multiply/), from ARM's patents and tests on consoles; the code is our own.
+// Eight bits of the multiplier a cycle become four Booth digits (-2 to 2). Each adds its multiple of the multiplicand to a
+// number kept as two, sums and carries, so that nothing has to ripple. The flag is the top bit of the carries.
+bool ArmCpu::MultiplyCarry(uint32_t multiplicand, uint32_t multiplier, uint64_t accumulate, bool is_signed, bool is_long) noexcept {
+    constexpr uint64_t kRow = (1ull << 33u) - 1u; // a row of adders is 33 bits wide
+    const uint64_t m = is_signed ? static_cast<uint64_t>(static_cast<int64_t>(static_cast<int32_t>(multiplicand))) : multiplicand;
+    int64_t digits = is_signed ? static_cast<int64_t>(static_cast<int32_t>(multiplier)) : static_cast<int64_t>(multiplier);
+    const uint64_t negated = (digits & 1) != 0 ? ~m : 0u; // bit 0 counts as -1 here, and as 2 in the first digit
+    uint64_t sums = (accumulate >> 1u) & kRow;
+    uint64_t carries = (negated >> 1u) & kRow;
+    uint64_t rest = accumulate >> 34u; // comes in from above, two bits a row
+    uint64_t done = negated & 1u;      // the carries that no later row can change
+    uint32_t position = 1u;
+    do {
+        for (uint32_t row = 0u; row < 4u; ++row, digits >>= 2u) {
+            const uint32_t digit = static_cast<uint32_t>(digits) & 7u;
+            const uint64_t size = digit == 0u || digit == 7u ? 0u : digit == 3u || digit == 4u ? m << 1u : m;
+            const bool minus = digit >= 4u && digit != 7u;
+            const uint64_t addend = minus ? ~size : size;
+            const uint64_t sum = sums ^ carries ^ (addend & kRow);
+            const uint64_t carry = (((sums & carries) | (carries & addend) | (sums & addend)) << 1u) | (minus ? 1u : 0u);
+            done |= (carry & 3u) << position;
+            position += 2u;
+            // Signs are not extended: these bits make up for it.
+            sums = ((sum >> 2u) + (((rest & 1u) + ((~carries >> 32u) & 1u) + ((~addend >> 33u) & 1u)) << 31u)) & kRow;
+            carries = (carry >> 2u) | (((~rest >> 1u) & 1u) << 32u);
+            rest >>= 2u;
+        }
+    } while (position < 33u && digits != 0 && digits != -1);
+    done |= carries << position;
+    return ((done >> (is_long && position == 33u ? 63u : 31u)) & 1u) != 0u;
+}
+
+
 bool ArmCpu::ExecuteArmMultiply(
     uint32_t instruction, uint32_t fetch_pc, uint32_t next_pc) {
     const bool accumulate = (instruction & (1u << 21)) != 0u;
@@ -861,13 +896,15 @@ bool ArmCpu::ExecuteArmMultiply(
     uint32_t result = lhs * rhs;
     bus_.AddInternal(MultiplyCycles(rhs) + (accumulate ? 1u : 0u)); // MUL 1S+mI, MLA 1S+(m+1)I
 
-    if (accumulate) {
-        result += ReadArmRegister(rn, fetch_pc);
-    }
+    const uint32_t addend = accumulate ? ReadArmRegister(rn, fetch_pc) : 0u;
+    result += addend;
 
     cpu_.r[rd] = result;
     if (set_flags) {
         SetNZFlags(result);
+        if (!v5_) {
+            SetCFlag(MultiplyCarry(lhs, rhs, addend, true, false));
+        }
     }
 
     cpu_.r[15] = next_pc;
@@ -892,21 +929,18 @@ bool ArmCpu::ExecuteArmMultiplyLong(
     const uint32_t rhs_raw = ReadArmRegister(rs, fetch_pc);
     bus_.AddInternal(MultiplyCycles(rhs_raw, signed_multiply) + (accumulate ? 2u : 1u)); // MULL (m+1)I, MLAL (m+2)I
 
+    const uint32_t lhs_raw = ReadArmRegister(rm, fetch_pc);
     uint64_t wide_result = 0;
     if (signed_multiply) {
-        const int64_t lhs = static_cast<int64_t>(static_cast<int32_t>(ReadArmRegister(rm, fetch_pc)));
+        const int64_t lhs = static_cast<int64_t>(static_cast<int32_t>(lhs_raw));
         const int64_t rhs = static_cast<int64_t>(static_cast<int32_t>(rhs_raw));
         wide_result = static_cast<uint64_t>(lhs * rhs);
     } else {
-        const uint64_t lhs = static_cast<uint64_t>(ReadArmRegister(rm, fetch_pc));
-        wide_result = lhs * static_cast<uint64_t>(rhs_raw);
+        wide_result = static_cast<uint64_t>(lhs_raw) * static_cast<uint64_t>(rhs_raw);
     }
 
-    if (accumulate) {
-        const uint64_t current =
-            (static_cast<uint64_t>(cpu_.r[rd_hi]) << 32u) | static_cast<uint64_t>(cpu_.r[rd_lo]);
-        wide_result += current;
-    }
+    const uint64_t addend = accumulate ? (static_cast<uint64_t>(cpu_.r[rd_hi]) << 32u) | static_cast<uint64_t>(cpu_.r[rd_lo]) : 0u;
+    wide_result += addend;
 
     cpu_.r[rd_lo] = static_cast<uint32_t>(wide_result);
     cpu_.r[rd_hi] = static_cast<uint32_t>(wide_result >> 32u);
@@ -915,6 +949,9 @@ bool ArmCpu::ExecuteArmMultiplyLong(
         cpu_.cpsr = (cpu_.cpsr & 0x3FFFFFFFu) |
             ((wide_result & (1ull << 63u)) ? (1u << 31) : 0u) |
             (wide_result == 0u ? (1u << 30) : 0u);
+        if (!v5_) {
+            SetCFlag(MultiplyCarry(lhs_raw, rhs_raw, addend, signed_multiply, true));
+        }
     }
 
     cpu_.r[15] = next_pc;

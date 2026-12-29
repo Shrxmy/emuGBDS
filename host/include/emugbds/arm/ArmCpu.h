@@ -209,6 +209,12 @@ public:
     // GBA: EnterException between two instructions, with the time it takes.
     void TakeInterrupt(uint32_t handler_address, uint32_t return_address) noexcept;
 
+    // What an ARM7 multiplication takes beyond the fetch: it goes over the multiplier a byte at a time and stops early.
+    static uint32_t MultiplyCycles(uint32_t multiplier, bool is_signed = true) noexcept {
+        const uint32_t top = is_signed ? multiplier ^ static_cast<uint32_t>(static_cast<int32_t>(multiplier) >> 31) : multiplier;
+        return top < 0x100u ? 1u : top < 0x10000u ? 2u : top < 0x1000000u ? 3u : 4u;
+    }
+
 private:
     enum class UnsupportedArmClass {
         Generic,
@@ -226,10 +232,8 @@ private:
 
     // Multiplier timing: m = 1-4 by how many top bytes of the multiplier are all 0s or, unless it is an unsigned long multiply,
     // all 1s (GBATEK).
-    static uint32_t MultiplyCycles(uint32_t multiplier, bool is_signed = true) noexcept {
-        const uint32_t top = is_signed ? multiplier ^ static_cast<uint32_t>(static_cast<int32_t>(multiplier) >> 31) : multiplier;
-        return top < 0x100u ? 1u : top < 0x10000u ? 2u : top < 0x1000000u ? 3u : 4u;
-    }
+    // The carry flag a multiplication leaves behind on an ARM7. ARM calls it meaningless; it is a leftover of the adder.
+    EMUGBDS_NEVER_INLINE static bool MultiplyCarry(uint32_t multiplicand, uint32_t multiplier, uint64_t accumulate, bool is_signed, bool is_long) noexcept;
     bool ExecuteThumbInstruction(uint16_t instruction, uint32_t pc, uint32_t fetch_pc);
     bool ExecuteArmPsrTransfer(uint32_t instruction, uint32_t fetch_pc, uint32_t next_pc);
     bool ExecuteArmDataProcessing(uint32_t instruction, uint32_t fetch_pc, uint32_t next_pc);

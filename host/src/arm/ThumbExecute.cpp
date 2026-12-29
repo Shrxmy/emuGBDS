@@ -456,6 +456,9 @@ bool ArmCpu::ExecuteThumbInstruction(uint16_t instruction, uint32_t pc, uint32_t
         const uint32_t result = lhs * rhs;
         cpu_.r[rd] = result;
         SetNZFlags(result);
+        if (!v5_) {
+            SetCFlag(MultiplyCarry(rhs, lhs, 0u, true, false));
+        }
         cpu_.r[15] = next_pc;
         return true;
     }
