@@ -3,26 +3,6 @@
 namespace emugbds::frontend {
 namespace {
 
-constexpr std::array<MemoryRegion, 5> kGbaRegions = {{
-    {"EWRAM", true, 0x02000000u, 0x40000u},
-    {"IWRAM", true, 0x03000000u, 0x8000u},
-    {"Palette", true, 0x05000000u, 0x400u},
-    {"VRAM", true, 0x06000000u, 0x18000u},
-    {"OAM", true, 0x07000000u, 0x400u},
-}};
-
-constexpr std::array<MemoryRegion, 9> kDsRegions = {{
-    {"Main RAM", true, 0x02000000u, 0x400000u},
-    {"ARM7 WRAM", false, 0x03800000u, 0x10000u},
-    {"Palettes", true, 0x05000000u, 0x800u},
-    {"Engine A BG VRAM", true, 0x06000000u, 0x80000u},
-    {"Engine B BG VRAM", true, 0x06200000u, 0x20000u},
-    {"Engine A OBJ VRAM", true, 0x06400000u, 0x40000u},
-    {"Engine B OBJ VRAM", true, 0x06600000u, 0x20000u},
-    {"LCDC VRAM", true, 0x06800000u, 0xA4000u},
-    {"OAM", true, 0x07000000u, 0x800u},
-}};
-
 constexpr int kRealDsGap = 90; // about what the hinge hides, in the screens' own pixels
 
 constexpr std::array<const char*, 5> kLayerNames = {"BG0", "BG1", "BG2", "BG3", "OBJ"};
@@ -76,7 +56,9 @@ void App::DrawUi() {
     DrawPropertiesWindow();
     DrawReportWindow();
     DrawDebugWindow();
+    DrawMemoryWindow();
     DrawNotices();
+    DrawUpdateCard();
     DrawPopups();
     popup_open_ = ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel);
 }
@@ -191,6 +173,10 @@ void App::DrawMenuBar() {
         if (ImGui::MenuItem("Screenshot", HotkeyLabel(Hotkey::Screenshot), false, running && have_frame_)) {
             SaveScreenshot();
         }
+        if (HasSolarSensor()) {
+            ImGui::Separator();
+            DrawSunlight();
+        }
         ImGui::EndMenu();
     }
 
@@ -253,6 +239,7 @@ void App::DrawMenuBar() {
 
     if (ImGui::BeginMenu("Tools")) {
         ImGui::MenuItem("CPU / IO panel", HotkeyLabel(Hotkey::Debug), &show_debug_);
+        ImGui::MenuItem("Memory viewer", nullptr, &show_memory_, running);
         if (ImGui::BeginMenu("Layers")) {
             const auto layer_items = [&](const char* title, uint8_t& hidden) {
                 ImGui::SeparatorText(title);
@@ -275,17 +262,10 @@ void App::DrawMenuBar() {
             ImGui::EndMenu();
         }
         if (ImGui::BeginMenu("Dump memory", running)) {
-            const auto region_items = [&](const auto& regions) {
-                for (const MemoryRegion& region : regions) {
-                    if (ImGui::MenuItem(region.name)) {
-                        DumpMemory(region);
-                    }
+            for (const MemoryRegion& region : MemoryRegions(gba_active)) {
+                if (ImGui::MenuItem(region.name)) {
+                    DumpMemory(region);
                 }
-            };
-            if (gba_active) {
-                region_items(kGbaRegions);
-            } else {
-                region_items(kDsRegions);
             }
             ImGui::EndMenu();
         }
@@ -441,7 +421,9 @@ void App::DrawDebugWindow() {
         ImGui::End();
         return;
     }
-    if (session_) {
+    if (ImGui::CollapsingHeader("Performance monitor")) {
+        DrawMonitor();
+    } else if (session_) {
         ImGui::Text("Frames: %.2f fps, slowest 1%% %.1f fps, longest %.1f ms", frame_stats_.average_fps(), frame_stats_.low_fps(0.01), frame_stats_.worst_ms());
         ImGui::Text("Sound: %llu gaps, %.0f ms queued", static_cast<unsigned long long>(underruns_), audio_level_ * 1000.0);
         ImGui::Separator();
@@ -595,7 +577,7 @@ void App::ShowNotice(std::string text) {
 }
 
 
-// The built-in BIOS lacks the GBA's sound driver, so a game that uses it plays on in silence and nobody knows why.
+// The built-in BIOS lacks the GBA's music player (SWI 20h-24h), so a game that uses it plays on in silence and nobody knows why.
 void App::WarnAboutBiosCalls() {
     if (bios_calls_warned_ || !session_ || session_->kernel().active_mode() != core::EmuMode::GBA || session_->config().gba_bios_path ||
         session_->gba().unsupported_arm_stats().software_interrupt == 0u) {
@@ -632,7 +614,7 @@ void App::DrawAbout() {
     ImGui::TextDisabled("Game Boy Advance and Nintendo DS");
     ImGui::EndGroup();
     ImGui::Spacing();
-    ImGui::TextWrapped("Written from hardware documentation alone. Everything stays on this PC: no accounts, no telemetry.");
+    ImGui::TextWrapped("Written from hardware documentation alone. No accounts, no ads, no telemetry. It goes online only for updates from GitHub, which sees your IP address as any website does. Settings > General turns the checks off.");
     ImGui::SeparatorText("Thanks to");
     SDL_version sdl{};
     SDL_GetVersion(&sdl);

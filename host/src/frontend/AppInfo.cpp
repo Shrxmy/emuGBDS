@@ -207,7 +207,7 @@ void App::DrawReportWindow() {
     }
     if (BeginDialog("Diagnostic report", &show_report_, ImVec2(600.0f, 460.0f))) {
         ImGui::PushTextWrapPos(0.0f);
-        ImGui::TextDisabled("For a bug report. This is all of it: no file names, folders or game data. Nothing is sent anywhere.");
+        ImGui::TextDisabled("For a bug report. This is all of it: your PC, settings and speed, and the size and save chip of the game. No file names, folders or saves. Nothing is sent.");
         ImGui::PopTextWrapPos();
         const float footer = 2.0f * ImGui::GetFrameHeightWithSpacing();
         ImGui::InputTextMultiline("##report", report_.data(), report_.size() + 1u, ImVec2(-1.0f, -footer), ImGuiInputTextFlags_ReadOnly);
@@ -248,6 +248,8 @@ void App::ExportReport() {
 
 // Looks at the files the next game would start with.
 void App::RefreshBios() {
+    using boot::SystemFile;
+    constexpr std::array kinds{SystemFile::GbaBios, SystemFile::DsBios, SystemFile::DsBios, SystemFile::DsFirmware};
     bios_stale_ = false;
     runtime::BootConfig config;
     const std::vector<std::string> problems = ResolvePaths(config);
@@ -259,7 +261,7 @@ void App::RefreshBios() {
         const std::string refused = std::string(kBiosNames[i]) + " not used: ";
         const auto problem = std::find_if(problems.begin(), problems.end(), [&](const std::string& text) { return text.rfind(refused, 0) == 0; });
         if (*paths[i]) {
-            const boot::RomCheck check = boot::CheckBios(**paths[i], i == 0u);
+            const boot::RomCheck check = boot::CheckSystemFile(**paths[i], kinds[i]);
             view.text = !check.error.empty() ? check.error : !check.warning.empty() ? check.warning : "In use: " + (*paths[i])->u8string();
             view.bad = !check.error.empty();
             view.summary = view.bad ? "in use, but blank or of another console" : check.warning.empty() ? "file" : "file, not a known one";

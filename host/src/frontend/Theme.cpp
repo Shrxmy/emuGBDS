@@ -67,6 +67,9 @@ void ApplyTheme(bool light, float scale) {
     colors[ImGuiCol_HeaderActive] = Rgb(accent, 0.45f);
     colors[ImGuiCol_CheckMark] = Rgb(accent);
     colors[ImGuiCol_SliderGrab] = Rgb(accent);
+    colors[ImGuiCol_PlotHistogram] = Rgb(accent, 0.45f); // a progress bar, with text on it
+    colors[ImGuiCol_PlotLines] = Rgb(accent);
+    colors[ImGuiCol_PlotLinesHovered] = text;
     colors[ImGuiCol_SliderGrabActive] = Rgb(accent);
     colors[ImGuiCol_NavCursor] = Rgb(accent);
     colors[ImGuiCol_TextSelectedBg] = Rgb(accent, 0.35f);

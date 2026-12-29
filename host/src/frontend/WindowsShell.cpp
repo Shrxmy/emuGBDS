@@ -10,6 +10,7 @@
 #include <windows.h>
 #include <dwmapi.h>
 #include <ole2.h>
+#include <psapi.h>
 #include <shellapi.h>
 
 #define SDL_MAIN_HANDLED
@@ -217,6 +218,29 @@ CpuClock ReadCpuClock() noexcept {
 }
 
 
+ProcessUsage ReadProcessUsage() noexcept {
+    ProcessUsage usage;
+    usage.processors = static_cast<int>(GetActiveProcessorCount(ALL_PROCESSOR_GROUPS));
+    FILETIME created{};
+    FILETIME ended{};
+    FILETIME kernel{};
+    FILETIME user{};
+    if (GetProcessTimes(GetCurrentProcess(), &created, &ended, &kernel, &user)) {
+        const auto seconds = [](const FILETIME& time) {
+            return static_cast<double>((static_cast<uint64_t>(time.dwHighDateTime) << 32u) | time.dwLowDateTime) / 1e7;
+        };
+        usage.cpu_seconds = seconds(kernel) + seconds(user);
+    }
+    PROCESS_MEMORY_COUNTERS_EX memory{};
+    if (GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&memory), sizeof(memory))) {
+        usage.working_set = memory.WorkingSetSize;
+        usage.peak_working_set = memory.PeakWorkingSetSize;
+        usage.private_bytes = memory.PrivateUsage;
+    }
+    return usage;
+}
+
+
 bool SystemUsesLightTheme() {
     DWORD light = 0u; // dark where Windows has no such setting
     DWORD size = sizeof(light);
@@ -258,6 +282,12 @@ bool ShowInFolder(const std::filesystem::path& path) {
     return reinterpret_cast<INT_PTR>(result) > 32;
 }
 
+
+bool OpenWebPage(const std::string& url) {
+    const std::wstring wide(url.begin(), url.end()); // ASCII
+    return reinterpret_cast<INT_PTR>(ShellExecuteW(nullptr, L"open", wide.c_str(), nullptr, nullptr, SW_SHOWNORMAL)) > 32;
+}
+
 } // namespace emugbds::frontend
 
 #else
@@ -274,10 +304,12 @@ Alarm::~Alarm() = default;
 void Alarm::Set(std::chrono::milliseconds) noexcept {}
 void Alarm::Wait() noexcept { std::this_thread::sleep_for(std::chrono::milliseconds(10)); }
 CpuClock ReadCpuClock() noexcept { return {}; }
+ProcessUsage ReadProcessUsage() noexcept { return {}; }
 bool SystemUsesLightTheme() { return false; }
 bool AnimationsEnabled() { return true; }
 void SetDarkTitleBar(SDL_Window*, bool) {}
 bool ShowInFolder(const std::filesystem::path&) { return false; }
+bool OpenWebPage(const std::string&) { return false; }
 
 } // namespace emugbds::frontend
 

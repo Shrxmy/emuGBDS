@@ -143,10 +143,13 @@ void App::Boot(const runtime::BootConfig& config, const std::vector<std::string>
     std::copy_if(problems.begin(), problems.end(), std::back_inserter(notices), [&](const std::string& problem) {
         return problem.rfind("GBA BIOS", 0) == 0 ? uses_gba_bios : ds_boot || problem.rfind("DS ", 0) != 0;
     });
-    for (const auto& [file, used, gba] : {std::make_tuple(&config.gba_bios_path, uses_gba_bios, true), std::make_tuple(&config.nds_bios7_path, ds_boot, false),
-             std::make_tuple(&config.nds_bios9_path, ds_boot, false), std::make_tuple(&config.nds_firmware_path, ds_boot, false)}) {
+    using boot::SystemFile;
+    for (const auto& [file, used, kind] : {std::make_tuple(&config.gba_bios_path, uses_gba_bios, SystemFile::GbaBios),
+             std::make_tuple(&config.nds_bios7_path, ds_boot, SystemFile::DsBios),
+             std::make_tuple(&config.nds_bios9_path, ds_boot, SystemFile::DsBios),
+             std::make_tuple(&config.nds_firmware_path, ds_boot, SystemFile::DsFirmware)}) {
         if (used && *file) {
-            if (const boot::RomCheck check = boot::CheckBios(**file, gba); !check.error.empty()) {
+            if (const boot::RomCheck check = boot::CheckSystemFile(**file, kind); !check.error.empty()) {
                 notices.push_back(check.error + " Games may not start (Settings > BIOS files).");
             }
         }
@@ -195,6 +198,7 @@ void App::Boot(const runtime::BootConfig& config, const std::vector<std::string>
     previous_touch_ = false;
     became_gba_ = false;
     quit_warned_ = false;
+    rewind_noted_ = false;
     notices_.clear();
     frame_stats_ = {};
     frame_stats_.KeepSeconds(!options_.frame_stats.empty());
@@ -279,6 +283,7 @@ void App::EnterGbaMode() {
     game_key_ = AbsoluteKey(rom);
     slots_stale_ = true;
     vault_stale_ = true;
+    rewind_noted_ = false;
     previous_mask_ = 0u; // the button that picked the game is not pressed in it
     RebuildBindings();
     frame_stats_skip_ = 60u;

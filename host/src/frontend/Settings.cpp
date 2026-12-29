@@ -18,7 +18,7 @@ constexpr size_t kMaxListed = 64u; // recent games read back: eight, and any num
 constexpr int kFarAway = 100000;   // no screen reaches here
 constexpr std::array<const char*, 3> kThemeNames = {"system", "dark", "light"};
 
-constexpr std::array<std::pair<const char*, bool Settings::*>, 11> kFlags = {{
+constexpr std::array<std::pair<const char*, bool Settings::*>, 14> kFlags = {{
     {"ds_swap", &Settings::ds_swap},
     {"integer_scaling", &Settings::integer_scaling},
     {"fast_forward_toggles", &Settings::fast_forward_toggles},
@@ -30,6 +30,9 @@ constexpr std::array<std::pair<const char*, bool Settings::*>, 11> kFlags = {{
     {"show_status_bar", &Settings::show_status_bar},
     {"show_fps", &Settings::show_fps},
     {"show_frame_times", &Settings::show_frame_times},
+    {"update_check", &Settings::update_check},
+    {"update_prereleases", &Settings::update_prereleases},
+    {"update_download", &Settings::update_download},
 }};
 
 template <typename T>
@@ -245,6 +248,20 @@ bool Settings::Load(const std::filesystem::path& path, std::string& error, bool*
             ReadNumber(value, core::kMinVaultSize, core::kMaxVaultSize, vault_size);
         } else if (key == "volume") {
             ReadNumber(value, 0, 100, volume);
+        } else if (key == "sunlight") {
+            ReadNumber(value, 0, 100, sunlight);
+        } else if (key == "update_days") {
+            int days = 0;
+            ReadNumber(value, 1, 30, days);
+            if (std::find(kUpdateDays.begin(), kUpdateDays.end(), days) != kUpdateDays.end()) {
+                update_days = days;
+            }
+        } else if (key == "update_checked") {
+            ReadNumber<int64_t>(value, 0, int64_t{1} << 40, update_checked);
+        } else if (key == "update_seen") {
+            ReadNumber<int64_t>(value, 0, int64_t{1} << 40, update_seen);
+        } else if (key == "update_skip") {
+            update_skip = value;
         } else if (key == "theme") {
             const auto name = std::find(kThemeNames.begin(), kThemeNames.end(), value);
             if (name != kThemeNames.end()) {
@@ -300,7 +317,12 @@ bool Settings::Save(const std::filesystem::path& path, std::string& error) const
            << "ds_gap=" << ds_gap << "\n"
            << "fast_forward_speed=" << fast_forward_speed << "\n"
            << "volume=" << volume << "\n"
+           << "sunlight=" << sunlight << "\n"
            << "vault_size=" << vault_size << "\n"
+           << "update_days=" << update_days << "\n"
+           << "update_checked=" << update_checked << "\n"
+           << "update_seen=" << update_seen << "\n"
+           << "update_skip=" << update_skip << "\n"
            << "theme=" << kThemeNames[static_cast<size_t>(theme)] << "\n";
     if (window_position) {
         output << "window_position=" << window_position->first << "," << window_position->second << "\n";

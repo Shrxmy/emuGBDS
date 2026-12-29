@@ -12,6 +12,8 @@
 //   AppInfo.cpp      game properties, the diagnostic report
 //   AppStart.cpp     the start page
 //   AppSettings.cpp  the Settings window
+//   AppUpdate.cpp    looking for a new version, the notification about it
+//   AppDebug.cpp     performance monitor, memory viewer
 //   AppUi.cpp        menus, status bar, debug panel, dialogs, messages
 
 #include "App.h"
@@ -19,6 +21,7 @@
 #include "FileBrowser.h"
 #include "Theme.h"
 #include "WindowsShell.h"
+#include "../update/BuiltIn.h"
 #include "emugbds/core/SaveFile.h"
 #include "emugbds/core/SaveVault.h"
 #include "emugbds/frontend/FrameStats.h"
@@ -27,6 +30,7 @@
 #include "emugbds/frontend/Settings.h"
 #include "emugbds/frontend/Text.h"
 #include "emugbds/ingba/Backup.h"
+#include "emugbds/update/Update.h"
 
 #include "imgui.h"
 #include "imgui_impl_opengl3.h"
@@ -75,7 +79,7 @@ constexpr auto kFrameLate = std::chrono::milliseconds(25); // longer than any fr
 constexpr int kMostCovered = 20; // frames the game plays on, about a third of a second, while the window is stuck
 constexpr int kLogoPixels = 128;
 constexpr const char* kTimeFormat = "%Y-%m-%d %H:%M";
-constexpr const char* kTitle = "emuGBDS " EMUGBDS_VERSION;
+constexpr const char* kTitle = "emuGBDS " EMUGBDS_VERSION EMUGBDS_UPDATE_TEST_MARK;
 
 struct MemoryRegion {
     const char* name;
@@ -83,6 +87,8 @@ struct MemoryRegion {
     uint32_t base;
     uint32_t size;
 };
+
+const std::vector<MemoryRegion>& MemoryRegions(bool gba);
 
 struct SaveChip {
     const char* name;
@@ -137,7 +143,15 @@ private:
 #endif
     enum class Browse { Rom, GbaBios, Bios7, Bios9, Firmware, Slot1, Slot2 };
     enum class Page { General, Video, Sound, Controls, Saves, Ds, Bios, Game }; // of the Settings window
-    enum class SlotAction { Overwrite, Rename, Delete };                 // that a dialog asks about
+    enum class SlotAction { Overwrite, Rename, Delete, LoadLegacy };                 // that a dialog asks about
+    enum class UpdateStage { Idle, Checking, Available, Downloading, Ready, Installing };
+    struct UpdateWork { // shared with the thread that does it
+        update::Progress progress;
+        update::CheckResult check;
+        bool downloaded = false;
+        std::string error;
+        std::atomic<bool> finished = false; // the last thing the thread sets
+    };
     enum class ErrorAction { None, BiosSettings, SaveBackups };           // a button besides OK
     struct Chord { // a keyboard shortcut
         SDL_Scancode key = SDL_SCANCODE_UNKNOWN;
@@ -173,12 +187,13 @@ private:
     };
 
     // The window's thread owns everything here and holds game_mutex_, except while one of these exists: around calls
-    // into Windows and the graphics driver that may not come back for a while. Inside, touch only what CoverStalls
-    // does not: the window, OpenGL, ImGui and the picture already copied.
+    // into Windows and the graphics driver that may not come back for a while, and around the sleep between frames,
+    // which a busy PC can end late. Inside, touch only what CoverStalls does not: the window, OpenGL, ImGui and the
+    // picture already copied.
     class Away {
     public:
-        explicit Away(App& app) : app_(app) {
-            app_.away_since_ = Clock::now().time_since_epoch().count();
+        explicit Away(App& app, Clock::time_point since = Clock::now()) : app_(app) {
+            app_.away_since_ = since.time_since_epoch().count();
             app_.game_lock_.unlock();
         }
         ~Away() {
@@ -240,7 +255,7 @@ private:
     // The running game's save states: states/<game>-<id>.state next to the executable is slot 1
     // (F5 / F7), see SaveSlots.h for the others.
     void SaveGameState(int slot);
-    void LoadGameState(int slot);
+    void LoadGameState(int slot, bool allow_legacy = false);
     std::filesystem::path StatePath() const;
     bool DsSession() const; // also once its Slot-2 game runs in GBA mode
     void EnterGbaMode();
@@ -279,6 +294,10 @@ private:
     void SetPaused(bool paused);
     void SwapScreens();
     void SendInput();
+    bool HasSolarSensor() const { return session_ && session_->kernel().active_mode() == core::EmuMode::GBA && session_->gba().HasSolarSensor(); }
+    bool HasMotionSensor() const { return session_ && session_->kernel().active_mode() == core::EmuMode::GBA && session_->gba().HasMotionSensor(); }
+    void ReadMotion(runtime::InputSnapshot& input); // for GBA cartridges that feel how the console is held
+    void DrawSunlight(); // in the Game menu of a game that has the sensor, and in the settings
     // The sound device is only open while a game runs: an open one costs CPU time even when silent.
     void OpenAudio();
     void CloseAudio();
@@ -369,6 +388,18 @@ private:
     void DrawDsPage();
     void DrawBiosPage();
     void DrawGamePage();
+    // Updates. The network and the unpacking happen on a thread that shares nothing but an UpdateWork, and is
+    // left behind when the window closes.
+    std::filesystem::path InstallFolder() const;
+    void TickUpdates();
+    void CheckForUpdates(bool by_hand);
+    void DownloadUpdate(bool by_hand);
+    void FinishUpdateWork();
+    void StopUpdateWork();
+    void InstallUpdate();
+    void DrawUpdateButtons(bool card);
+    void DrawUpdateCard();
+    void DrawUpdateSettings();
     void DrawBindings(Bindings& keys, Bindings& pad, bool for_game);
     // Save Vault: the previous versions of one game's battery save.
     void OpenVault(const std::filesystem::path& rom);
@@ -387,6 +418,12 @@ private:
     void AskAboutSlot(SlotAction action, int number);
     void DrawSlotPopup();
     void DrawDebugWindow();
+    void DrawMonitor();
+    static std::string PowerText(SDL_PowerState state, int percent);
+    void DrawMemoryWindow();
+    bool GoToMemory(const std::string& text); // hexadecimal
+    std::string MemoryRow(const MemoryRegion& region, uint32_t row) const;
+    std::optional<uint8_t> ReadMemory(const MemoryRegion& region, uint32_t offset) const; // empty: outside, or nothing mapped
     void DrawPopups();
     std::string SaveStatus() const;
     void ShowStatus(std::string text);
@@ -472,6 +509,7 @@ private:
 
     bool quit_ = false;
     bool quit_warned_ = false;  // said that a save cannot be written: the next try to leave succeeds
+    bool rewind_noted_ = false; // told once per game that a state brought back an older in-game save
     bool save_trouble_ = false; // KeepSaves had to rescue something
     bool ask_quit_ = false;
     bool resume_after_ask_ = false;
@@ -492,9 +530,29 @@ private:
     uint32_t previous_touch_x_ = 0u;
     uint32_t previous_touch_y_ = 0u;
 
+    update::Source update_source_ = update::BuiltInSource();
+    UpdateStage update_stage_ = UpdateStage::Idle;
+    std::shared_ptr<UpdateWork> update_work_; // null: nothing under way
+    update::CheckResult update_;              // the version found
+    std::string update_message_;              // how the last look or download went, for the Settings window
+    bool update_failed_ = false;              // what it says is a problem
+    bool update_by_hand_ = false;             // the player asked for what is under way
+    bool update_looked_ = false;              // by itself, since the start
+    bool update_card_ = false;                // the notification is up
+    bool update_restart_ = false;             // install as soon as it is downloaded
+    core::FileLock update_lock_;              // held while a new version starts for the first time
+
     bool show_settings_ = false;
     Page settings_page_ = Page::General;
     bool show_debug_ = false;
+    UsageMonitor monitor_;
+    std::string power_;
+    bool show_memory_ = false;
+    std::array<size_t, 2> memory_region_{};    // in MemoryRegions: GBA, DS
+    std::array<char, 16> memory_address_{};    // as typed
+    bool memory_bad_address_ = false;
+    std::optional<uint32_t> memory_marked_;    // the row with this address
+    std::optional<uint32_t> memory_scroll_;    // to this row, once
     int capture_button_ = -1;
     int capture_pad_button_ = -1;
     int capture_hotkey_ = -1;

@@ -6,6 +6,7 @@
 #include "emugbds/frontend/LogFile.h"
 #include "emugbds/frontend/Session.h"
 #include "emugbds/frontend/Text.h"
+#include "emugbds/frontend/UsageMonitor.h"
 
 #include <sstream>
 
@@ -284,21 +285,49 @@ void TestFileChecks(TestContext& t) {
         return problem.rfind("GBA", 0) == 0; }), "a good one stays");
 
     // Of the right size, but is it the right file?
-    t.Expect(boot::CheckBios(bios, true).error.find("blank") != std::string::npos && boot::CheckBios(bios, false).error.find("blank") != std::string::npos,
+    t.Expect(boot::CheckSystemFile(bios, boot::SystemFile::GbaBios).error.find("blank") != std::string::npos && boot::CheckSystemFile(bios, boot::SystemFile::DsBios).error.find("blank") != std::string::npos,
         "a blank BIOS file is an error");
-    t.Expect(!boot::CheckBios(dir / "none.bin", true).error.empty(), "so is a missing one");
+    t.Expect(!boot::CheckSystemFile(dir / "none.bin", boot::SystemFile::GbaBios).error.empty(), "so is a missing one");
     std::vector<uint8_t> image(0x4000u);
     WriteLe32(image, 0x100u, 0xBAAE187Fu); // the words' sum is all that is looked at
     WriteFile(bios, image);
-    t.Expect(boot::CheckBios(bios, true).error.empty() && boot::CheckBios(bios, true).warning.empty(), "a GBA BIOS is known by its checksum");
-    t.Expect(boot::CheckBios(bios, false).error.find("BIOS of a GBA") != std::string::npos, "and does not pass for a DS one");
+    t.Expect(boot::CheckSystemFile(bios, boot::SystemFile::GbaBios).error.empty() && boot::CheckSystemFile(bios, boot::SystemFile::GbaBios).warning.empty(), "a GBA BIOS is known by its checksum");
+    t.Expect(boot::CheckSystemFile(bios, boot::SystemFile::DsBios).error.find("BIOS of a GBA") != std::string::npos, "and does not pass for a DS one");
     WriteLe32(image, 0x3F0Cu, 1u); // as a DS has it in GBA mode
     WriteFile(bios, image);
-    t.Expect(boot::CheckBios(bios, true).warning.empty(), "the DS's own GBA BIOS is fine as well");
+    t.Expect(boot::CheckSystemFile(bios, boot::SystemFile::GbaBios).warning.empty(), "the DS's own GBA BIOS is fine as well");
     WriteLe32(image, 0x3F0Cu, 2u);
     WriteFile(bios, image);
-    t.Expect(boot::CheckBios(bios, true).error.empty() && !boot::CheckBios(bios, true).warning.empty() && boot::CheckBios(bios, false).error.empty(),
+    t.Expect(boot::CheckSystemFile(bios, boot::SystemFile::GbaBios).error.empty() && !boot::CheckSystemFile(bios, boot::SystemFile::GbaBios).warning.empty() && boot::CheckSystemFile(bios, boot::SystemFile::DsBios).error.empty(),
         "another BIOS may be used, with a word about it");
+
+    // Too large to be what they say they are: refused by their size alone, before memory is taken for them.
+    const auto huge = dir / "huge";
+    const auto sized = [&](uint64_t size) {
+        WriteFile(huge, {1u});
+        std::filesystem::resize_file(huge, size);
+        return huge;
+    };
+    std::string error;
+    std::vector<uint8_t> bytes;
+    t.Expect(core::ReadWholeFile(sized(1000u), bytes, error, 1u, 1000u) && !core::ReadWholeFile(sized(1001u), bytes, error, 1u, 1000u) &&
+        error.find("too large") != std::string::npos && bytes.size() == 1000u, "a size limit counts the last byte");
+    t.Expect(boot::CheckSystemFile(sized(262144u), boot::SystemFile::DsFirmware).error.empty() &&
+        boot::CheckSystemFile(huge, boot::SystemFile::DsBios).error.find("too large") != std::string::npos,
+        "a 256 KiB DS firmware fits the firmware slot only");
+    t.Expect(boot::CheckSystemFile(sized(core::kMaxFirmwareSize), boot::SystemFile::DsFirmware).error.empty() &&
+        boot::CheckSystemFile(sized(core::kMaxFirmwareSize + 1u), boot::SystemFile::DsFirmware).error.find("too large") != std::string::npos,
+        "the frontend enforces the firmware loader's upper limit");
+    t.Expect(boot::CheckSystemFile(sized(core::kMaxBiosSize + 1u), boot::SystemFile::GbaBios).error.find("too large") != std::string::npos, "a BIOS file is not that large");
+    inds::MemoryBus bus;
+    t.Expect(!bus.LoadBios7(huge, error) && !bus.LoadBios9(huge, error) && !bus.LoadFirmware(sized(core::kMaxFirmwareSize + 1u), error) &&
+        error.find("too large") != std::string::npos, "nor when it is loaded, nor is a firmware file");
+    sized(core::kMaxSaveSize + 1u);
+    inds::Backup card;
+    ingba::Backup cartridge;
+    t.Expect(!card.Load(huge, error) && !cartridge.Load(ingba::BackupType::Flash128K, huge, error) && error.find("larger") != std::string::npos, "nor a save");
+    std::vector<uint8_t> state;
+    t.Expect(!frontend::ReadSlotState(sized(0x4000001u), state, error) && state.empty(), "nor a save state");
 }
 
 void TestFrameStats(TestContext& t) {
@@ -332,13 +361,42 @@ void TestFrameStats(TestContext& t) {
         clock += i == 20 ? 5.0 : 0.0; // paused
         clock += i == 3 ? 0.25 : 0.125;
         parts.emulate = i == 3 ? 8.0 : 0.0;
-        timed.Add(i == 3 ? 250.0 : 125.0, parts, clock);
+        timed.Add(i == 3 ? 250.0 : 125.0, parts, clock, i < 3 ? 0u : i < 20 ? 2u : 3u);
     }
     const auto& seconds = timed.seconds();
+    t.Expect(seconds.size() == 4u && seconds[0].underruns_total == 2u && seconds[1].underruns_total == 2u &&
+        seconds[2].underruns_total == 2u && seconds[3].underruns_total == 3u, "each interval captures the latest sound gap count");
     t.Expect(seconds.size() == 4u && seconds[0].begin == 100.0 && seconds[0].end == 101.0 && seconds[1].begin == 101.0 && seconds[2].end == 102.625 &&
         seconds[3].begin == 107.625, "seconds follow each other, and a pause is in none");
     t.Expect(seconds[0].frames == 7u && seconds[0].worst_ms == 250.0 && seconds[1].worst_ms == 125.0 && seconds[0].sum.Per(seconds[0].frames).emulate == 8.0 / 7.0,
         "each with its own frames and parts");
+}
+
+void TestUsageMonitor(TestContext& t) {
+    using emugbds::frontend::ProcessUsage;
+    using emugbds::frontend::UsageMonitor;
+    constexpr uint64_t kMib = 1024u * 1024u;
+    UsageMonitor monitor;
+    t.Expect(monitor.Due(5.0), "the first reading is due at once");
+    monitor.Add({10.0, 8, 50u * kMib, 60u * kMib, 40u * kMib}, 5.0);
+    t.Expect(!monitor.cpu_share() && !monitor.Due(5.9) && monitor.Due(6.0), "one reading says nothing about the CPU, and the next is a second away");
+    monitor.Add({12.0, 8, 51u * kMib, 60u * kMib, 41u * kMib}, 6.0);
+    t.Expect(monitor.cpu_share() && std::abs(*monitor.cpu_share() - 0.25) < 1e-9, "two of eight processors busy are 25%");
+    monitor.Add({100.0, 8, 51u * kMib, 60u * kMib, 41u * kMib}, 7.0);
+    t.Expect(monitor.cpu_share() == 1.0, "never more than all of them");
+    for (int i = 0; i < 500; ++i) {
+        monitor.Add({100.0, 8, static_cast<uint64_t>(i) * kMib, 600u * kMib, kMib}, 8.0 + i);
+    }
+    t.Expect(monitor.working_set().size() == UsageMonitor::kHistory && monitor.private_bytes().size() == UsageMonitor::kHistory &&
+        monitor.working_set().front() == 380.0f && monitor.working_set().back() == 499.0f, "the history keeps only the newest readings, in order");
+    monitor.Add({900.0, 8, 7u * kMib, 600u * kMib, kMib}, 1000.0);
+    t.Expect(!monitor.cpu_share() && monitor.working_set() == std::vector<float>{7.0f}, "after a while unseen it starts over");
+    monitor.Add({}, 1001.0);
+    monitor.Add({}, 1002.0);
+    t.Expect(!monitor.cpu_share() && !monitor.usage().working_set && monitor.working_set().size() == 1u, "what the system does not tell stays unknown, not zero");
+    monitor.Add({1.0, 0, {}, {}, {}}, 1003.0);
+    monitor.Add({2.0, 0, {}, {}, {}}, 1004.0);
+    t.Expect(!monitor.cpu_share(), "nor is anything divided by an unknown number of processors");
 }
 
 void TestLogFile(TestContext& t) {
@@ -374,7 +432,7 @@ void TestFrontendSettings(TestContext& t) {
 
     Settings missing;
     t.Expect(missing.Load(path, error), "a missing settings file loads");
-    t.Expect(missing.gba_scale == 3 && missing.ds_scale == 2 && missing.keys[0] == "Z" && missing.keys[3] == "Return",
+    t.Expect(missing.gba_scale == 3 && missing.ds_scale == 2 && missing.keys[0] == "Z" && missing.keys[3] == "Return" && missing.sunlight == 0,
         "a missing settings file keeps the defaults");
 
     Settings settings;
@@ -397,6 +455,7 @@ void TestFrontendSettings(TestContext& t) {
     settings.pad[0] = "a";
     settings.volume = 35;
     settings.muted = true;
+    settings.sunlight = 65;
     settings.pause_on_focus_loss = true;
     settings.slot2_carts["D:/roms/dp.nds"] = "D:/roms/emerald.gba";
     settings.theme = emugbds::frontend::Theme::Light;
@@ -430,7 +489,7 @@ void TestFrontendSettings(TestContext& t) {
         reloaded.recent_roms == settings.recent_roms && reloaded.ds_scale == 4 &&
         reloaded.ds_layout == DsLayout::Horizontal && reloaded.fast_forward_speed == 0 &&
         reloaded.gba_via_ds_firmware && reloaded.keys == settings.keys && reloaded.pad == settings.pad &&
-        reloaded.volume == 35 && reloaded.muted && reloaded.pause_on_focus_loss &&
+        reloaded.volume == 35 && reloaded.muted && reloaded.sunlight == 65 && reloaded.pause_on_focus_loss &&
         reloaded.slot2_carts == settings.slot2_carts && reloaded.theme == emugbds::frontend::Theme::Light && reloaded.pinned_roms == settings.pinned_roms &&
         reloaded.playtime == settings.playtime && reloaded.window_position == settings.window_position && reloaded.ds_gap == 90 &&
         reloaded.ds_swap && reloaded.integer_scaling && reloaded.vault_size == 12 && reloaded.hotkeys == settings.hotkeys && !reloaded.show_status_bar &&
@@ -446,7 +505,7 @@ void TestFrontendSettings(TestContext& t) {
 
     {
         std::ofstream edited(path, std::ios::trunc);
-        edited << "gba_scale=99\nds_scale=x\nds_layout=diagonal\nfast_forward_speed=-1\nkey.A=\n"
+        edited << "gba_scale=99\nsunlight=101\nds_scale=x\nds_layout=diagonal\nfast_forward_speed=-1\nkey.A=\n"
                << "not a setting\n# key.B=W\nkey.B=Q\r\nkey.Nope=Z\n"
                << "game.scale=x.gba|9\ngame.volume=x.gba|loud\ngame.muted=|1\ngame.scale=x.gba\ngame.nope=x.gba|1\n"
                << "game.ds_layout=x.gba|diagonal\n";
@@ -454,10 +513,27 @@ void TestFrontendSettings(TestContext& t) {
     Settings hand_edited;
     t.Expect(hand_edited.Load(path, error), "a hand-edited settings file loads");
     t.Expect(hand_edited.gba_scale == 3 && hand_edited.ds_scale == 2 && hand_edited.ds_layout == DsLayout::Vertical &&
-        hand_edited.fast_forward_speed == 4 && hand_edited.keys[0] == "Z",
+        hand_edited.fast_forward_speed == 4 && hand_edited.sunlight == 0 && hand_edited.keys[0] == "Z",
         "out-of-range, malformed, and empty values keep the defaults");
     t.Expect(hand_edited.keys[1] == "Q", "a CRLF line still sets its key");
     t.Expect(hand_edited.games.empty(), "malformed settings of one game are ignored");
+
+    // Updates: what a file from before has nothing about, what comes back, and what is not believed.
+    Settings updates;
+    t.Expect(updates.update_check && !updates.update_prereleases && !updates.update_download && updates.update_days == 1 && updates.update_checked == 0 && updates.update_seen == 0,
+        "updates: looked for daily, stable ones only, and never fetched unasked");
+    updates.update_check = false;
+    updates.update_prereleases = updates.update_download = true;
+    updates.update_days = 7;
+    updates.update_checked = 1234567890;
+    updates.update_skip = "0.6.1";
+    updates.update_seen = 1234567891;
+    Settings updates_back;
+    t.Expect(updates.Save(path, error) && updates_back.Load(path, error) && !updates_back.update_check && updates_back.update_prereleases && updates_back.update_download &&
+        updates_back.update_days == 7 && updates_back.update_checked == 1234567890 && updates_back.update_skip == "0.6.1" && updates_back.update_seen == 1234567891, "the update settings come back");
+    WriteFile(path, {'u', 'p', 'd', 'a', 't', 'e', '_', 'd', 'a', 'y', 's', '=', '0', '\n'});
+    updates_back = {};
+    t.Expect(updates_back.Load(path, error) && updates_back.update_days == 1, "an interval that is not offered is ignored");
 
     // Pinned games are never pushed out of the list, and a list of only pinned games still takes a new one.
     Settings pins;
@@ -573,6 +649,7 @@ std::vector<NamedTest> FrontendTests() {
         {"save_write_failure", &TestSaveWriteFailure},
         {"file_checks", &TestFileChecks},
         {"frame_stats", &TestFrameStats},
+        {"usage_monitor", &TestUsageMonitor},
         {"log_file", &TestLogFile},
         {"rom_image", &TestRomImage},
     };

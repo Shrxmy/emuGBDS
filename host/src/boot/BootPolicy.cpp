@@ -87,6 +87,10 @@ RomCheck CheckRom(const std::filesystem::path& rom, bool nds) {
         check.error = "Cannot open " + rom.u8string() + ". Check that the file is still there and may be read.";
         return check;
     }
+    if (size > core::kMaxRomSize) {
+        check.error = name + " is too large to be a ROM (" + std::to_string(size) + " bytes). The largest cartridges have 512 MiB.";
+        return check;
+    }
     std::array<char, 6> magic{};
     input.read(magic.data(), magic.size());
     const std::string_view start(magic.data(), magic.size());
@@ -131,12 +135,14 @@ RomCheck CheckRom(const std::filesystem::path& rom, bool nds) {
 }
 
 
-RomCheck CheckBios(const std::filesystem::path& file, bool gba) {
+RomCheck CheckSystemFile(const std::filesystem::path& file, SystemFile kind) {
+    const bool gba = kind == SystemFile::GbaBios;
+    const size_t limit = kind == SystemFile::DsFirmware ? core::kMaxFirmwareSize : core::kMaxBiosSize;
     // GBATEK, SWI 0Dh: the sum of all words of the BIOS, on a GBA and on a DS in GBA mode.
     constexpr uint32_t kGbaSum = 0xBAAE187Fu;
     RomCheck check;
     std::vector<uint8_t> bytes;
-    if (!core::ReadWholeFile(file, bytes, check.error, sizeof(uint32_t))) {
+    if (!core::ReadWholeFile(file, bytes, check.error, sizeof(uint32_t), limit)) {
         return check;
     }
     const std::string name = file.filename().u8string();

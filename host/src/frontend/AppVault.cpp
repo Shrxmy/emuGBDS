@@ -104,7 +104,7 @@ void App::DrawVaultWindow() {
     }
     ImGui::PushTextWrapPos(0.0f);
     ImGui::Text("%s", vault_rom_.stem().u8string().c_str());
-    ImGui::TextDisabled("Copies of the save the game itself writes, made when you play on. Save states (%s) are something else and are not touched here.",
+    ImGui::TextDisabled("Copies of the save the game itself writes, made when you play on. Save states (%s) are not touched here.",
         *HotkeyLabel(Hotkey::States) != '\0' ? HotkeyLabel(Hotkey::States) : "Game menu");
     ImGui::Spacing();
     ImGui::Text("Current save: %s", vault_now_.c_str());

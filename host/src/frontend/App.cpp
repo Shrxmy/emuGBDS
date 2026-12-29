@@ -9,6 +9,10 @@
 namespace emugbds::frontend {
 
 bool App::Run(uint64_t& executed_frames, std::string& error) {
+    const update::Start start = update::BeginStart(update_source_, InstallFolder(), options_.after_update, update_lock_);
+    if (start.leave) {
+        return true;
+    }
     if (!InitSdl(error)) {
         ShutdownSdl();
         return false;
@@ -22,6 +26,11 @@ bool App::Run(uint64_t& executed_frames, std::string& error) {
         SDL_ShowWindow(window_);
     }
     awake_until_ = Clock::now() + kAwakeTime;
+    if (!start.notice.empty()) {
+        ShowNotice(start.notice);
+        settings_.update_skip = start.failed_version.empty() ? settings_.update_skip : start.failed_version;
+    }
+    bool new_version = start.first;
     if (options_.has_rom) {
         runtime::BootConfig config = options_.boot;
         const std::vector<std::string> problems = ResolvePaths(config);
@@ -33,9 +42,14 @@ bool App::Run(uint64_t& executed_frames, std::string& error) {
         while (!quit_) {
             WaitWhileIdle();
             Frame();
+            if (new_version && update::FinishStart(InstallFolder(), update_lock_)) { // it draws, so it stays
+                new_version = false;
+                ShowStatus(std::string("Updated to ") + kTitle);
+            }
         }
     } while (!MayQuit());
 
+    StopUpdateWork();
     executed_frames = executed_frames_;
     if (!fullscreen_ && (SDL_GetWindowFlags(window_) & (SDL_WINDOW_MINIMIZED | SDL_WINDOW_MAXIMIZED)) == 0u) {
         SDL_GetWindowPosition(window_, &windowed_.x, &windowed_.y);
@@ -58,7 +72,8 @@ bool App::Run(uint64_t& executed_frames, std::string& error) {
         std::ostringstream seconds;
         for (const FrameStats::Second& second : frame_stats_.seconds()) {
             seconds << (seconds.tellp() > 0 ? ", " : "") << "{\"begin\": " << std::to_string(second.begin) << ", \"end\": " << std::to_string(second.end)
-                << ", \"frames\": " << second.frames << ", \"worst_ms\": " << second.worst_ms << ", \"average_ms\": " << parts(second.sum.Per(second.frames)) << "}";
+                << ", \"frames\": " << second.frames << ", \"audio_underruns_total\": " << second.underruns_total
+                << ", \"worst_ms\": " << second.worst_ms << ", \"average_ms\": " << parts(second.sum.Per(second.frames)) << "}";
         }
         const GLubyte* renderer = glGetString(GL_RENDERER);
         std::ofstream(options_.frame_stats) << "{\"frames\": " << frame_stats_.frames() << ", \"average_fps\": " << frame_stats_.average_fps()
@@ -117,6 +132,7 @@ void App::Frame() {
     if (SecondsSince(look_time_) > 1.0) {
         CheckLook();
     }
+    TickUpdates();
     const bool hidden = Hidden();
     if (!hidden) {
         ImGui_ImplOpenGL3_NewFrame();
@@ -189,7 +205,7 @@ void App::Frame() {
         played_ += std::min(1.0, std::chrono::duration<double>(now - frame_begin).count());
     }
     if (even && last_frame_ != Clock::time_point{}) {
-        const double ratio = std::chrono::duration<double>(now - last_frame_) / (frame_time_ * static_cast<double>(1u + covered));
+        const double ratio = std::chrono::duration<double>(now - last_frame_) / (frame_time_ * static_cast<double>(1u + covered_ - covered_before));
         frame_ratio_ += (std::clamp(ratio, 0.5, 1.4) - frame_ratio_) * 0.05;
         using Milliseconds = std::chrono::duration<double, std::milli>;
         parts_.ui = Milliseconds(emulate_begin - frame_begin).count();
@@ -200,7 +216,7 @@ void App::Frame() {
             --frame_stats_skip_;
         } else {
             const double length = Milliseconds(now - last_frame_).count();
-            frame_stats_.Add(length, parts_, std::chrono::duration<double>(now.time_since_epoch()).count());
+            frame_stats_.Add(length, parts_, std::chrono::duration<double>(now.time_since_epoch()).count(), underruns_);
             frame_sum_ += length;
             frame_longest_ = std::max(frame_longest_, length);
             ++frame_count_;
@@ -235,6 +251,7 @@ void App::WaitWhileIdle() {
         wake_at(status_.empty() ? 0.0 : kStatusSeconds - SecondsSince(status_time_));
         wake_at(fullscreen_ ? kPointerSeconds - SecondsSince(mouse_time_) : 0.0);
         wake_at(ImGui::GetIO().WantTextInput ? 0.1 : 0.0); // the text cursor blinks
+        wake_at(update_work_ ? 0.1 : 0.0); // its progress
     }
     if (SDL_NumJoysticks() == 0) {
         SDL_WaitEventTimeout(nullptr, static_cast<int>(seconds * 1000.0));

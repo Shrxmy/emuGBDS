@@ -32,6 +32,7 @@
 #include <functional>
 #include <iostream>
 #include <iterator>
+#include <map>
 #include <system_error>
 #include <thread>
 #include <unordered_map>
@@ -629,9 +630,9 @@ void PropertiesAndReport(const fs::path& gba, const fs::path& nds) {
     Expect(app.show_report_ && ui.Find("About emuGBDS", "Close") == nullptr, "About leads to it");
     app.settings_ = {};
 
-    // The built-in BIOS lacks the sound driver: said once.
+    // The built-in BIOS lacks the music player: said once.
     std::vector<uint8_t> music = Bytes(gba);
-    const std::array<uint32_t, 2> code = {0xEF1C0000u, 0xEAFFFFFDu}; // SWI 1Ch (SoundDriverMain), for ever
+    const std::array<uint32_t, 2> code = {0xEF200000u, 0xEAFFFFFDu}; // SWI 20h (the first of its functions), for ever
     std::memcpy(music.data(), code.data(), sizeof(code));
     Write(folder / "music.gba", music);
     ui.Drop(folder / "music.gba");
@@ -643,6 +644,173 @@ void PropertiesAndReport(const fs::path& gba, const fs::path& nds) {
     ui.Frames(2);
     Expect(app.notices_.empty(), "once");
     app.CloseGame();
+    app.settings_ = {};
+}
+
+std::vector<std::pair<std::string, std::vector<uint8_t>>> AllFiles() {
+    std::vector<std::pair<std::string, std::vector<uint8_t>>> files;
+    for (const auto& entry : fs::recursive_directory_iterator(g_home.parent_path())) {
+        if (entry.is_regular_file() && entry.path().extension() != ".lock") { // a held one cannot be read
+            files.emplace_back(entry.path().u8string(), Bytes(entry.path()));
+        }
+    }
+    std::sort(files.begin(), files.end());
+    return files;
+}
+
+void PerformanceMonitor(const fs::path& gba) {
+    Ui ui;
+    App& app = ui.app;
+    app.options_.uncapped = false; // real speed, for real numbers
+    ui.Drop(gba);
+    app.frame_stats_skip_ = 0u;
+    ui.Room();
+    ui.Press(SDL_SCANCODE_F1);
+    ui.Frames(70);
+    Expect(ui.Find("CPU / IO", "Performance monitor") != nullptr && app.monitor_.working_set().empty(), "the monitor starts closed, and closed it measures nothing");
+    const auto files = AllFiles();
+    ui.Click("CPU / IO", "Performance monitor");
+    Expect(app.monitor_.working_set().size() == 1u && !app.monitor_.cpu_share(), "opening it takes one reading");
+    ui.Frames(135);
+    const size_t readings = app.monitor_.working_set().size();
+    Expect(readings >= 2u && readings <= 6u, "then about one a second, not one a frame: " + std::to_string(readings));
+#ifdef _WIN32
+    PROCESS_MEMORY_COUNTERS_EX memory{};
+    GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&memory), sizeof(memory));
+    const ProcessUsage usage = app.monitor_.usage();
+    const auto close_to = [](const std::optional<uint64_t>& ours, uint64_t windows) {
+        return ours && std::abs(static_cast<double>(*ours) - static_cast<double>(windows)) < 64.0 * 1024.0 * 1024.0;
+    };
+    Expect(close_to(usage.working_set, memory.WorkingSetSize) && close_to(usage.private_bytes, memory.PrivateUsage) &&
+        close_to(usage.peak_working_set, memory.PeakWorkingSetSize) && *usage.peak_working_set >= *usage.working_set, "the memory is what Windows says");
+    Expect(app.monitor_.cpu_share() && *app.monitor_.cpu_share() > 0.0 && usage.processors >= 1, "and the CPU share is measured");
+#endif
+    Expect(!app.power_.empty(), "power says something, also where there is no battery");
+    app.status_.clear();
+    ui.Shot("performance-monitor");
+    app.settings_.theme = Theme::Light;
+    app.ApplyLook();
+    ui.Frames(2);
+    ui.Shot("performance-monitor-light");
+    app.settings_.theme = Theme::System;
+    app.ApplyLook();
+    ui.Click("CPU / IO", "Performance monitor");
+    const size_t kept = app.monitor_.working_set().size();
+    ui.Frames(70);
+    Expect(app.monitor_.working_set().size() == kept, "closed again, it stops");
+    ui.Click("CPU / IO", "Performance monitor");
+    ui.Press(SDL_SCANCODE_F1);
+    ui.Frames(1);
+    const size_t before = app.monitor_.working_set().size();
+    ui.Frames(70);
+    Expect(!app.show_debug_ && app.monitor_.working_set().size() == before, "and so it does with the whole panel closed");
+    Expect(AllFiles().size() == files.size(), "it writes no file");
+
+    app.CloseGame();
+    ui.Press(SDL_SCANCODE_F1);
+    ui.Frames(2);
+    Expect(app.show_debug_ && !ui.session, "without a game it still shows the program's own numbers");
+    ui.Shot("performance-monitor-no-game");
+    Expect(App::PowerText(SDL_POWERSTATE_UNKNOWN, -1) == "Not available" && App::PowerText(SDL_POWERSTATE_NO_BATTERY, -1) == "Plugged in, no battery" &&
+        App::PowerText(SDL_POWERSTATE_ON_BATTERY, 41) == "On battery, 41%" && App::PowerText(SDL_POWERSTATE_CHARGING, -1) == "Plugged in, charging, charge unknown",
+        "every power state has words");
+}
+
+void MemoryViewer(const fs::path& gba, const fs::path& nds) {
+    Ui ui;
+    App& app = ui.app;
+    ui.Click("##MainMenuBar", "Tools");
+    const Item* item = ui.Find("##Menu", "Memory viewer");
+    Expect(item != nullptr && !item->enabled, "with no game there is no memory to view");
+    ui.Press(SDL_SCANCODE_ESCAPE);
+
+    for (const bool on_gba : {true, false}) {
+        ui.Drop(on_gba ? gba : nds);
+        ui.Frames(5);
+        app.SetPaused(true);
+        ui.Room();
+        app.status_.clear();
+        const auto& regions = MemoryRegions(on_gba);
+        // What the game sees later: all of the console, and the diagnostics' counters.
+        const auto state = [&] {
+            std::vector<uint8_t> bytes;
+            std::string error;
+            Expect((on_gba ? ui.session->gba().SaveState(bytes, error) : ui.session->ds().SaveState(bytes, error)) && !bytes.empty(), "a state for comparing");
+            return bytes;
+        };
+        const auto logged = [&]() -> std::pair<std::map<uint32_t, uint64_t>, std::map<uint32_t, uint64_t>> {
+            if (on_gba) {
+                return {}; // the DS is not there
+            }
+            const inds::MemoryBus& bus = ui.session->ds().core().memory();
+            return {bus.arm9_unmapped().reads, bus.arm7_unmapped().reads};
+        };
+        const std::vector<uint8_t> state_before = state();
+        const auto logged_before = logged();
+        const auto files = AllFiles();
+
+        ui.Click("##MainMenuBar", "Tools");
+        ui.Click("##Menu", "Memory viewer");
+        Expect(app.show_memory_, "it opens from the Tools menu");
+        ui.Frames(2);
+        const auto rows = [] { return std::count_if(g_items.begin(), g_items.end(), [](const Item& any) { return any.label == "##row"; }); };
+        Expect(rows() > 5 && rows() < 60, "only the rows in sight are read: " + std::to_string(rows()));
+        const auto type = [&](const char* address) {
+            ui.Click("Memory viewer", "##address");
+            ui.Type(address);
+            ui.Click("Memory viewer", "Go");
+        };
+        size_t& index = app.memory_region_[on_gba ? 0u : 1u];
+        for (size_t i = 0u; i < regions.size(); ++i) {
+            const MemoryRegion& region = regions[i];
+            char address[16];
+            std::snprintf(address, sizeof(address), "%08X", region.base + region.size - 1u);
+            type(address);
+            Expect(index == i && !app.memory_bad_address_, std::string("the last byte of ") + region.name + " is found");
+            ui.Frames(2);
+            Expect(rows() >= 1 && rows() < 60, "and its row is there");
+            Expect(!app.ReadMemory(region, region.size) && !app.ReadMemory(region, 0xFFFFFFFFu), "nothing is read past the end");
+        }
+        for (const char* address : {"04000000", "0", "FFFFFFFF", "123456789"}) {
+            const size_t stays = index;
+            type(address);
+            Expect(app.memory_bad_address_ && index == stays, std::string("no such region: ") + address);
+        }
+        ui.Shot(on_gba ? "memory-viewer-bad-address" : "memory-viewer-ds-unmapped");
+        Expect(state() == state_before && logged() == logged_before, "looking at all of it changes nothing in the console");
+        Expect(AllFiles() == files, "or on the disk");
+
+        // Known bytes, put there by the test.
+        const char text[] = "emuGBDS ##memory";
+        for (uint32_t i = 0u; i < 16u; ++i) {
+            const uint32_t at = 0x02000120u + i;
+            if (on_gba) {
+                const_cast<ingba::MemoryBus&>(ui.session->gba().core().bus()).Write8(at, static_cast<uint8_t>(text[i]));
+            } else {
+                const_cast<inds::MemoryBus&>(ui.session->ds().core().memory()).arm9().Write8(at, static_cast<uint8_t>(text[i]));
+            }
+        }
+        const std::string row = app.MemoryRow(regions[0], 0x12u);
+        Expect(row == "02000120   65 6D 75 47 42 44 53 20  23 23 6D 65 6D 6F 72 79   emuGBDS ##memory", "a row has address, bytes and letters: " + row);
+        type("0x02000125"); // the x does not get into the field
+        Expect(index == 0u && app.memory_marked_ == 0x02000125u, "an address may be pasted with 0x");
+        ui.Shot(on_gba ? "memory-viewer-gba" : "memory-viewer-ds");
+        if (!on_gba) {
+            const auto bg = std::find_if(regions.begin(), regions.end(), [](const MemoryRegion& any) { return any.base == 0x06200000u; });
+            const_cast<inds::MemoryBus&>(ui.session->ds().core().memory()).arm9().Write8(0x04000242u, 0u); // VRAMCNT_C
+            Expect(app.MemoryRow(*bg, 0u).find("-- --") != std::string::npos, "unmapped memory is shown as such, not as zeros");
+        }
+        // The game goes on behind it, and closing the game leaves nothing to read.
+        app.SetPaused(false);
+        ui.Frames(5);
+        Expect(app.show_memory_ && ui.session != nullptr, "it stays open while the game runs");
+        app.CloseGame();
+        ui.Frames(2);
+        Expect(rows() == 0 && !app.ReadMemory(regions[0], 0u) && !app.GoToMemory("02000000"), "with the game closed it is empty");
+        app.show_memory_ = false;
+        app.memory_marked_.reset();
+        ui.Frames(1);
+    }
     app.settings_ = {};
 }
 
@@ -680,13 +848,31 @@ void SaveStates(const fs::path& gba, const fs::path& other) {
     ui.app.paused_ = true;
     ui.Press(SDL_SCANCODE_F7);
     Expect(ui.session->gba().core().frame_counter() <= frame_then + 1u, "F7 goes back to the state");
-    Expect(SaveByte(ui) == save_later, "loading a state does not roll back the battery save");
+    Expect(static_cast<uint8_t>(save_then - SaveByte(ui)) < 10u, "with the in-game save it was made with, a few frames before the first look");
+    const fs::path file = fs::path(gba).replace_extension(".sav");
+    Expect(Bytes(file).at(0) == save_later, "and the later one is in the save file");
+    Expect(ui.app.notices_.size() == 1u && ui.app.notices_[0].find("Save backups") != std::string::npos, "which a notice says");
+    ui.Shot("state-with-older-save");
+    ui.Click("##notices", "Dismiss");
     ui.app.paused_ = false;
 
     // A 0.4.0 file in the same place: the state alone.
     std::vector<uint8_t> state;
     std::string error;
     Expect(ReadSlotState(first, state, error), "slot 1 reads");
+    // Simulate a pre-cartridge header. Cancel before deserialization, even after a modern state was loaded.
+    auto legacy = state;
+    legacy.at(4) = 8u;
+    Write(first, legacy);
+    ui.app.paused_ = true;
+    const auto before_cancel = ui.session->gba().core().frame_counter();
+    const auto disk_before_cancel = Bytes(file);
+    ui.Press(SDL_SCANCODE_F7);
+    Expect(ui.Find("Save state", "Load anyway") != nullptr, "F7 warns before loading a legacy state");
+    ui.Click("Save state", "Cancel");
+    Expect(before_cancel == ui.session->gba().core().frame_counter() && Bytes(file) == disk_before_cancel &&
+        !ui.app.error_popup_, "cancelling leaves the running game and battery save alone");
+    ui.app.paused_ = false;
     Write(first, state);
     ui.Frames(20);
     ui.app.paused_ = true;
@@ -794,6 +980,7 @@ void SettingsPages(const fs::path& gba) {
             ui.Shot(std::string("settings-") + page);
         }
         ui.Settings("Controls");
+        Expect(ui.Find("/##page_", "Sunlight") != nullptr, "the light is on the Controls page");
         ui.Click("/##page_", "x###padY");
         ui.Press(SDL_SCANCODE_ESCAPE);
         Expect(ui.app.capture_pad_button_ == -1 && !ui.app.quit_, "Esc cancels a capture");
@@ -804,7 +991,62 @@ void SettingsPages(const fs::path& gba) {
         const auto [width, height] = ui.WindowSize();
         Expect(height == width * 160 / 240 + ui.app.menu_height_, "hiding the status bar gives its room back");
     }
+    // The light of a Boktai cartridge is set in the Game menu, where it is out of the way for every other game.
+    const fs::path solar = gba.parent_path() / "solar.gba";
+    std::vector<uint8_t> rom = Bytes(gba);
+    rom[0xACu] = 'U'; // the game code's first letter
+    std::ofstream(solar, std::ios::binary).write(reinterpret_cast<const char*>(rom.data()), static_cast<std::streamsize>(rom.size()));
+    {
+        Ui ui;
+        ui.Drop(solar);
+        Expect(ui.app.settings_.sunlight == 0, "it is dark at first, as the game asks for when it sets up its sensor");
+        ui.Click("##MainMenuBar", "Game");
+        ui.Shot("menu-sunlight");
+        ui.Click("##Menu", "Sunlight");
+        Expect(ui.app.settings_.sunlight > 20 && ui.app.settings_.sunlight < 80, "a click on the slider sets the light");
+        ui.Shot("menu-sunlight-set");
+        ui.Frames(2);
+        auto& bus = const_cast<emugbds::ingba::MemoryBus&>(ui.session->gba().core().bus());
+        bus.Write16(0x080000C8u, 1u); // the game's own way to read the sensor: reset, then count until the flag
+        bus.Write16(0x080000C6u, 7u);
+        bus.Write16(0x080000C4u, 2u);
+        int count = 0;
+        for (; count < 256 && (bus.Read16(0x080000C4u) & 8u) == 0u; ++count) {
+            bus.Write16(0x080000C4u, 1u);
+            bus.Write16(0x080000C4u, 0u);
+        }
+        Expect(count > 0x51 && count < 0xE9, "and the cartridge sees it");
+    }
+    // A tilt cartridge leans with the mouse held on the picture, and lies level again when it is let go.
+    const fs::path tilt = gba.parent_path() / "tilt.gba";
+    rom[0xACu] = 'K';
+    std::ofstream(tilt, std::ios::binary).write(reinterpret_cast<const char*>(rom.data()), static_cast<std::streamsize>(rom.size()));
+    {
+        Ui ui;
+        ui.Drop(tilt);
+        std::array<SDL_Rect, 2> src{};
+        std::array<SDL_Rect, 2> dst{};
+        ui.app.Screens(src, dst);
+        const auto lean = [&] {
+            auto& bus = const_cast<emugbds::ingba::MemoryBus&>(ui.session->gba().core().bus());
+            bus.Write8(0x0E008000u, 0x55u);
+            bus.Write8(0x0E008100u, 0xAAu);
+            return std::pair<int, int>(bus.Read8(0x0E008200u) | (bus.Read8(0x0E008300u) & 0xF) << 8,
+                bus.Read8(0x0E008400u) | (bus.Read8(0x0E008500u) & 0xF) << 8);
+        };
+        ui.MoveTo(dst[0].x + dst[0].w * 3 / 4, dst[0].y + dst[0].h / 4);
+        ui.Frames(2);
+        const auto level = lean();
+        ui.app.mouse_down_ = true;
+        ui.Frames(2);
+        const auto leaning = lean();
+        ui.app.mouse_down_ = false;
+        ui.Frames(2);
+        Expect(leaning.first > level.first + 50 && leaning.second < level.second - 50, "the cartridge leans towards the mouse");
+        Expect(lean() == level, "and is level again after it");
+    }
     Ui ui;
+    Expect(ui.app.settings_.sunlight > 20, "the light is remembered");
     Expect(ui.app.settings_.theme == Theme::Light && !ui.app.settings_.show_status_bar, "theme and status bar are remembered");
     ui.Drop(gba);
     ui.MoveTo(300, 300);
@@ -820,7 +1062,161 @@ void SettingsPages(const fs::path& gba) {
     ui.Click("##MainMenuBar", "Game");
     ui.MoveTo(300, 300);
     Expect(ui.Find("##MainMenuBar", "File") != nullptr, "and stays while a menu is open");
+    Expect(ui.Find("##Menu", "Screenshot") != nullptr && ui.Find("##Menu", "Sunlight") == nullptr, "a game without the sensor has no light to set");
     ui.app.fullscreen_ = false;
+}
+
+// The notification and the settings, with nobody at the other end. tools/update-test.py has a server and installs.
+void Updates(const fs::path& gba) {
+    fs::remove(g_home / "emugbds.ini");
+    const auto wait = [](Ui& ui) {
+        for (int i = 0; i < 1000 && ui.app.update_work_; ++i) {
+            ui.Frames(1);
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        ui.Frames(2);
+        Expect(!ui.app.update_work_, "the work under way ends");
+    };
+    const auto offer = [](Ui& ui, const std::string& notes) {
+        ui.app.update_ = {};
+        ui.app.update_.found = update::Found::Update;
+        ui.app.update_.manifest.version = "0.6.1";
+        ui.app.update_.manifest.size = 1500000u;
+        ui.app.update_.manifest.notes = notes;
+        ui.app.update_stage_ = App::UpdateStage::Available;
+        ui.app.update_card_ = true;
+        ui.Frames(3);
+    };
+    {
+        Ui ui;
+        ui.app.update_source_.public_keys.clear();
+        ui.Settings("General");
+        Expect(ui.Find("/##page_", "Check Now###look") == nullptr && ui.Find("/##page_", "Include prereleases") == nullptr, "a build without a key offers no updates");
+        ui.Shot("updates-no-key");
+    }
+    Ui ui;
+    ui.app.update_source_ = {"0.6.0", std::string(128u, '1'), "http://127.0.0.1:9/releases", "http://127.0.0.1:9/api"}; // nobody there
+    ui.Frames(3);
+    Expect(!ui.app.update_looked_, "a hidden window does not go online by itself");
+    ui.app.options_.hidden = false;
+    ui.Frames(1);
+    Expect(ui.app.update_stage_ == App::UpdateStage::Checking, "a first start looks for an update");
+    wait(ui);
+    Expect(ui.app.update_message_.empty() && !ui.app.update_card_ && ui.app.notices_.empty() && !ui.app.error_popup_ && ui.app.settings_.update_checked == 0,
+        "offline: not a word, and the next start tries again");
+    ui.Settings("General");
+    ui.Click("/##page_", "Check Now###look");
+    wait(ui);
+    Expect(ui.app.update_message_.find("cannot be reached") != std::string::npos, "asked by hand, it says why");
+    ui.Shot("updates-settings");
+    ui.Click("/##page_", "Include prereleases");
+    ui.Click("/##page_", "Download updates automatically (installing always asks)");
+    Expect(ui.app.settings_.update_prereleases && ui.app.settings_.update_download && ui.app.update_message_.empty(), "both can be chosen");
+    const auto automatic = std::make_shared<App::UpdateWork>();
+    ui.app.update_work_ = automatic;
+    ui.app.update_by_hand_ = false;
+    ui.app.update_stage_ = App::UpdateStage::Downloading;
+    ui.app.update_.manifest.size = 1000u;
+    ui.Click("/##page_", "Check for updates");
+    Expect(!ui.app.settings_.update_check && automatic->progress.cancel && !ui.app.update_work_ &&
+        ui.app.update_stage_ == App::UpdateStage::Idle, "turning off automatic checks cancels an automatic download");
+    ui.Press(SDL_SCANCODE_ESCAPE);
+
+    // When it is due.
+    const auto now = static_cast<int64_t>(std::time(nullptr));
+    const auto looks = [&](bool on, int days, int64_t last) {
+        ui.app.settings_.update_check = on;
+        ui.app.settings_.update_days = days;
+        ui.app.settings_.update_checked = last;
+        ui.app.update_looked_ = false;
+        ui.app.update_stage_ = App::UpdateStage::Idle;
+        ui.Frames(1);
+        const bool looked = ui.app.update_looked_;
+        wait(ui);
+        return looked;
+    };
+    Expect(!looks(false, 1, 0), "turned off, it never looks");
+    Expect(!looks(true, 1, now - 23 * 3600) && looks(true, 1, now - 25 * 3600), "once a day");
+    Expect(!looks(true, 7, now - 6 * 86400) && looks(true, 7, now - 8 * 86400), "or a week");
+    Expect(looks(true, 30, now + 86400), "a clock that was set back does not stop it");
+    ui.app.settings_.update_checked = 0;
+    ui.app.update_looked_ = false;
+    ui.app.options_.hidden = true; // until the game is there
+    ui.Drop(gba);
+    ui.app.options_.hidden = false;
+    ui.Frames(5);
+    Expect(!ui.app.update_looked_ && !ui.app.update_work_, "never during a game");
+    offer(ui, "New");
+    Expect(ui.Find("##update", "Skip Version") == nullptr, "nor is anything shown");
+    ui.app.update_stage_ = App::UpdateStage::Ready;
+    ui.app.update_restart_ = true;
+    ui.Frames(3);
+    Expect(!ui.app.quit_ && !ui.app.update_restart_, "nor restarted, although a download is ready");
+    ui.app.settings_.update_check = false;
+    ui.app.CloseGame();
+    ui.Frames(3);
+    Expect(ui.Find("##update", "Install & Restart") != nullptr, "it is offered once the game is closed");
+    ui.app.options_.hidden = true;
+
+    offer(ui, "DS accuracy\n- Something is better than it was, and this line is long enough to need a second one.\n- And more\n- And more\n- And more\n- And more\n- The end\n");
+    ui.Shot("updates-card");
+    SDL_SetWindowSize(ui.app.window_, 720, 510);
+    ui.Frames(2);
+    const Item* open = ui.Find("##start", "Open ROM...");
+    const Item* card = ui.Find("##update", "Download & Restart");
+    Expect(open != nullptr && card != nullptr && open->box.Max.y < ImGui::FindWindowByName("##update")->Pos.y, "the notification leaves the start page's button free");
+    ui.Shot("updates-card-small-window");
+    ui.Click("##update", "Remind Me Later");
+    Expect(!ui.app.update_card_ && ui.app.settings_.update_skip.empty(), "later: it goes away, for now");
+    offer(ui, "");
+    ui.Click("##update", "Skip Version");
+    Expect(!ui.app.update_card_, "skipped: it goes away");
+    {
+        Settings saved;
+        std::string error;
+        Expect(saved.Load(g_home / "emugbds.ini", error) && saved.update_skip == "0.6.1", "and that is remembered");
+    }
+    // What a finished look leads to.
+    const auto found = [&](bool by_hand) {
+        ui.app.update_card_ = false;
+        ui.app.update_stage_ = App::UpdateStage::Checking;
+        ui.app.update_by_hand_ = by_hand;
+        ui.app.update_work_ = std::make_shared<App::UpdateWork>();
+        ui.app.update_work_->check = ui.app.update_;
+        ui.app.update_work_->finished = true;
+        ui.Frames(2);
+        return ui.app.update_card_;
+    };
+    ui.app.settings_.update_download = false;
+    Expect(!found(false) && found(true), "a skipped version is only offered to a player who asks");
+    ui.app.update_.manifest.version = "0.6.2";
+    ui.app.update_.seen = 1234567890;
+    Expect(found(false), "the next one is offered again");
+    ui.app.update_.seen = 0;
+    Expect(found(false) && ui.app.settings_.update_seen == 1234567890, "the newest update information seen is remembered");
+    ui.Click("##update", "Download & Restart");
+    wait(ui);
+    Expect(ui.app.update_stage_ == App::UpdateStage::Available && ui.app.update_failed_ && !ui.app.quit_ && ui.app.update_card_, "a failed download says so and changes nothing");
+    ui.Shot("updates-card-failed");
+    ui.app.settings_.theme = Theme::Light;
+    ui.app.ApplyLook();
+    ui.app.update_stage_ = App::UpdateStage::Downloading;
+    ui.app.update_work_ = std::make_shared<App::UpdateWork>();
+    ui.app.update_work_->progress.done = 700000u;
+    ui.Frames(2);
+    ui.Shot("updates-card-downloading-light");
+    ui.Click("##update", "Cancel");
+    Expect(ui.app.update_stage_ == App::UpdateStage::Available && !ui.app.update_work_, "a download can be cancelled");
+    ui.app.update_failed_ = false;
+    ui.app.update_card_ = true;
+    ui.app.update_stage_ = App::UpdateStage::Ready;
+    ui.Frames(2);
+    ui.Click("##update", "Install & Restart"); // there is no program in this folder to start
+    Expect(!ui.app.quit_ && ui.Find("Error", "OK") != nullptr, "if the updater cannot start, the window stays open and says so");
+    ui.Click("Error", "OK");
+    ui.app.settings_ = {};
+    std::error_code error;
+    fs::remove_all(g_home / "emugbds-update", error);
 }
 
 void DsAndMenus(const fs::path& nds) {
@@ -1248,13 +1644,17 @@ void DsMenuToGba(const fs::path& roms) {
         0xE5C01001u, // STRB R1, [R0, #1]   ; HALTCNT: GBA mode
         0xEAFFFFFEu, // B    .
     }));
-    Write(folder / "firmware.bin", std::vector<uint8_t>(0x40000u, 0xFFu));
+    std::vector<uint8_t> firmware(0x40000u, 0xFFu);
+    firmware.front() = 1u;
+    Write(folder / "firmware.bin", firmware);
 
     Ui ui;
     App& app = ui.app;
     app.settings_.nds_bios7 = (folder / "bios7.bin").u8string();
     app.settings_.nds_bios9 = (folder / "bios9.bin").u8string();
     app.settings_.nds_firmware = (folder / "firmware.bin").u8string();
+    app.RefreshBios();
+    Expect(!app.bios_[3].bad && app.bios_[3].summary == "file", "Settings accepts 256 KiB DS firmware");
     const std::string key = (folder / "cart.gba").u8string();
     app.settings_.games[key].volume = 37;
     app.settings_.games[key].scale = 1;
@@ -1272,6 +1672,9 @@ void DsMenuToGba(const fs::path& roms) {
     app.StartDs(true);
     ui.Frames(2);
     Expect(ui.session && app.ShowingDs() && app.GameName() == "DS menu" && app.game_key_.empty() && app.Volume() == 100, "the DS menu runs with both cartridges");
+    Expect(std::none_of(app.notices_.begin(), app.notices_.end(), [](const std::string& notice) {
+        return notice.find("too large") != std::string::npos;
+    }), "starting with 256 KiB firmware does not show a BIOS size warning");
     const fs::path menu_states = app.StatePath();
     ui.Press(SDL_SCANCODE_F5);
     const std::vector<uint8_t> menu_state = Bytes(menu_states);
@@ -1818,8 +2221,11 @@ int main(int argc, char** argv) {
             {"save_states", [&] { SaveStates(roms / "ui.gba", roms / "other.gba"); }},
             {"per_game_settings", [&] { PerGameSettings(roms / "ui.gba", roms / "other.gba"); }},
             {"overlay", [&] { Overlay(roms / "ui.gba"); }},
+            {"performance_monitor", [&] { PerformanceMonitor(roms / "ui.gba"); }},
+            {"memory_viewer", [&] { MemoryViewer(roms / "ui.gba", roms / "ds.nds"); }},
             {"properties_and_report", [&] { PropertiesAndReport(roms / "ui.gba", roms / "ds.nds"); }},
             {"settings_pages", [&] { SettingsPages(roms / "ui.gba"); }},
+            {"updates", [&] { Updates(roms / "ui.gba"); }},
             {"ds_and_menus", [&] { DsAndMenus(roms / "ds.nds"); }},
             {"vault", [&] { Vault(roms / "ui.gba"); }},
             {"safe_switching", [&] { SafeSwitching(roms / "ui.gba", roms / "ds.nds"); }},

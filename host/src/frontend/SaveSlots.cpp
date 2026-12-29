@@ -105,7 +105,8 @@ SlotInfo ReadSlotInfo(const std::filesystem::path& path) {
 
 
 bool ReadSlotState(const std::filesystem::path& path, std::vector<uint8_t>& state, std::string& error) {
-    if (!core::ReadWholeFile(path, state, error)) {
+    constexpr size_t kLargest = 0x4000000u; // 64 MiB; a DS state takes about a tenth of it
+    if (!core::ReadWholeFile(path, state, error, 1u, kLargest)) {
         return false;
     }
     if (state.size() >= sizeof(Footer)) {

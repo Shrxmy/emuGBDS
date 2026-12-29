@@ -1,4 +1,5 @@
 #include "AppWindow.h"
+#include "emugbds/core/StateStream.h"
 
 #include <ctime>
 
@@ -59,7 +60,7 @@ void App::SaveGameState(int slot) {
 }
 
 
-void App::LoadGameState(int slot) {
+void App::LoadGameState(int slot, bool allow_legacy) {
     core::IEmuCore* core = session_ ? session_->kernel().active_core() : nullptr;
     if (core == nullptr) {
         return;
@@ -72,9 +73,24 @@ void App::LoadGameState(int slot) {
     }
     std::vector<uint8_t> state;
     std::string error;
-    if (!ReadSlotState(path, state, error) || !core->LoadState(state, error)) {
+    const bool read = ReadSlotState(path, state, error);
+    // Older states cannot restore the cartridge data the game expects. Ask before changing the running session.
+    if (read && !allow_legacy && !core::StateStream::HasSaves(state)) {
+        AskAboutSlot(SlotAction::LoadLegacy, slot);
+        return;
+    }
+    if (!read || !core->LoadState(state, error)) {
         ShowError("Could not load the state: " + error + ".\n\nThe game goes on as it was.");
         return;
+    }
+    const bool slot2_rewound = session_->kernel().active_mode() == core::EmuMode::DS &&
+        session_->ds().core().memory().slot2_backup().file().rewound();
+    if ((session_->battery().rewound() || slot2_rewound) && !std::exchange(rewind_noted_, true)) {
+        ShowNotice(core::StateStream::HasSaves(state)
+            ? "This state brought back the in-game save it was made with. Your save file still has the later one. When the game saves again, "
+              "that one moves to Game > Save backups."
+            : "The in-game save that goes with this state is not known, as it comes from an earlier version. If the game hangs while saving or loses its save, "
+              "Game > Save backups has your save from before.");
     }
     ShowStatus(slot == 1 ? "State loaded" : "State loaded from slot " + std::to_string(slot));
 }
@@ -124,7 +140,7 @@ void App::DrawSlotsWindow() {
     }
     ImGui::PushTextWrapPos(0.0f);
     ImGui::TextDisabled("A state is the whole console at one moment, for this version of emuGBDS. Click a picture to go back to it. "
-        "The game's own save is separate: loading a state never changes it.");
+        "It includes the game's own save as it was then. Your save file only changes when the game saves again, and the one before goes to the backups.");
     ImGui::PopTextWrapPos();
     if (ImGui::SmallButton("Backups of the game's own save...")) {
         if (const auto rom = GameRom()) {
@@ -221,7 +237,11 @@ void App::DrawSlotPopup() {
     const std::string& name = slots_[static_cast<size_t>(slot_number_ - 1)].info.name;
     const std::string what = "slot " + std::to_string(slot_number_) + (name.empty() ? "" : " (" + name + ")");
     bool confirmed = false;
-    if (slot_action_ == SlotAction::Rename) {
+    if (slot_action_ == SlotAction::LoadLegacy) {
+        ImGui::TextWrapped("The state in slot %d comes from an older version, without the in-game save that goes with it. If you saved in the game since making it, "
+                           "saving again can hang or corrupt your progress. Cancel and use the game's Continue option to keep playing safely.", slot_number_);
+        confirmed = ImGui::Button("Load anyway");
+    } else if (slot_action_ == SlotAction::Rename) {
         ImGui::TextWrapped("Name for slot %d:", slot_number_);
         if (ImGui::IsWindowAppearing()) {
             ImGui::SetKeyboardFocusHere();
@@ -247,7 +267,9 @@ void App::DrawSlotPopup() {
     }
     slots_stale_ = true;
     std::string error;
-    if (slot_action_ == SlotAction::Overwrite) {
+    if (slot_action_ == SlotAction::LoadLegacy) {
+        LoadGameState(slot_number_, true);
+    } else if (slot_action_ == SlotAction::Overwrite) {
         SaveGameState(slot_number_);
     } else if (slot_action_ == SlotAction::Rename) {
         if (!RenameSlot(slot_path_, slot_name_.data(), error)) {

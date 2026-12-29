@@ -2,9 +2,12 @@
 
 // What the window wants from Windows that SDL does not offer.
 
+#include "emugbds/frontend/UsageMonitor.h"
+
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
+#include <string>
 #include <vector>
 
 struct SDL_Window;
@@ -48,11 +51,14 @@ inline double OnCpu(const CpuClock& begin, const CpuClock& end) noexcept {
     return end.all > begin.all ? static_cast<double>(end.thread - begin.thread) / static_cast<double>(end.all - begin.all) : 0.0;
 }
 
+ProcessUsage ReadProcessUsage() noexcept;
+
 bool SystemUsesLightTheme(); // Settings > Personalization > Colors, for apps
 bool AnimationsEnabled();    // Settings > Accessibility > Visual effects
 void SetDarkTitleBar(SDL_Window* window, bool dark);
 
 // Opens `path`'s folder in Explorer with it selected, or a folder itself. False if that is not possible.
 bool ShowInFolder(const std::filesystem::path& path);
+bool OpenWebPage(const std::string& url); // in the browser
 
 } // namespace emugbds::frontend

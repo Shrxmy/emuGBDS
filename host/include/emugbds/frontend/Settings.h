@@ -96,6 +96,7 @@ struct Settings {
     int fast_forward_speed = 4; // emulated frames per shown frame; 0 = unlimited
     bool fast_forward_toggles = false; // its key switches it on and off instead of being held
     bool gba_via_ds_firmware = false;
+    int sunlight = 0; // percent, on the solar sensor of the Boktai cartridges; dark, as the game first asks for it
     int volume = 100; // percent
     bool muted = false;
     bool pause_on_focus_loss = false;
@@ -106,6 +107,14 @@ struct Settings {
     bool show_fps = false; // over the picture, where there is no status bar
     bool show_frame_times = false; // with show_fps: frame times and sound gaps as well, also with a status bar
     int vault_size = core::kDefaultVaultSize; // previous saves kept per game
+    static constexpr std::array<int, 3> kUpdateDays = {1, 7, 30};
+    bool update_check = true;         // look for a new version while no game runs
+    bool update_prereleases = false;
+    bool update_download = false;     // get it without asking; installing always asks
+    int update_days = kUpdateDays[0]; // between two looks
+    int64_t update_checked = 0;       // when the last one succeeded, seconds since 1970
+    int64_t update_seen = 0;          // when the newest update information seen was signed; older is refused
+    std::string update_skip;          // a version not to be offered again
     std::optional<std::pair<int, int>> window_position; // of the last window closed
     HotkeyNames hotkeys = DefaultHotkeys();
     // SDL scancode names, one per game button.

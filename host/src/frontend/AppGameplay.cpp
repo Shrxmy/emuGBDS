@@ -374,8 +374,9 @@ void App::Pace(Clock::time_point frame_begin, bool emulated, bool fast) {
     }
     if (emulated && !fast) {
         // The clock spaces the frames evenly; the sound card's own idea of a second differs a little, so
-        // the queue's length bends the spacing by up to half a percent to stay where it should be. (The
-        // device takes sound in gulps, hence the smoothing. Waiting for the gulps would make frames uneven.)
+        // the queue's length bends the spacing to stay where it should be. (The device takes sound in gulps, hence the
+        // smoothing. Waiting for the gulps would make frames uneven.) A real sound card needs less than a tenth of a
+        // percent. A virtual one can be off by 1%, and a limit below that lets the queue run dry again and again.
         std::chrono::duration<double> length = frame_time_;
         double missing = 0.0; // seconds of sound, from what the queue should hold
         if (audio_device_ != 0 && audio_fed_) {
@@ -383,7 +384,7 @@ void App::Pace(Clock::time_point frame_begin, bool emulated, bool fast) {
             const double queued = static_cast<double>(SDL_GetQueuedAudioSize(audio_device_)) / (kSampleBytes * kSampleRate);
             missing = queued > 0.0 ? std::clamp(kTarget - queued, 0.0, 0.05) : 0.0; // an empty one starts over, see QueueAudio
             audio_level_ += (queued - audio_level_) * 0.05;
-            length *= 1.0 + std::clamp((audio_level_ - kTarget) * 0.2, -0.005, 0.005);
+            length *= 1.0 + std::clamp((audio_level_ - kTarget) * 0.5, -0.015, 0.015);
         }
         const Clock::time_point now = Clock::now();
         behind_ = Overloaded() && now > next_frame_ + length;
@@ -393,7 +394,9 @@ void App::Pace(Clock::time_point frame_begin, bool emulated, bool fast) {
             // lost is made up for at once, or the next short delay would find it nearly empty.
             next_frame_ = now - std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(missing));
         }
-        std::this_thread::sleep_until(next_frame_);
+        const Clock::time_point wake = next_frame_;
+        const Away away(*this, wake); // counts from when this should have woken up
+        std::this_thread::sleep_until(wake);
         return;
     }
     if (emulated && fast && settings_.fast_forward_speed == 0) {
@@ -510,12 +513,9 @@ void App::DumpMemory(const MemoryRegion& region) {
     if (!session_) {
         return;
     }
-    const bool gba = session_->kernel().active_mode() == core::EmuMode::GBA;
     std::vector<char> bytes(region.size);
     for (uint32_t i = 0; i < region.size; ++i) {
-        const uint32_t address = region.base + i;
-        bytes[i] = static_cast<char>(gba ? session_->gba().core().bus().Read8(address)
-                                         : session_->ds().core().memory().DebugRead8(region.arm9, address));
+        bytes[i] = static_cast<char>(ReadMemory(region, i).value_or(0u));
     }
     std::string name = Lower(region.name);
     std::replace(name.begin(), name.end(), ' ', '-');

@@ -24,6 +24,8 @@ struct AppOptions {
     std::filesystem::path home;
     bool hidden = false;
     float ui_scale = 0.0f; // 0 = the screen's, as set in Windows
+    bool after_update = false; // the updater opened the program again
+    bool accept_update = false; // tools/update-test.py: as if the button on the notification were pressed
     std::filesystem::path frame_stats; // where to write how evenly the frames came, as JSON; empty: nowhere
 };
 

@@ -1,12 +1,15 @@
 #include "emugbds/boot/BootPolicy.h"
 #include "emugbds/core/HostPerformance.h"
+#include "emugbds/core/StateStream.h"
 #include "emugbds/frontend/InputScript.h"
+#include "emugbds/frontend/LogFile.h"
 #include "emugbds/frontend/SaveSlots.h"
 #include "emugbds/frontend/Session.h"
 
 #include <algorithm>
 #include <charconv>
 #include <cstdint>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
@@ -16,6 +19,15 @@
 #include <string>
 #include <utility>
 #include <vector>
+
+#include "update/BuiltIn.h"
+
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 
 #if EMUGBDS_HAS_SDL2
 #include "frontend/App.h"
@@ -42,6 +54,7 @@ struct CliOptions {
     bool uncapped = false;
     bool debug_stats = false;
     bool no_gba_bios = false;
+    bool after_update = false;
 };
 
 void PrintUsage() {
@@ -106,8 +119,12 @@ bool ParseArgs(const std::vector<std::string>& argv, CliOptions& options, std::s
             return false;
         }
         if (arg == "--version") {
-            std::cout << "emuGBDS " EMUGBDS_VERSION "\n";
+            std::cout << "emuGBDS " EMUGBDS_VERSION EMUGBDS_UPDATE_TEST_MARK "\n";
             return false;
+        }
+        if (arg == "--after-update") { // from the updater, when it opens the program again
+            options.after_update = true;
+            continue;
         }
         if (arg == "--mode") {
             if (i + 1 >= argc) {
@@ -328,9 +345,29 @@ void PrintDsBringUpReport(const emugbds::inds::Core& core) {
     std::cout << "  ARM7 halted (HALTCNT): " << (core.arm7_halted() ? "yes" : "no") << "\n";
 }
 
+// The copy of the program that replaces the installed files, see Update.h.
+int UpdateHelper(const std::string& process) {
+    unsigned long wait_for = 0u;
+    std::from_chars(process.data(), process.data() + process.size(), wait_for);
+#ifdef EMUGBDS_UPDATE_TEST_URL
+    if (const char* stop = std::getenv("EMUGBDS_UPDATE_TEST_STOP")) { // as if the power went after that many files
+        return emugbds::update::RunHelper(emugbds::update::BuiltInSource(), wait_for, [stop](int count) {
+            if (count == std::atoi(stop)) {
+                std::_Exit(99);
+            }
+        });
+    }
+#endif
+    return emugbds::update::RunHelper(emugbds::update::BuiltInSource(), wait_for);
+}
+
 } // namespace
 
 static int Main(const std::vector<std::string>& argv) {
+    if (argv.size() == 3u && argv[1] == "--update-helper") {
+        const emugbds::frontend::LogFile log(std::filesystem::u8path(argv[0]).parent_path().parent_path().parent_path() / "emugbds.log");
+        return UpdateHelper(argv[2]);
+    }
     emugbds::core::PreferPerformanceCores(); // emulation runs on this thread
     CliOptions options;
     std::string error;
@@ -371,6 +408,10 @@ static int Main(const std::vector<std::string>& argv) {
         app.frame_limit = options.frames_explicit ? options.frames : 0u;
         app.uncapped = options.uncapped;
         app.frame_stats = options.frame_stats;
+        app.after_update = options.after_update;
+#ifdef EMUGBDS_UPDATE_TEST_URL
+        app.accept_update = std::getenv("EMUGBDS_UPDATE_TEST_ACCEPT") != nullptr;
+#endif
         if (!emugbds::frontend::RunApp(app, session, executed_frames, error)) {
             std::cerr << "Interactive execution failed: " << error << '\n';
             return 1;
@@ -402,6 +443,10 @@ static int Main(const std::vector<std::string>& argv) {
             if (core == nullptr || !emugbds::frontend::ReadSlotState(*options.load_state, state, error) || !core->LoadState(state, error)) {
                 std::cerr << "Could not load the state: " << error << '\n';
                 return 1;
+            }
+            if (!emugbds::core::StateStream::HasSaves(state)) {
+                std::cerr << "Warning: this state comes from an older version, without the in-game save that goes with it. The game goes on with the one in its .sav file, which may "
+                             "not fit. If the game saves, the file from before is kept in the .sav.vault folder.\n";
             }
         }
         if (!options.script.empty() &&
@@ -471,6 +516,7 @@ static int Main(const std::vector<std::string>& argv) {
 #ifdef _WIN32
 // The plain main() gets names in the PC's old code page, which loses the letters it does not have.
 int wmain(int argc, wchar_t** argv) {
+    SetDllDirectoryW(L""); // SDL and drivers load DLLs by name: never from the folder of a ROM the program was opened with
     std::vector<std::string> arguments;
     for (int i = 0; i < argc; ++i) {
         arguments.push_back(std::filesystem::path(argv[i]).u8string());

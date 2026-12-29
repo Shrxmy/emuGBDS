@@ -50,13 +50,14 @@ public:
         uint64_t frames = 0u;
         double worst_ms = 0.0;
         FrameParts sum;
+        uint64_t underruns_total = 0u; // cumulative at the last frame, including gaps before the first sample
     };
 
     void KeepSeconds(bool keep) noexcept { keep_seconds_ = keep; } // about 100 bytes each
     const std::vector<Second>& seconds() const noexcept { return seconds_; }
 
     // `clock`: when the frame ended, in seconds.
-    void Add(double milliseconds, const FrameParts& parts = {}, double clock = 0.0) {
+    void Add(double milliseconds, const FrameParts& parts = {}, double clock = 0.0, uint64_t underruns = 0u) {
         if (keep_seconds_) {
             const double begin = clock - milliseconds / 1000.0;
             if (seconds_.empty() || seconds_.back().end - seconds_.back().begin >= 1.0 || begin - seconds_.back().end > 0.001) {
@@ -64,6 +65,7 @@ public:
             }
             Second& second = seconds_.back();
             second.end = clock;
+            second.underruns_total = underruns;
             ++second.frames;
             second.worst_ms = std::max(second.worst_ms, milliseconds);
             second.sum += parts;

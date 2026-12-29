@@ -131,6 +131,20 @@ bool InputScript::ParseLine(const std::string& line, std::string& error) {
                 error = "touch needs x (0-255) and y (0-191)";
                 return false;
             }
+        } else if (what == "sun") {
+            std::string percent;
+            if (!(words >> percent) || !Number(percent, hold.sunlight.emplace()) || *hold.sunlight > 100u || words >> extra) {
+                error = "sun needs a percentage (0-100)";
+                return false;
+            }
+        } else if (what == "tilt") {
+            std::string x;
+            std::string y;
+            if (!(words >> x >> y) || !Number(x, hold.motion_x) || !Number(y, hold.motion_y) || hold.motion_x < -100 || hold.motion_x > 100 ||
+                hold.motion_y < -100 || hold.motion_y > 100 || words >> extra) {
+                error = "tilt needs x and y (-100 to 100)";
+                return false;
+            }
         } else {
             do {
                 const auto key = std::find_if(std::begin(kKeys), std::end(kKeys), [&](const auto& k) { return k.first == what; });
@@ -178,6 +192,11 @@ runtime::InputSnapshot InputScript::InputAt(uint64_t frame) const {
             continue;
         }
         input.gba_press_mask |= hold.keys;
+        input.sunlight = hold.sunlight.value_or(input.sunlight);
+        if (hold.motion_x != 0 || hold.motion_y != 0) {
+            input.motion_x = hold.motion_x;
+            input.motion_y = hold.motion_y;
+        }
         if (hold.touch) {
             input.touch_down = true;
             input.touch_x = hold.x;

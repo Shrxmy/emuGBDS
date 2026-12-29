@@ -413,6 +413,24 @@ void App::UpdateStick() {
 }
 
 
+// The right stick, or the mouse held down on the picture: the farther from the middle, the more.
+void App::ReadMotion(runtime::InputSnapshot& input) {
+    if (pad_) {
+        constexpr int kDeadZone = 12; // percent
+        const int x = SDL_GameControllerGetAxis(pad_, SDL_CONTROLLER_AXIS_RIGHTX) * 100 / 32767;
+        const int y = SDL_GameControllerGetAxis(pad_, SDL_CONTROLLER_AXIS_RIGHTY) * 100 / 32767;
+        input.motion_x = std::abs(x) > kDeadZone ? x : 0;
+        input.motion_y = std::abs(y) > kDeadZone ? y : 0;
+    }
+    std::array<SDL_Rect, 2> src{};
+    std::array<SDL_Rect, 2> dst{};
+    if (mouse_down_ && Screens(src, dst) >= 1 && dst[0].w > 0 && dst[0].h > 0) {
+        input.motion_x = std::clamp((2 * (mouse_x_ - dst[0].x) - dst[0].w) * 100 / dst[0].w, -100, 100);
+        input.motion_y = std::clamp((2 * (mouse_y_ - dst[0].y) - dst[0].h) * 100 / dst[0].h, -100, 100);
+    }
+}
+
+
 void App::UpdateMicrophone() {
     const bool wanted = settings_.use_microphone && !mic_failed_ && session_ && ShowingDs() && !paused_;
     if (wanted && mic_device_ == 0) {
@@ -472,7 +490,11 @@ void App::SendInput() {
     previous_touch_ = input.touch_down;
     previous_touch_x_ = input.touch_x;
     previous_touch_y_ = input.touch_y;
-    if (input.gba_press_mask != 0u || input.gba_release_mask != 0u || touch_changed || !input.microphone.empty()) {
+    input.sunlight = static_cast<uint32_t>(settings_.sunlight);
+    if (HasMotionSensor()) {
+        ReadMotion(input);
+    }
+    if (input.gba_press_mask != 0u || input.gba_release_mask != 0u || touch_changed || !input.microphone.empty() || HasSolarSensor() || HasMotionSensor()) {
         std::string error;
         if (!session_->kernel().InjectInput(input, error)) {
             ShowError("Input failed: " + error);

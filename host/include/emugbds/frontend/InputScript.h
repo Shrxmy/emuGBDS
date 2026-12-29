@@ -9,6 +9,7 @@
 #include <filesystem>
 #include <istream>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -39,6 +40,9 @@ private:
         bool touch = false;
         uint32_t x = 0;
         uint32_t y = 0;
+        std::optional<uint32_t> sunlight;
+        int32_t motion_x = 0;
+        int32_t motion_y = 0;
     };
     static constexpr uint64_t kTapFrames = 4; // long enough for games that read the keys every other frame
 

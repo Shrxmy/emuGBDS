@@ -107,6 +107,7 @@ void App::DrawGeneralPage() {
         SaveSettings();
     }
     ImGui::TextDisabled("Otherwise it runs fast while the key is held. The right trigger is always held.");
+    DrawUpdateSettings();
 }
 
 
@@ -244,7 +245,20 @@ void App::DrawControlsPage() {
         RebuildBindings();
         SaveSettings();
     }
+    ImGui::SeparatorText("Sunlight");
+    DrawSunlight();
+    ImGui::TextWrapped("For the Boktai games, whose cartridge has a light sensor. Leave it at Dark until the game has set up its sensor. "
+                       "It is in the Game menu too while one of them runs.");
     DrawHotkeys();
+}
+
+
+void App::DrawSunlight() {
+    ImGui::SetNextItemWidth(Px(220.0f));
+    ImGui::SliderInt("Sunlight", &settings_.sunlight, 0, 100, settings_.sunlight == 0 ? "Dark" : "%d%%", ImGuiSliderFlags_AlwaysClamp);
+    if (ImGui::IsItemDeactivatedAfterEdit()) {
+        SaveSettings();
+    }
 }
 
 
@@ -272,7 +286,8 @@ void App::DrawHotkeys() {
         RebuildBindings();
         SaveSettings();
     }
-    ImGui::TextDisabled("Esc closes what is open, then leaves fullscreen, then the program.\nLeft stick = D-pad   Right trigger = fast-forward   Mouse = DS touch screen");
+    ImGui::TextDisabled("Esc closes what is open, then leaves fullscreen, then the program.\nLeft stick = D-pad   Right trigger = fast-forward   Mouse = DS touch screen\n"
+                        "WarioWare: Twisted! and the tilt games: right stick, or hold the mouse button and move away from the middle.");
 }
 
 

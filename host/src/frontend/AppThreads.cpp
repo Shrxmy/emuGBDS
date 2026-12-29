@@ -62,13 +62,14 @@ bool App::MayCover() const {
 }
 
 
-// Windows or the graphics driver can keep the window's thread for hundreds of milliseconds. The game and its sound
-// need neither, so meanwhile they run here, on the schedule they had.
+// Windows or the graphics driver can keep the window's thread for hundreds of milliseconds, and a busy PC may wake it
+// late. The game and its sound need neither, so meanwhile they run here, on the schedule they had.
 void App::CoverStalls() {
     using std::chrono::milliseconds;
     constexpr auto kLook = milliseconds(10); // while a frame is late
     constexpr auto kPatience = milliseconds(12); // far more than an ordinary visit takes, and well within the sound queue
     core::PreferPerformanceCores();
+    SDL_SetThreadPriority(SDL_THREAD_PRIORITY_HIGH); // asleep unless a frame is late, and then in as much of a hurry
     std::unique_lock<std::mutex> lock(game_mutex_, std::defer_lock);
     Clock::rep late = 0; // the frame the alarm went off in
     while (!cover_quit_) {
