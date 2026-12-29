@@ -1,0 +1,48 @@
+#pragma once
+
+#include "emugbds/ingb/Cartridge.h"
+#include "emugbds/ingb/Timers.h"
+#include <array>
+#include <functional>
+
+namespace emugbds::ingb {
+
+class MemoryBus {
+public:
+    void Reset();
+    bool LoadBootRom(const std::vector<uint8_t>& bytes, std::string& error);
+    uint8_t Read8(uint16_t address) const noexcept;
+    void Write8(uint16_t address, uint8_t value);
+    uint8_t CpuRead8(uint16_t address);
+    void CpuWrite8(uint16_t address, uint8_t value);
+    void TickM();
+    void RequestInterrupt(unsigned bit) noexcept { interrupt_flags_ |= static_cast<uint8_t>(1u << bit); }
+    uint8_t PendingInterrupts() const noexcept { return interrupt_enable_ & interrupt_flags_ & 0x1F; }
+    void AcknowledgeInterrupt(unsigned bit) noexcept { interrupt_flags_ &= static_cast<uint8_t>(~(1u << bit)); }
+    void SetButtons(uint8_t pressed) noexcept;
+    void SetSerialCapture(std::function<void(uint8_t)> capture) { serial_capture_ = std::move(capture); }
+    uint64_t m_cycles() const noexcept { return m_cycles_; }
+    bool dma_active() const noexcept { return dma_index_ < 160; }
+    bool boot_mapped() const noexcept { return boot_mapped_; }
+    Cartridge& cartridge() noexcept { return cartridge_; }
+    Timers& timers() noexcept { return timers_; }
+    void SyncState(core::StateStream& s);
+
+private:
+    uint8_t Joypad() const noexcept;
+    Cartridge cartridge_;
+    Timers timers_;
+    std::array<uint8_t, 0x2000> vram_{}, wram_{};
+    std::array<uint8_t, 160> oam_{};
+    std::array<uint8_t, 127> hram_{};
+    std::array<uint8_t, 128> io_{};
+    std::vector<uint8_t> boot_rom_;
+    std::function<void(uint8_t)> serial_capture_;
+    uint64_t m_cycles_ = 0;
+    uint16_t dma_index_ = 160, serial_clock_ = 0;
+    uint8_t dma_source_ = 0, serial_bits_ = 0, serial_sent_ = 0;
+    uint8_t interrupt_flags_ = 0, interrupt_enable_ = 0, buttons_ = 0;
+    bool boot_mapped_ = false;
+};
+
+} // namespace emugbds::ingb
