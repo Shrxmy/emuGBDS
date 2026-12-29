@@ -296,7 +296,8 @@ private:
     void RunEmulation(Clock::time_point frame_begin);
     bool TickOnce(bool queue_audio);
     void QueueAudio(const runtime::AudioChunk& audio);
-    void StretchAudio(); // audio_tail_ to the game's real speed, when the PC cannot hold the full one
+    void ObserveFrameRatio(double ratio, double work);
+    void StretchAudio(uint32_t queued); // audio_tail_ to the game's real speed, when the PC cannot hold the full one
     void FadeOutAudio(); // plays the last moment backwards into silence: a cut would click
     // Copies the picture. True when it is another one than before; only then the graphics card gets it.
     bool UpdatePicture();
@@ -601,6 +602,8 @@ private:
     Clock::time_point next_frame_{};
     double audio_level_ = 0.0; // the queue's length in seconds, smoothed
     double frame_ratio_ = 1.0;     // how long frames take, 1 = as on the console, smoothed over about 20
+    double previous_work_ = 0.0; // consecutive over-budget frames can drain the queue before busy_ catches up
+    double slow_work_ = 0.0;
     double busy_ = 0.0;            // the part of its time a frame needs, smoothed the same way
     uint64_t slowed_chunks_ = 0;   // frames whose sound was stretched
     double played_ = 0.0;      // seconds not in settings_.playtime yet

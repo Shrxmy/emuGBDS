@@ -25,6 +25,7 @@
 #include <array>
 #include <cctype>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
@@ -1651,10 +1652,41 @@ void Sound(const fs::path& gba) {
     ui.app.QueueAudio(chunk);
     Expect(ui.app.audio_tail_ == loud, "then plays as it is");
     ui.app.busy_ = 1.25; // the PC manages 80% of full speed
-    ui.app.audio_level_ = 1.0;
+    SDL_PauseAudioDevice(ui.app.audio_device_, 1);
+    SDL_ClearQueuedAudio(ui.app.audio_device_);
+    const std::vector<uint8_t> queued(kAudioQueueTargetBytes);
+    SDL_QueueAudio(ui.app.audio_device_, queued.data(), kAudioQueueTargetBytes);
     ui.app.QueueAudio(chunk);
+    SDL_PauseAudioDevice(ui.app.audio_device_, 0);
     Expect(ui.app.audio_tail_.size() == loud.size() / 4u * 5u && ui.app.audio_tail_.front() == 10000 && ui.app.audio_tail_.back() == 10000,
         "sound slows down with the game instead of stopping in between");
+    ui.app.busy_ = 0.0;
+    ui.app.frame_ratio_ = 1.0;
+    ui.app.previous_work_ = 0.0;
+    ui.app.audio_tail_ = loud;
+    ui.app.ObserveFrameRatio(3.0, 3.0);
+    ui.app.StretchAudio(kAudioQueueTargetBytes / 2u);
+    Expect(ui.app.audio_tail_ == loud, "one stall does not slow the sound");
+    ui.app.ObserveFrameRatio(3.0, 3.0);
+    ui.app.StretchAudio(kAudioQueueTargetBytes / 2u);
+    Expect(ui.app.audio_tail_.size() >= 3u * loud.size(), "two slow frames protect the queue during startup");
+    ui.app.busy_ = 1.25;
+    for (double ratio : {1.78, 3.0}) {
+        for (int i = 0; i < 200; ++i) {
+            ui.app.ObserveFrameRatio(ratio, ratio);
+        }
+        ui.app.audio_tail_ = loud;
+        ui.app.StretchAudio(kAudioQueueTargetBytes);
+        const auto samples = ui.app.audio_tail_.size();
+        Expect(samples == 2u * static_cast<size_t>(std::lround(548.0 * ratio)), "sound covers sustained slow frames");
+        ui.app.audio_tail_ = loud;
+        ui.app.StretchAudio(kAudioQueueTargetBytes / 2u);
+        Expect(ui.app.audio_tail_.size() == samples + 512u, "recover a quarter of the stereo queue deficit");
+        ui.app.audio_tail_ = loud;
+        ui.app.StretchAudio(kAudioQueueTargetBytes * 2u);
+        Expect(ui.app.audio_tail_.size() < samples && ui.app.audio_tail_.size() >= loud.size(), "ease off as the queue fills");
+    }
+    ui.app.ObserveFrameRatio(1.0, 0.5);
     ui.app.frame_ratio_ = 1.01;
     ui.app.QueueAudio(chunk);
     Expect(ui.app.audio_tail_ == loud, "and small unevenness leaves it alone");

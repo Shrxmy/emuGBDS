@@ -110,14 +110,21 @@ bool App::TickOnce(bool queue_audio) {
 }
 
 
-void App::StretchAudio() {
+void App::StretchAudio(uint32_t queued) {
     // Less than 2% is jitter, or one late frame, which the queue is there for.
-    if (!Overloaded() || frame_ratio_ < 1.02 || audio_tail_.size() < 2u) {
+    const bool draining = slow_work_ > 1.2 && queued < kAudioQueueTargetBytes;
+    if ((!draining && (!Overloaded() || frame_ratio_ < 1.02)) || audio_tail_.size() < 2u) {
         return;
     }
-    constexpr double kTarget = static_cast<double>(kAudioQueueTargetBytes) / (kSampleBytes * kSampleRate);
-    const double ratio = frame_ratio_ + std::clamp(kTarget - audio_level_, 0.0, 0.05); // and fill the queue up again
     const size_t pairs = audio_tail_.size() / 2u;
+    // Measure before adding this chunk. Recover a quarter of the missing samples per frame,
+    // and ease off when the PC speeds up before the smoothed frame time catches up.
+    const double missing = (static_cast<double>(kAudioQueueTargetBytes) - queued) / kSampleBytes;
+    const double speed = draining ? std::max(frame_ratio_, slow_work_) : frame_ratio_;
+    const double ratio = std::clamp(speed + missing * 0.25 / static_cast<double>(pairs), 1.0, 4.0);
+    if (ratio == 1.0) {
+        return;
+    }
     const size_t longer = static_cast<size_t>(std::lround(static_cast<double>(pairs) * ratio));
     std::vector<int16_t> out(longer * 2u);
     for (size_t i = 0u; i < longer; ++i) {
@@ -148,7 +155,8 @@ void App::QueueAudio(const runtime::AudioChunk& audio) {
         audio_gain_ = 0.0f;
         audio_fed_ = false;
     }
-    if (!audio_fed_) {
+    const bool priming = !audio_fed_;
+    if (priming) {
         const std::vector<uint8_t> silence(kAudioQueueTargetBytes, 0u); // the head start the queue should always have
         SDL_QueueAudio(audio_device_, silence.data(), kAudioQueueTargetBytes);
         audio_level_ = static_cast<double>(kAudioQueueTargetBytes) / (kSampleBytes * kSampleRate);
@@ -166,7 +174,7 @@ void App::QueueAudio(const runtime::AudioChunk& audio) {
         }
     }
     audio_gain_ = gain;
-    StretchAudio();
+    StretchAudio(priming ? kAudioQueueTargetBytes : queued);
     if (audio_tail_.size() >= 2u) {
         audio_last_ = {audio_tail_[audio_tail_.size() - 2u], audio_tail_.back()};
     }

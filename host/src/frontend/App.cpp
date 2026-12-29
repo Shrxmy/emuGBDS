@@ -198,7 +198,8 @@ void App::Frame() {
     }
     if (even && last_frame_ != Clock::time_point{}) {
         const double ratio = std::chrono::duration<double>(now - last_frame_) / (frame_time_ * static_cast<double>(1u + covered_ - covered_before));
-        frame_ratio_ += (std::clamp(ratio, 0.5, 1.4) - frame_ratio_) * 0.05;
+        const double work = covered == 0u ? std::chrono::duration<double>(present_end - frame_begin) / frame_time_ : 0.0;
+        ObserveFrameRatio(ratio, work);
         using Milliseconds = std::chrono::duration<double, std::milli>;
         parts_.ui = Milliseconds(emulate_begin - frame_begin).count();
         parts_.emulate = Milliseconds(present_begin - emulate_begin).count();
@@ -218,10 +219,21 @@ void App::Frame() {
         }
     }
     last_frame_ = even ? now : Clock::time_point{};
-    frame_ratio_ = even ? frame_ratio_ : 1.0;
+    if (!even) {
+        frame_ratio_ = 1.0;
+        previous_work_ = slow_work_ = 0.0;
+    }
     if (options_.frame_limit != 0u && executed_frames_ >= options_.frame_limit) {
         quit_ = true;
     }
+}
+
+
+void App::ObserveFrameRatio(double ratio, double work) {
+    slow_work_ = std::min(previous_work_, work);
+    previous_work_ = work;
+    // Track sustained slowdown down to about 17 FPS, but limit the effect of a single stall.
+    frame_ratio_ += (std::clamp(ratio, 0.5, 3.5) - frame_ratio_) * 0.05;
 }
 
 
