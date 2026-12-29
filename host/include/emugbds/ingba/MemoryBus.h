@@ -184,6 +184,14 @@ private:
     // KEYCNT enables its IRQ and its button condition is met; the IRQ comes when that becomes true.
     bool KeyCombinationHeld() const noexcept;
     void WriteKeyCnt(uint16_t value) noexcept;
+    // The serial port (Serial.cpp), 4000120h-400015Bh.
+    static bool InSerial(uint32_t address) noexcept {
+        return address - 0x04000120u < 0x3Cu && (address & ~3u) != 0x04000130u; // the keypad is in between
+    }
+    uint16_t ReadSerial(uint32_t address) const noexcept;
+    void WriteSerial(uint32_t address, uint16_t value) noexcept;
+    void FinishSerial() noexcept;
+    void SyncSerial(core::StateStream& s);
     static constexpr uint64_t kNever = ~uint64_t{0};
     // Called by every access whose moment matters: lets the time pass that the CPU has spent since its last one.
     void CatchUp() const;
@@ -288,6 +296,7 @@ private:
     uint64_t lcd_event_ = kNever;
     uint64_t timer_event_ = kNever;
     uint64_t dma_event_ = kNever;
+    uint64_t serial_event_ = kNever; // the end of a transfer
     std::array<uint64_t, 4u> interrupt_changes_{kNever, kNever, kNever, kNever}; // when interrupt_line_ will flip
     bool attention_ = true;
     bool interrupt_requested_ = false; // IME and an enabled flag, now

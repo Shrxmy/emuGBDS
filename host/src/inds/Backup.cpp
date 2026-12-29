@@ -80,6 +80,13 @@ void Backup::AssumeFlash(size_t size) {
 
 
 uint8_t Backup::Transfer(uint8_t out, bool busy) {
+    if (session_.empty() && !refused_ && busy && !fram_ && out != kReadStatus) {
+        (data_.size() == 0x2000u ? fram_ : refused_) = true;
+    }
+    if (refused_) {
+        return 0xFFu;
+    }
+    busy = busy && !fram_;
     session_.push_back(out);
     const uint32_t position = static_cast<uint32_t>(session_.size() - 1u);
     if (position == 0u && address_bytes_ == 2u && write_enabled_ &&
@@ -106,6 +113,10 @@ uint8_t Backup::Transfer(uint8_t out, bool busy) {
 
 
 uint32_t Backup::Deselect() {
+    if (refused_) {
+        refused_ = false;
+        return 0u;
+    }
     if (address_bytes_ == 0u && probed_address_bytes_ == 0u && session_.size() >= 3u && session_.size() <= 5u &&
         session_[0] == kRead && std::count(session_.begin(), session_.end(), uint8_t{0u}) == static_cast<ptrdiff_t>(session_.size()) - 1) {
         // Nintendo's library first reads the byte at 0, to see whether the chip answers: command, address, data.
@@ -152,7 +163,7 @@ uint32_t Backup::Deselect() {
 uint32_t Backup::WriteCycles() const noexcept {
     constexpr uint32_t kCyclesPerMs = 33514u;
     const uint8_t command = session_.empty() ? uint8_t{0u} : session_[0];
-    if (!session_write_enabled_ || address_bytes_ == 0u || data_.size() == 0x8000u) { // 32K chips are all FRAM
+    if (!session_write_enabled_ || address_bytes_ == 0u || data_.size() == 0x8000u || fram_) { // 32K chips are all FRAM
         return 0u;
     }
     if (command == kWriteStatus) {
@@ -304,6 +315,12 @@ void Backup::SyncState(core::StateStream& s) {
         s.Value(flash_);
         s.Require(data_.empty() || (ValidSize(data_.size()) && address_bytes_ != 0u));
         s.Require(address_bytes_ <= 3u && probed_address_bytes_ <= 3u && (!flash_ || address_bytes_ == 3u));
+    }
+    if (s.version() >= 15u) {
+        s.Value(fram_);
+        s.Value(refused_);
+    } else {
+        fram_ = refused_ = false;
     }
 }
 

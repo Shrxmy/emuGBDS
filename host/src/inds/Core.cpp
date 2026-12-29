@@ -221,6 +221,7 @@ bool Core::RunFrame(std::string& error) {
 
     bus_.io().sound().ClearSamples();
     if (cpus_active_ && bus_.io().sleeping()) {
+        bus_.io().AdvanceClock(kArm7CyclesPerFrame);
         if (!bus_.io().WakeRequested(1)) {
             std::fill(frame_.begin(), frame_.end(), 0xFF000000u); // everything is off, the screens included
             ++frame_counter_;

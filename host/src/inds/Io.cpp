@@ -39,6 +39,8 @@ constexpr uint32_t kVramCntHI = 0x04000248u;  // ARM9 VRAMCNT_H-I
 constexpr uint32_t kPostFlg = 0x04000300u;    // POSTFLG | HALTCNT << 8 (ARM7)
 constexpr uint32_t kPowCnt = 0x04000304u;
 constexpr uint32_t kRtc = 0x04000138u;       // ARM7 RTC lines (low half)
+constexpr uint32_t kRcntSi = 1u << 2;
+constexpr uint32_t kRcntSiOutput = 1u << 6;
 constexpr uint32_t kMathFirst = 0x04000280u; // ARM9 divider and square root
 constexpr uint32_t kMathLast = 0x040002BCu;
 constexpr uint32_t kSoundFirst = 0x04000400u; // ARM7 sound channels, control, bias, capture
@@ -227,6 +229,11 @@ bool Io::ReadWord(int cpu, uint32_t address, uint32_t mask, uint32_t& value) {
             return false;
         }
         value = rcnt_ | (static_cast<uint32_t>(ExtKeys()) << 16u);
+        if (rtc_.interrupt_low()) {
+            value &= ~kRcntSi; // the clock pulls it down, whatever else is there
+        } else if ((rcnt_ & kRcntSiOutput) == 0u) {
+            value |= kRcntSi;
+        }
         return true;
     case kRtc:
         value = rtc_.Read();
@@ -358,6 +365,7 @@ bool Io::WriteWord(int cpu, uint32_t address, uint32_t value, uint32_t mask) {
         }
         if ((mask & 0xFFFFu) != 0u) {
             rtc_.Write(static_cast<uint16_t>(value), static_cast<uint16_t>(mask));
+            CollectClockIrq();
         }
         return true;
     case kIpcSync:
@@ -483,9 +491,20 @@ void Io::AdvanceTimers(uint32_t cycles, bool cpus_idle) {
     if (spi_.ConsumeIrq(time_)) {
         cpus_[1].iflags |= Spi::kIrq;
     }
+    if (rtc_.running()) {
+        AdvanceClock(cycles);
+    }
     wifi_.Advance(cycles);
     if (wifi_.ConsumeIrq()) {
         cpus_[1].iflags |= Wifi::kIrq;
+    }
+}
+
+
+// GBATEK "DS Real-Time Clock", Interrupt: in general-purpose mode, with RCNT bit 8, when SI falls.
+void Io::CollectClockIrq() noexcept {
+    if (rtc_.ConsumeFallingEdge() && (rcnt_ & 0xC100u) == 0x8100u) {
+        cpus_[1].iflags |= kIrqSerial;
     }
 }
 

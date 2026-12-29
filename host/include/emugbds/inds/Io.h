@@ -38,6 +38,7 @@ public:
     static constexpr uint32_t kIrqVBlank = 1u << 0;
     static constexpr uint32_t kIrqHBlank = 1u << 1;
     static constexpr uint32_t kIrqVCount = 1u << 2;
+    static constexpr uint32_t kIrqSerial = 1u << 7; // ARM7: the SI line, which is the clock's /INT
     static constexpr uint32_t kIrqKeypad = 1u << 12;
     static constexpr uint32_t kIrqHinge = 1u << 22;
     static constexpr uint16_t kVisibleLines = 192u;
@@ -84,6 +85,7 @@ public:
     uint32_t CyclesUntilEvent() const noexcept {
         const uint64_t device = std::min(card_.event_at() == GameCard::kNever ? GameCard::kNever : CardDeadline(), spi_.event_at()) - time_;
         uint32_t cycles = static_cast<uint32_t>(std::min<uint64_t>(device, 1u << 26));
+        cycles = std::min(cycles, rtc_.CyclesUntilEvent());
         for (const TimerBatch& batch : timer_batches_) {
             cycles = std::min(cycles, batch.until_overflow - std::min(batch.pending, batch.until_overflow));
         }
@@ -104,6 +106,11 @@ public:
     // The ARM7 wrote HALTCNT power-down mode 3: both CPUs, video and sound stop until an ARM7 IRQ.
     bool sleeping() const noexcept { return sleeping_; }
     void WakeUp() noexcept { sleeping_ = false; }
+    // The clock runs on in sleep mode, and its alarms can end it.
+    void AdvanceClock(uint32_t cycles) noexcept {
+        rtc_.Advance(cycles);
+        CollectClockIrq();
+    }
     // Folding the console shut or open; opening it raises the ARM7's hinge IRQ.
     void SetLidClosed(bool closed) noexcept {
         if (lid_closed_ && !closed) {
@@ -181,6 +188,7 @@ private:
         return (old_value & ~mask) | (value & mask);
     }
     void CollectIpcIrqs() noexcept;
+    void CollectClockIrq() noexcept;
     // KEYCNT enables its IRQ and its button condition is met; the IRQ comes when that becomes true.
     bool KeyCombinationHeld(int cpu) const noexcept;
     uint32_t SlicePosition(int cpu) const noexcept;
@@ -218,7 +226,7 @@ private:
     std::array<uint32_t, 4> dma_fill_{};      // ARM9 DMA fill data (40000E0h-40000EFh)
     uint16_t exmem_shared_ = 0;               // EXMEMCNT bits 7-15, set by the ARM9 only
     uint16_t wifiwaitcnt_ = 0;
-    uint16_t rcnt_ = 0; // ARM7 RCNT, stored only (no serial port)
+    uint16_t rcnt_ = 0; // ARM7 RCNT: only its SI line leads anywhere, to the clock
     uint32_t held_keys_ = 0;
     bool pen_down_ = false;
     bool pumping_geometry_dma_ = false; // its writes to GXFIFO come back through WriteWord

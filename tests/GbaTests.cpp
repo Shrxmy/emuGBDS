@@ -837,6 +837,67 @@ void TestIngbaHaltWakesWithMaskedIrq(TestContext& t) {
     t.Expect(core.IsRunning(), "HALT does not make the emulation core unavailable");
 }
 
+// The serial port with nothing plugged in. What the registers read is from mGBA's test suite, which has it from a console.
+void TestIngbaSerialPort(TestContext& t) {
+    const auto core = RunGbaProgram(t, "serial", BuildProgramGbaRom({EncodeBranchRelativeWords(-2)}));
+    auto& bus = const_cast<emugbds::ingba::MemoryBus&>(core->bus());
+    struct Mode {
+        const char* name;
+        uint16_t siocnt, rcnt;            // which select it
+        uint16_t reads_siocnt, reads_rcnt; // after everything was set
+        uint16_t reads_data;               // 400012Ah
+        bool data32;
+    };
+    for (const Mode& m : {Mode{"8-bit", 0x0000u, 0x0000u, 0x4F8Fu, 0x01FDu, 0xFFFFu, false}, {"32-bit", 0x1000u, 0x0000u, 0x5F8Fu, 0x01FDu, 0xFFFFu, true},
+             {"multi-player", 0x2000u, 0x0000u, 0x6F8Fu, 0x01FFu, 0xFFFFu, false}, {"UART", 0x3000u, 0x0000u, 0x7FAFu, 0x01FFu, 0u, false},
+             {"general-purpose", 0x0000u, 0x8000u, 0x4F8Fu, 0x81FFu, 0xFFFFu, false}, {"JOY bus", 0x0000u, 0xC000u, 0x4F8Fu, 0xC1FCu, 0xFFFFu, false}}) {
+        const std::string name = std::string(m.name) + " mode: ";
+        bus.Write16(0x04000134u, static_cast<uint16_t>(m.rcnt | 0x3FFFu));
+        bus.Write16(0x04000128u, static_cast<uint16_t>(m.siocnt | 0xCFFFu));
+        for (const uint32_t address : {0x04000120u, 0x04000122u, 0x04000124u, 0x04000126u, 0x0400012Au, 0x04000140u, 0x04000150u, 0x04000154u}) {
+            bus.Write16(address, 0xFFFFu);
+        }
+        t.Expect(bus.Read16(0x04000128u) == m.reads_siocnt && bus.Read16(0x04000134u) == m.reads_rcnt, name + "SIOCNT and RCNT");
+        t.Expect(bus.Read16(0x04000120u) == (m.data32 ? 0xFFFFu : 0u) && bus.Read16(0x04000124u) == 0u, name + "the received data");
+        t.Expect(bus.Read16(0x0400012Au) == m.reads_data, name + "the data to send");
+        t.Expect(bus.Read16(0x04000140u) == 0x40u && bus.Read16(0x04000150u) == 0u && bus.Read16(0x04000154u) == 0u, name + "the JOY bus registers");
+        bus.Write32(0x04000120u, 0u);
+        bus.Write16(0x04000128u, 0u);
+    }
+
+    // The GBA's own clock sends without a partner, and nothing holds the data line down.
+    bus.Write16(0x04000134u, 0u);
+    t.Expect(bus.Read16(0x04000134u) == 0x0005u, "SO is low until SIOCNT bit 3 says otherwise");
+    for (const auto& [siocnt, cycles] : {std::pair<uint16_t, uint32_t>{0x4001u, 8u * 64u}, {0x4003u, 8u * 8u}, {0x5001u, 32u * 64u}, {0x5003u, 32u * 8u}}) {
+        const std::string name = "a transfer of " + std::to_string(cycles) + " cycles ";
+        bus.Write16(0x04000202u, 0xFFFFu);
+        bus.Write16(0x04000128u, siocnt);
+        bus.Write32(0x04000120u, 0x12345678u);
+        bus.Write16(0x0400012Au, 0x0055u);
+        bus.Write16(0x04000128u, static_cast<uint16_t>(siocnt | 0x80u));
+        bus.Elapse(cycles + 5u);
+        t.Expect((bus.Read16(0x04000128u) & 0x80u) != 0u && (bus.Read16(0x04000202u) & 0x80u) == 0u, name + "is not over early");
+        std::vector<uint8_t> state;
+        std::string error;
+        t.Expect(core->SaveState(state, error), name + "is saved: " + error);
+        for (const bool loaded : {false, true}) {
+            t.Expect(!loaded || core->LoadState(state, error), name + "goes on from a state: " + error);
+            bus.Elapse(1u);
+            t.Expect((bus.Read16(0x04000128u) & 0x80u) == 0u && (bus.Read16(0x04000202u) & 0x80u) != 0u, name + "ends with an interrupt");
+            t.Expect((siocnt & 0x1000u) != 0u ? bus.Read32(0x04000120u) == 0xFFFFFFFFu : bus.Read16(0x0400012Au) == 0x00FFu, name + "brings in ones");
+        }
+    }
+    bus.Write16(0x04000202u, 0xFFFFu);
+    bus.Write16(0x04000128u, 0x1003u);
+    bus.Write16(0x04000128u, 0x1083u);
+    bus.Elapse(1000u);
+    t.Expect((bus.Read16(0x04000128u) & 0x80u) == 0u && (bus.Read16(0x04000202u) & 0x80u) == 0u, "SIOCNT bit 14 is what asks for the interrupt");
+    bus.Write16(0x04000128u, 0x5000u);
+    bus.Write16(0x04000128u, 0x5080u);
+    bus.Elapse(280896u);
+    t.Expect((bus.Read16(0x04000128u) & 0x80u) != 0u && (bus.Read16(0x04000202u) & 0x80u) == 0u, "one that waits for the other console's clock waits");
+}
+
 void TestIngbaApuFifoMixing(TestContext& t) {
     emugbds::ingba::Apu apu;
     constexpr uint16_t kAOnTimer0BOnTimer1 = 0x4304u; // A: 100%, left+right, timer 0. B: timer 1, muted.
@@ -1236,6 +1297,7 @@ std::vector<NamedTest> GbaTests() {
         {"ingba_direct_boot_state", &TestIngbaDirectBootState},
         {"ingba_irq_wakes_halt", &TestIngbaIrqWakesHalt},
         {"ingba_halt_wakes_with_masked_irq", &TestIngbaHaltWakesWithMaskedIrq},
+        {"ingba_serial_port", &TestIngbaSerialPort},
         {"ingba_apu_fifo_mixing", &TestIngbaApuFifoMixing},
         {"ingba_apu_psg", &TestIngbaApuPsg},
         {"ingba_sound_dma_refills_fifo", &TestIngbaSoundDmaRefillsFifo},

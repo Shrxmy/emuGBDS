@@ -27,8 +27,10 @@ public:
     bool changed() const noexcept { return changed_ && !path_.empty(); }
     void MarkChanged() noexcept { changed_ = true; }
     std::tm Now() const noexcept;
+    int64_t Seconds() const noexcept; // the same moment as CivilSeconds counts
     // The hour comes with `pm` from noon on, in 24-hour mode too, where setting it takes no notice of the flag.
-    Registers Read(bool hours24, uint8_t pm) const noexcept;
+    Registers Read(bool hours24, uint8_t pm) const noexcept { return ReadAt(Seconds(), hours24, pm); }
+    Registers ReadAt(int64_t seconds, bool hours24, uint8_t pm) const noexcept;
     void Write(const Registers& registers, bool with_date, bool hours24, uint8_t pm) noexcept;
     void Reset() noexcept; // 2000-01-01, a Monday as far as the chip knows
     void FollowPc() noexcept { offset_ = 0; weekday_shift_ = 0u; }

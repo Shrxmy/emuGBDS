@@ -527,6 +527,9 @@ void MemoryBus::RunEvents() {
             }
             RefreshDmaEvent();
         }
+        if (now_ >= serial_event_) {
+            FinishSerial();
+        }
         if (now_ >= interrupt_changes_[0]) {
             std::copy(interrupt_changes_.begin() + 1, interrupt_changes_.end(), interrupt_changes_.begin());
             interrupt_changes_.back() = kNever;
@@ -540,7 +543,7 @@ void MemoryBus::RunEvents() {
 
 
 void MemoryBus::RefreshNextEvent() noexcept {
-    next_event_ = std::min({lcd_event_, timer_event_, dma_event_, interrupt_changes_[0]});
+    next_event_ = std::min({lcd_event_, timer_event_, dma_event_, serial_event_, interrupt_changes_[0]});
 }
 
 
@@ -674,6 +677,10 @@ uint8_t MemoryBus::Read8Slow(uint32_t address) const {
         }
         if (offset == 0x131u) {
             return static_cast<uint8_t>((keyinput_state_ >> 8u) & 0xFFu);
+        }
+        if (InSerial(address)) {
+            CatchUp();
+            return static_cast<uint8_t>(ReadSerial(address & ~1u) >> ((address & 1u) * 8u));
         }
         if (offset == 0x300u) {
             return postflg_;
@@ -1066,6 +1073,11 @@ void MemoryBus::Write8(uint32_t address, uint8_t value) {
             WriteKeyCnt(static_cast<uint16_t>((Io16(kKeyCntAddress) & ~(0xFFu << shift)) | (static_cast<uint32_t>(value) << shift)));
             return;
         }
+        if (InSerial(address)) {
+            const uint32_t shift = (address & 1u) * 8u;
+            WriteSerial(address & ~1u, static_cast<uint16_t>((Io16(address) & ~(0xFFu << shift)) | (static_cast<uint32_t>(value) << shift)));
+            return;
+        }
         if (address == kPostFlgAddress + 1u) {
             // HALTCNT is write-only, and out of reach for code outside the BIOS. Bit 7 distinguishes STOP from HALT.
             if (cpu_in_bios_) {
@@ -1245,6 +1257,11 @@ void MemoryBus::Write16(uint32_t address, uint16_t value) {
     }
     if (address == kKeyCntAddress) {
         WriteKeyCnt(value); // both bytes at once: half a new combination must not raise the IRQ
+        return;
+    }
+    if (InSerial(address)) {
+        CatchUp();
+        WriteSerial(address, value); // the same for its start bit and mode
         return;
     }
     Write8(address, static_cast<uint8_t>(value & 0xFFu));
@@ -1463,6 +1480,7 @@ void MemoryBus::SyncState(core::StateStream& s, bool in_bios_call) {
         interrupt_changes_.fill(kNever);
         interrupt_line_ = interrupt_requested_ = PendingInterrupts() != 0u;
     }
+    SyncSerial(s);
     apu_.SyncState(s);
     rtc_.SyncState(s);
     backup_.SyncState(s);

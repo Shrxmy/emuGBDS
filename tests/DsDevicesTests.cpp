@@ -477,14 +477,16 @@ void TestIndsCardInfrared(TestContext& t) {
     card.AttachRom(&image);
     std::string error;
     t.Expect(card.LoadSave(dir / "ir.sav", error), "an IR cart starts without a save file");
-    // One chip-select session: hold stays set until the last byte.
+    // One chip-select session: hold stays set until the last byte. Each is long after the one before: the chip is ready.
+    uint64_t now = 0u;
     const auto session = [&](std::initializer_list<uint8_t> bytes) {
+        now += 33513982u;
         std::vector<uint8_t> in;
         size_t left = bytes.size();
         for (uint8_t byte : bytes) {
             const uint32_t control = --left == 0u ? 0xA000u : 0xA040u; // slot enabled, SPI mode, hold
-            card.WriteWord(0x00u, control | (static_cast<uint32_t>(byte) << 16u), 0x00FFFFFFu, 0u);
-            in.push_back(static_cast<uint8_t>(card.ReadWord(0x00u, 0u) >> 16u));
+            card.WriteWord(0x00u, control | (static_cast<uint32_t>(byte) << 16u), 0x00FFFFFFu, now);
+            in.push_back(static_cast<uint8_t>(card.ReadWord(0x00u, now) >> 16u));
         }
         return in;
     };
@@ -921,6 +923,189 @@ void TestIndsRtc(TestContext& t) {
 }
 
 
+// The clock's interrupts (Seiko's S-35190A data sheet, "Interrupts"): /INT is the SI line of RCNT and raises IF bit 7 when it falls.
+void TestIndsRtcInterrupts(TestContext& t) {
+    using Bytes = std::vector<uint8_t>;
+    constexpr std::time_t noon = 1767268800; // 2026-01-01 12:00, a Thursday
+    auto memory = std::make_unique<emugbds::inds::MemoryBus>();
+    emugbds::inds::MemoryBus& bus = *memory;
+    auto& arm7 = bus.arm7();
+    const auto lines = [&](uint32_t value) { arm7.Write16(0x04000138u, static_cast<uint16_t>(value)); };
+    const auto transfer = [&](const Bytes& out, size_t reads) { // a command, what it writes, what it reads
+        Bytes in(reads);
+        lines(0x72u);
+        lines(0x76u);
+        for (const uint8_t byte : out) {
+            for (uint32_t bit = 0u; bit < 8u; ++bit) {
+                lines(0x74u | ((byte >> bit) & 1u));
+                lines(0x76u | ((byte >> bit) & 1u));
+            }
+        }
+        for (uint8_t& byte : in) {
+            for (uint32_t bit = 0u; bit < 8u; ++bit) {
+                lines(0x64u);
+                lines(0x66u);
+                byte = static_cast<uint8_t>(byte | ((arm7.Read16(0x04000138u) & 1u) << bit));
+            }
+        }
+        lines(0x72u);
+        return in;
+    };
+    const auto write = [&](const Bytes& bytes) { transfer(bytes, 0u); };
+    const auto status1 = [&]() { return transfer({0x86u}, 1u)[0]; };
+    const auto low = [&]() { return (arm7.Read16(0x04000134u) & 4u) == 0u; };
+    const auto raised = [&]() { // and acknowledged
+        const bool set = (arm7.Read32(0x04000214u) & 0x80u) != 0u;
+        arm7.Write32(0x04000214u, 0x80u);
+        return set;
+    };
+    const auto at = [&](int64_t seconds) { // the PC's clock, and 1/128 s for the chip to see it
+        emugbds::core::fixed_console_time = noon + seconds;
+        bus.io().AdvanceClock(261828u);
+    };
+    const auto start = [&]() {
+        bus.io().Reset();
+        emugbds::core::fixed_console_time = noon;
+        arm7.Write16(0x04000134u, 0x8100u); // general-purpose mode, interrupt from SI
+        raised();
+    };
+
+    start();
+    write({0x46u, 0x04u});                 // INT1: alarm
+    write({0x16u, 0x00u, 0xD2u, 0x81u}); // any day, 12 PM, minute 1
+    at(59);
+    t.Expect(!raised() && !low(), "no alarm before its time");
+    at(60);
+    t.Expect(raised() && low(), "the alarm pulls /INT low and raises the ARM7's interrupt");
+    t.Expect(status1() == 0x12u && status1() == 0x02u, "status 1 says which alarm it was, once");
+    at(120);
+    t.Expect(!raised() && low(), "/INT stays low, so there is no second interrupt");
+    write({0x46u, 0x00u});
+    t.Expect(!low(), "until the program turns the alarm off");
+    at(86400 + 60 - 30);
+    write({0x46u, 0x04u});
+    at(86400 + 60);
+    t.Expect(raised(), "an alarm without a day comes on the next one too");
+    write({0x46u, 0x00u});
+    write({0x46u, 0x04u});
+    at(86400 + 90);
+    t.Expect(!raised() && !low(), "turned on within its minute it waits for tomorrow");
+
+    start();
+    write({0x46u, 0x40u});                 // INT2: alarm 2
+    write({0x56u, 0x84u, 0xD2u, 0x81u}); // the same time on a Friday
+    at(60);
+    t.Expect(!raised(), "an alarm looks at the day if it is told to");
+    at(86400);
+    raised();
+    at(86400 + 60);
+    t.Expect(raised() && low() && status1() == 0x22u, "alarm 2 has its own flag");
+
+    start();
+    write({0x46u, 0x04u});
+    write({0x16u, 0x00u, 0xD2u, 0x81u});
+    arm7.Write16(0x04000134u, 0x8000u);
+    at(60);
+    t.Expect(!raised() && low(), "without RCNT bit 8 the line falls and nothing is raised");
+    start();
+    write({0x46u, 0x04u});
+    write({0x16u, 0x00u, 0x92u, 0x81u}); // 12, but AM
+    at(60);
+    t.Expect(!raised(), "the PM flag has to be right, in 24-hour mode too");
+
+    start();
+    write({0x46u, 0x02u});
+    at(60);
+    t.Expect(raised(), "every minute: its first");
+    at(120);
+    t.Expect(!raised() && low(), "held low after that");
+    start();
+    write({0x46u, 0x07u});
+    at(60);
+    const bool first = raised() && low();
+    at(60);
+    t.Expect(first && !low(), "the other minute mode lets go after a moment");
+    at(120);
+    t.Expect(raised(), "so the next one comes as well");
+
+    for (const auto& [bits, hertz] : {std::pair<uint8_t, uint32_t>{0x01u, 1u}, {0x02u, 2u}, {0x04u, 4u}, {0x08u, 8u}, {0x10u, 16u}}) {
+        start();
+        write({0x46u, 0x01u});
+        write({0x16u, bits});
+        uint32_t count = 0u;
+        for (uint32_t tick = 0u; tick < 3u * 128u; ++tick) {
+            at(0);
+            count += raised() ? 1u : 0u;
+        }
+        t.Expect(count == 3u * hertz, std::to_string(hertz) + " Hz gave " + std::to_string(count) + " interrupts in 3 seconds");
+    }
+
+    // A state in between. The clock is the PC's, so an alarm that was due since then comes right after loading.
+    start();
+    write({0x46u, 0x04u});
+    write({0x16u, 0x00u, 0xD2u, 0x81u});
+    at(30);
+    auto& rtc = bus.io().rtc();
+    const auto sync = [&](emugbds::core::StateStream& s) { rtc.SyncState(s); };
+    std::string error;
+    std::vector<uint8_t> waiting;
+    std::vector<uint8_t> rung;
+    t.Expect(emugbds::core::StateStream::Save(sync, waiting), "a state before the alarm");
+    at(60);
+    raised();
+    t.Expect(emugbds::core::StateStream::Save(sync, rung), "and one after it");
+    start();
+    t.Expect(emugbds::core::StateStream::Load(sync, rung, error) && low() && !raised(), "/INT is low as it was: " + error);
+    at(61);
+    t.Expect(!raised() && status1() == 0x12u, "and does not fall again");
+    start();
+    t.Expect(emugbds::core::StateStream::Load(sync, waiting, error) && !low(), "the alarm is set: " + error);
+    at(7200);
+    t.Expect(raised() && low(), "and was missed while the emulator was closed");
+    emugbds::core::fixed_console_time = 0;
+}
+
+
+// An alarm wakes a console that sleeps with nothing else to wait for.
+void TestIndsRtcWakesConsole(TestContext& t) {
+    std::vector<uint32_t> arm7 = {
+        EncodeLdrLiteralAt(0u, 0x00u, 0x40u), EncodeMovImm(1u, 0x80u), EncodeStrReg(1u, 0u, 0u), // IE = SI
+        EncodeLdrLiteralAt(0u, 0x0Cu, 0x44u), EncodeLdrLiteralAt(1u, 0x10u, 0x48u), 0xE1C010B0u, // RCNT = 8100h
+        EncodeLdrLiteralAt(0u, 0x18u, 0x4Cu), EncodeMovImm(1u, 0xC0u), 0xE5C01000u,             // HALTCNT: sleep
+        EncodeAddImm(5u, 5u, 1u), EncodeBranchRelativeWords(-3)};
+    arm7.resize(0x14u, 0u);
+    arm7[0x10u] = 0x04000210u;
+    arm7[0x11u] = 0x04000134u;
+    arm7[0x12u] = 0x8100u;
+    arm7[0x13u] = 0x04000301u;
+    const auto path = MakeTempRoot() / "inds-alarm" / "alarm.nds";
+    WriteFile(path, BuildDualCpuNdsRom({EncodeBranchRelativeWords(-2)}, arm7));
+    emugbds::core::fixed_console_time = 1767268800; // 12:00
+    emugbds::inds::Core core;
+    std::string error;
+    if (BootSyntheticDs(t, core, path)) {
+        auto& bus = const_cast<emugbds::inds::MemoryBus&>(core.memory()).arm7();
+        const auto write = [&](std::initializer_list<uint8_t> bytes) {
+            bus.Write16(0x04000138u, 0x72u);
+            bus.Write16(0x04000138u, 0x76u);
+            for (const uint8_t byte : bytes) {
+                for (uint32_t bit = 0u; bit < 8u; ++bit) {
+                    bus.Write16(0x04000138u, static_cast<uint16_t>(0x74u | ((byte >> bit) & 1u)));
+                    bus.Write16(0x04000138u, static_cast<uint16_t>(0x76u | ((byte >> bit) & 1u)));
+                }
+            }
+            bus.Write16(0x04000138u, 0x72u);
+        };
+        write({0x46u, 0x04u});
+        write({0x16u, 0x00u, 0xD2u, 0x81u}); // 12:01
+        t.Expect(core.RunFrame(error) && core.sleeping() && core.RunFrame(error) && core.RunFrame(error) && core.sleeping(), "the console sleeps");
+        emugbds::core::fixed_console_time += 60;
+        t.Expect(core.RunFrame(error) && !core.sleeping() && core.arm7().r[5] != 0u, "the alarm wakes it");
+    }
+    emugbds::core::fixed_console_time = 0;
+}
+
+
 // The save chip shows how long it writes in its status register; Nintendo's library waits for that after every page.
 void TestIndsSaveChipBusy(TestContext& t) {
     const auto dir = MakeTempRoot() / "inds-save-busy";
@@ -980,6 +1165,48 @@ void TestIndsSaveChipBusy(TestContext& t) {
         session(read);
         t.Expect((session({0x05u, 0u}) & 3u) == 2u, what + " stays write enabled over a read, and not busy");
     }
+
+    // While it writes, it ignores everything but the status command (data sheets of ST's M95 EEPROM and M45PE FLASH).
+    insert(0x10000u, "a 64K EEPROM");
+    session({0x06u});
+    session({0x02u, 0u, 0u, 0x5Au});
+    const uint64_t written = now;
+    t.Expect(session({0x03u, 0u, 0u, 0u}) == 0xFFu, "a busy chip does not answer a read");
+    session({0x06u});
+    session({0x02u, 0u, 1u, 0x77u});
+    t.Expect(card.backup().data()[0] == 0x5Au && card.backup().data()[1] == 0u, "nor take another write");
+    t.Expect((session({0x05u, 0u}) & 3u) == 3u, "its status is there all the time");
+    // A read that begins just before it is ready is ignored to its end.
+    now = written + 5u * kMs - 160u;
+    t.Expect(session({0x03u, 0u, 0u, 0u}) == 0xFFu && now > written + 5u * kMs, "a command it has missed the start of does not count");
+    t.Expect(session({0x03u, 0u, 0u, 0u}) == 0x5Au, "the next one does");
+    t.Expect((session({0x05u, 0u}) & 3u) == 0u, "and what it ignored left no write enable latch");
+    session({0x02u, 0u, 1u, 0x77u});
+    t.Expect(card.backup().data()[1] == 0u, "so a write needs a new one");
+
+    // An 8K chip may be FRAM, which is never busy. A game that does not wait knows that it is.
+    insert(0x2000u, "an 8K chip");
+    session({0x06u});
+    session({0x02u, 0u, 0u, 0x11u});
+    session({0x06u});
+    session({0x02u, 0u, 1u, 0x22u});
+    t.Expect(card.backup().data()[0] == 0x11u && card.backup().data()[1] == 0x22u, "a game with 8K of FRAM does not lose its second write");
+    t.Expect((session({0x05u, 0u}) & 1u) == 0u, "and the chip is not busy from then on");
+
+    // Both are in a state.
+    insert(0x10000u, "a 64K EEPROM");
+    session({0x06u});
+    session({0x02u, 0u, 0u, 0x5Au});
+    card.WriteWord(0u, 0xA040u | (0x03u << 16u), 0x00FFFFFFu, now); // a read it ignores, and the state in the middle of it
+    now += 64u;
+    const auto sync = [&](emugbds::core::StateStream& s) { card.SyncState(s, now); };
+    std::vector<uint8_t> state;
+    t.Expect(emugbds::core::StateStream::Save(sync, state), "a state in an ignored command");
+    now += 5u * kMs;
+    session({0u, 0u, 0u});
+    t.Expect(session({0x03u, 0u, 0u, 0u}) == 0x5Au, "the game goes on");
+    t.Expect(emugbds::core::StateStream::Load(sync, state, error), "back to it: " + error);
+    t.Expect(session({0u, 0u, 0u}) == 0xFFu && session({0x03u, 0u, 0u, 0u}) == 0xFFu, "the rest is ignored too, and it is still busy");
 }
 
 
@@ -1627,6 +1854,8 @@ std::vector<NamedTest> DsDevicesTests() {
         {"inds_slot2_cartridge", &TestIndsSlot2Cartridge},
         {"inds_math_unit", &TestIndsMathUnit},
         {"inds_rtc", &TestIndsRtc},
+        {"inds_rtc_interrupts", &TestIndsRtcInterrupts},
+        {"inds_rtc_wakes_console", &TestIndsRtcWakesConsole},
         {"inds_save_chip_busy", &TestIndsSaveChipBusy},
         {"inds_card_wait", &TestIndsCardWait},
     };

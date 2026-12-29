@@ -104,6 +104,7 @@ set(EMUGBDS_ARM_CPU_SOURCES
 set(EMUGBDS_INHOUSE_GBA_SOURCES
     host/src/ingba/Core.cpp
     host/src/ingba/MemoryBus.cpp
+    host/src/ingba/Serial.cpp
     host/src/ingba/SoundDriver.cpp
     host/src/ingba/Dma.cpp
     host/src/ingba/VideoMemory.cpp

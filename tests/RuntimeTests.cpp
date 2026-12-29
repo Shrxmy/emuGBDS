@@ -257,10 +257,27 @@ void UndoGbaClock(std::vector<uint8_t>& state) {
 }
 
 
+// `state` without its checksum and without what version 15 added: the DS clock's interrupts and how its save chip answers while
+// busy, or the GBA's serial port.
+std::vector<uint8_t> WithoutVersion15(std::vector<uint8_t> state) {
+    const auto erase = [&state](size_t end, ptrdiff_t size) {
+        state.erase(state.begin() + static_cast<ptrdiff_t>(end) - size, state.begin() + static_cast<ptrdiff_t>(end));
+    };
+    state.resize(state.size() - 8u);
+    if (FindTag(state, "SPI_") < state.size()) {
+        erase(FindTag(state, "WIFI"), 19);
+        erase(FindTag(state, "SPI_") - 32u, 2);
+    } else {
+        erase(FindTag(state, "APU_"), 8);
+    }
+    return state;
+}
+
+
 // `state` without its checksum and without what version 12 added: which BIOS files it needs, and the DS microphone's noise.
 std::vector<uint8_t> WithoutBiosIds(std::vector<uint8_t> state) {
     const auto erase = [&state](size_t at, ptrdiff_t size) { state.erase(state.begin() + static_cast<ptrdiff_t>(at), state.begin() + static_cast<ptrdiff_t>(at) + size); };
-    state.resize(state.size() - 8u);
+    state = WithoutVersion15(std::move(state));
     if (FindTag(state, "SPI_") < state.size()) {
         state.resize(state.size() - 16u);
         { // version 13: the windows of both engines, how far cartridge, SPI bus, divider and square root are
@@ -530,6 +547,45 @@ void TestOlderGbaStates(TestContext& t) {
             core.SaveState(resaved, error) && again == resaved && again[16u + 69u] == 0u, name + "saves in the current layout");
     }
 }
+
+// Version 14, the last one without the DS clock's interrupts and the GBA's serial port. A program may have set both up already,
+// and read back whatever it had written.
+void TestVersion14States(TestContext& t) {
+    const auto dir = MakeTempRoot() / "version-14";
+    std::string error;
+    {
+        WriteFile(dir / "spin.gba", BuildProgramGbaRom({EncodeBranchRelativeWords(-2)}));
+        emugbds::ingba::Core core;
+        t.Expect(core.Initialize(error) && core.LoadRom(dir / "spin.gba", error) && core.RunFrame(error), "a GBA program");
+        auto& bus = const_cast<emugbds::ingba::MemoryBus&>(core.bus());
+        std::vector<uint8_t> state;
+        core.SaveState(state, error);
+        state = WithoutVersion15(state);
+        const size_t io = FindTag(state, "GBMB") + 4u + 16u + 8u + 0x40000u + 8u + 0x8000u + 0x400u + 0x18000u + 0x400u;
+        const auto poke = [&](size_t offset, uint16_t value) { std::memcpy(&state[io + offset], &value, sizeof(value)); };
+        poke(0x120u, 0x1234u);
+        poke(0x128u, 0xFFFFu); // UART mode, everything set
+        poke(0x134u, 0x3FFFu);
+        poke(0x150u, 0x5678u);
+        t.Expect(core.LoadState(Relabel(state, 14u), error), "a version 14 GBA state loads: " + error);
+        t.Expect(bus.Read16(0x04000120u) == 0u && bus.Read16(0x04000128u) == 0x7FAFu && bus.Read16(0x04000134u) == 0x01FFu &&
+            bus.Read16(0x04000150u) == 0u, "its serial registers read as the port has them now");
+        poke(0x128u, 0x5081u); // a transfer the old port never ended
+        t.Expect(core.LoadState(Relabel(state, 14u), error) && core.RunFrame(error) && (bus.Read16(0x04000128u) & 0x80u) == 0u, "a transfer in it ends");
+    }
+    {
+        WriteFile(dir / "spin.nds", BuildDualCpuNdsRom({EncodeBranchRelativeWords(-2)}, {EncodeBranchRelativeWords(-2)}));
+        emugbds::inds::Core core;
+        if (!BootSyntheticDs(t, core, dir / "spin.nds")) {
+            return;
+        }
+        std::vector<uint8_t> state;
+        std::vector<uint8_t> again;
+        t.Expect(core.RunFrame(error) && core.SaveState(state, error) && core.LoadState(Relabel(WithoutVersion15(state), 14u), error) &&
+            core.SaveState(again, error) && again == state, "a version 14 DS state loads, and saves in the current layout: " + error);
+    }
+}
+
 
 // Fills the stack the next call builds its structs on.
 #if defined(_MSC_VER)
@@ -1040,6 +1096,7 @@ std::vector<NamedTest> RuntimeTests() {
         {"save_states", &TestSaveStates},
         {"states_and_saves", &TestStatesAndSaves},
         {"older_gba_states", &TestOlderGbaStates},
+        {"version_14_states", &TestVersion14States},
         {"states_need_their_bios", &TestStatesNeedTheirBios},
         {"same_run_same_state", &TestSameRunSameState},
         {"damaged_states", &TestDamagedStates},

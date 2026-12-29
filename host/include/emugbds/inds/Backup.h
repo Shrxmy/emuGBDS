@@ -34,9 +34,9 @@ public:
     // A chip whose type is still unknown (no save file yet) becomes a blank FLASH of `size` bytes.
     void AssumeFlash(size_t size);
     // One SPI byte exchange; the session ends at Deselect (chip select released), which returns for how many ARM7 cycles the
-    // chip then is busy with what it was told to write. Only the status register shows that.
-    // shortcut: a program that does not wait still gets its next command through, for an 8K chip may be FRAM, which is never
-    // busy, and refusing would cost the save. Real EEPROM and FLASH ignore everything but the status command.
+    // chip then is busy with what it was told to write. Until then EEPROM and FLASH ignore everything but the status command,
+    // up to the end of the session, even if they get ready during it.
+    // An 8K chip may be FRAM, which is never busy, and nothing tells which but the game: one that does not wait was made for FRAM.
     uint8_t Transfer(uint8_t out, bool busy = false);
     uint32_t Deselect();
     // Writes the save file when the contents changed; returns false (with error) on failure.
@@ -64,6 +64,8 @@ private:
     uint32_t address_bytes_ = 0; // 0 = type not known yet
     uint32_t probed_address_bytes_ = 0; // of the game's first read, while the type is not known
     bool flash_ = false;
+    bool fram_ = false;    // an 8K chip whose game does not wait for it
+    bool refused_ = false; // this session began while the chip was busy
     bool write_enabled_ = false;
     bool session_write_enabled_ = false; // latch state when the current command began
     uint8_t status_ = 0;         // write-protect bits written by WRSR

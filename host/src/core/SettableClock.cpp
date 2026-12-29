@@ -51,13 +51,18 @@ bool SettableClock::Flush(std::string& error, uint8_t control) {
 }
 
 
-std::tm SettableClock::Now() const noexcept {
-    return CivilTime(CivilSeconds(ConsoleLocalTime()) + offset_);
+int64_t SettableClock::Seconds() const noexcept {
+    return CivilSeconds(ConsoleLocalTime()) + offset_;
 }
 
 
-SettableClock::Registers SettableClock::Read(bool hours24, uint8_t pm) const noexcept {
-    const std::tm now = Now();
+std::tm SettableClock::Now() const noexcept {
+    return CivilTime(Seconds());
+}
+
+
+SettableClock::Registers SettableClock::ReadAt(int64_t seconds, bool hours24, uint8_t pm) const noexcept {
+    const std::tm now = CivilTime(seconds);
     const int hour = hours24 ? now.tm_hour : now.tm_hour % 12; // 12-hour mode: 12 o'clock reads as 00h
     return {Bcd(now.tm_year % 100), Bcd(now.tm_mon + 1), Bcd(now.tm_mday), static_cast<uint8_t>((now.tm_wday + 6 + weekday_shift_) % 7),
         static_cast<uint8_t>(Bcd(hour) | (now.tm_hour >= 12 ? pm : 0u)), Bcd(now.tm_min), Bcd(now.tm_sec)};
