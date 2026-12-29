@@ -456,14 +456,16 @@
     "sha256": "cefe4edb5322375e3bd83f8a494e7d8108e4e5bcc30ea05e1886833dd6e55292",
     "status": "In-game",
     "build": "0.6.0 in development",
-    "date": "2026-12-28",
-    "evidence": "Script: new game, a first microgame, turned with left and right.",
-    "limits": "Only with the patch that puts the gyro sensor on buttons. The patched game does not react to the gyro emuGBDS now has, and the original was not at hand. Three microgames. Rumble was not checked. Sound was not checked.",
+    "date": "2026-12-29",
+    "evidence": "Scripted new game. Left and right change the angle of the scene in the spotlight microgame.",
+    "limits": "Only with the patch that puts the gyro sensor on buttons. The patched game does not react to the gyro emuGBDS now has, and the original was not at hand. Progress beyond the spotlight microgame was not verified. Rumble was not checked. Sound was not checked.",
     "pictures": {
-      "back": "0542d229d907b002dfa795ead7f92805b0556d5a058d7af54c7272ea645a8703",
+      "tilted": "f6e03c5b6dddc3b9e2df6e95b5120ea03866625ae87f8137d8441fbafe70b2b5",
+      "upright": "e5f9540ed6d42ce66a8050575c72d99dfb16eed8d360d0cd55a137dd55ebc10b",
+      "back": "bb9a199472d65a21624447b47153b3a5b739ef6533baa82e64027f4072de4b1b",
       "garage": "88e3b4d3894bb328f4298ec63c033631ccebf95d941b6675b8d276fbd83c6c7a",
-      "left": "f34d5ca176877cd33ddc7ab807bc8cbb591251086890e3ac8d786489916041d8",
-      "right": "d272ab08bae4865322fc7a77b6df8102d28aa7d4c7b09955092db9811a5e8fe8"
+      "left": "4f661dbaf8e8f898b56211d04e32e9c9fc80f9c8d3a21c543d4f32425263a34e",
+      "right": "2acce50de50360850a572c76c7a3fe6e24fe05efcee5382b80e4dee676046b7f"
     }
   },
   {

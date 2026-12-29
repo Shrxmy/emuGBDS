@@ -1076,6 +1076,83 @@ void TestIngbaDmaTiming(TestContext& t) {
     bus.RunDma();
     t.Expect(bus.Read32(0x03000000u) == 0x11111111u, "ingba DMA ignores the address bits it does not have");
     t.Expect(bus.Read32(0x03000004u) == 0u, "ingba DMA1 ignores the top two count bits");
+
+    // Measured on the console by nba-emu's ppu/status-irq-dma, and by mGBA's "DMA Prefetch".
+    for (const auto& [timing, delay] : {std::pair<uint32_t, uint32_t>{1u, 3u}, {2u, 4u}}) {
+        bus.Write16(0x040000BAu, 0u);
+        bus.Write16(0x040000B8u, 1u);
+        bus.Write16(0x040000BAu, static_cast<uint16_t>(0x8000u | (timing << 12u)));
+        bus.TriggerDmaTiming(timing);
+        bus.Elapse(delay - 1u);
+        const bool early = bus.dma_ready();
+        bus.Elapse(1u);
+        t.Expect(!early && bus.dma_ready(), (timing == 1u ? "V-Blank DMA has the bus after " : "H-Blank DMA has the bus after ") + std::to_string(delay) + " cycles");
+        bus.RunDma();
+    }
+}
+
+// As nba-emu's hw-test ppu/bgx: from H-Blank on, a DMA writes 0, 1, 2... to BG2X, two cycles each. The one the next line starts
+// with shows in where the only white pixel of the bitmap is: column 129 on a console. The lines between keep the last value, 239.
+void TestIngbaAffineLatch(TestContext& t) {
+    std::vector<uint8_t> rom = BuildSyntheticGbaRom();
+    uint32_t pc = 0u;
+    uint32_t literal = 0x200u;
+    const auto emit = [&](uint32_t word) { WriteWordLe(rom, pc, word); pc += 4u; };
+    const auto load = [&](uint32_t rd, uint32_t value) {
+        WriteWordLe(rom, literal, value);
+        emit(EncodeLdrLiteralAt(rd, pc, literal));
+        literal += 4u;
+    };
+    load(5u, 0x04000000u);
+    load(0u, 0x0403u);
+    emit(0xE1C500B0u); // STRH r0, [r5]: mode 3, BG2
+    emit(EncodeMovImm(2u, 0u));
+    emit(0xE1C522B6u); // STRH r2, [r5, #26h]: BG2PD = 0, so every line shows the first one
+    load(0u, 0x7FFFu);
+    load(1u, 0x060001DEu);
+    emit(0xE1C100B0u); // STRH r0, [r1]: pixel 239
+    load(9u, 0x03000100u);
+    emit(0xE1A01009u); // MOV r1, r9
+    emit(0xE1A03402u); // fill: MOV r3, r2, LSL #8
+    emit(0xE0C130B2u); // STRH r3, [r1], #2
+    emit(0xE2822001u); // ADD r2, r2, #1
+    emit(0xE35200F0u); // CMP r2, #240
+    emit(0x1AFFFFFAu); // BNE fill
+    load(0u, 0x08000300u);
+    load(1u, 0x03000000u);
+    emit(EncodeMovImm(2u, 11u));
+    emit(0xE4903004u); // copy: LDR r3, [r0], #4
+    emit(0xE4813004u); // STR r3, [r1], #4
+    emit(EncodeSubImmSetFlags(2u, 2u, 1u));
+    emit(0x1AFFFFFBu); // BNE copy
+    load(8u, 0x04000028u); // BG2X
+    load(11u, 0xA04000F0u); // at H-Blank, 240 halfwords to a fixed address
+    load(6u, 0x03000000u);
+    emit(0xE12FFF16u); // BX r6
+    const uint32_t loop[] = { // in IWRAM, where only the DMA can hold it up
+        0xE1D560B6u, // line: LDRH r6, [r5, #6]
+        0xE1D570B6u, // wait: LDRH r7, [r5, #6]
+        0xE1570006u, // CMP r7, r6
+        0x0AFFFFFCu, // BEQ wait
+        0xE58590B0u, // STR r9, [r5, #B0h]: DMA0SAD
+        0xE58580B4u, // STR r8, [r5, #B4h]
+        0xE585B0B8u, // STR r11, [r5, #B8h]
+        0xE3A07E19u, // MOV r7, #400
+        0xE2577001u, // delay: SUBS r7, r7, #1. Past the DMA, but without looking at it: a load could hold it up by a cycle
+        0x1AFFFFFDu, // BNE delay
+        0xEAFFFFF4u, // B line
+    };
+    for (size_t i = 0u; i < std::size(loop); ++i) {
+        WriteWordLe(rom, static_cast<uint32_t>(0x300u + i * 4u), loop[i]);
+    }
+    const auto core = RunGbaProgram(t, "affine-latch", rom, 3);
+    std::array<uint32_t, 240> lines{}; // with the white pixel in each column
+    for (uint32_t y = 1u; y < 160u; ++y) {
+        const uint32_t* row = core->video_pixels() + y * 240u;
+        ++lines[static_cast<size_t>(std::find(row, row + 239, 0xFFFFFFFFu) - row)];
+    }
+    t.Expect(lines[129] == 80u && lines[0] == 79u, "BG2X is taken over at its cycle: " + std::to_string(lines[129]) + " lines at 129, " +
+        std::to_string(lines[128] + lines[130]) + " beside it");
 }
 
 // Two affine backgrounds in mode 2 read VRAM in every cycle of a visible line, so the CPU gets its turn in H-Blank only.
@@ -1187,6 +1264,7 @@ std::vector<NamedTest> GbaVideoTests() {
         {"ingba_hle_intr_wait_time", &TestIngbaHleIntrWaitTime},
         {"ingba_block_transfer_sram", &TestIngbaBlockTransferSram},
         {"ingba_dma_timing", &TestIngbaDmaTiming},
+        {"ingba_affine_latch", &TestIngbaAffineLatch},
         {"ingba_vram_wait", &TestIngbaVramWait},
         {"ingba_video_timing_flags", &TestIngbaVideoTimingFlags},
         {"ingba_sound_bias", &TestIngbaSoundBias},

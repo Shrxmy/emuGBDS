@@ -140,3 +140,9 @@
 12349-12358 right
 12359-12368 left
 12388 shot back
+# Check that the scene still responds after holding the same angle.
+13300-13350 right
+13400 shot upright
+13450-13550 left
+13700-13800 right
+13900 shot tilted

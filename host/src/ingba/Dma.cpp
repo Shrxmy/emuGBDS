@@ -11,7 +11,9 @@ namespace emugbds::ingba {
 namespace {
 
 constexpr uint32_t kStartDelay = 3u; // from the trigger until the channel has the bus
+constexpr uint32_t kHBlankDelay = 4u; // nba-emu's hw-test ppu/status-irq-dma and mGBA's "DMA Prefetch" agree on it
 constexpr uint32_t kVideoCaptureDelay = 6u;
+constexpr uint32_t kHBlankTiming = 2u;
 constexpr uint32_t kHandBackCycles = 2u; // from the last transfer until the CPU goes on
 constexpr uint32_t kVideoCaptureTiming = 3u;
 
@@ -75,7 +77,7 @@ void MemoryBus::TriggerDmaTiming(uint32_t timing_code) {
         if ((control & kDmaEnableBit) != 0u && ((control >> 12u) & 3u) == timing_code &&
             (timing_code != kVideoCaptureTiming || (channel == 3u && video_capture_))) {
             dma_timed_ = static_cast<uint8_t>(dma_timed_ | (1u << channel));
-            RequestDma(channel, timing_code == kVideoCaptureTiming ? kVideoCaptureDelay : kStartDelay);
+            RequestDma(channel, timing_code == kVideoCaptureTiming ? kVideoCaptureDelay : timing_code == kHBlankTiming ? kHBlankDelay : kStartDelay);
         }
     }
 }

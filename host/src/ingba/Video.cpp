@@ -200,15 +200,15 @@ void Core::OnLcdEvent() {
         break;
     }
     case kVCountCompare: {
-        if (line_ < kVisibleScanlines) {
-            ReloadAffineReferences(static_cast<uint8_t>(bus_.ConsumeAffineWrites() | (line_ == 0u ? 0x0Fu : 0u)));
-        }
         const bool matched = line_ == static_cast<uint32_t>(dispstat >> 8u);
         vcount_matched_ = matched;
         bus_.SetLcdStatus(line, (dispstat & kDispStatVBlank) != 0u, false, matched);
         break;
     }
     case kVBlankInterrupt:
+        if (line_ < kVisibleScanlines) { // in the same cycle
+            ReloadAffineReferences(static_cast<uint8_t>(bus_.ConsumeAffineWrites() | (line_ == 0u ? 0x0Fu : 0u)));
+        }
         if (line_ == kVisibleScanlines && (dispstat & kDispStatVBlankIrqEnable) != 0u) {
             bus_.SetInterruptRequest(0x0001u);
         }
@@ -251,7 +251,8 @@ void Core::CompareVCount() {
 
 
 // GBATEK "Internal Reference Point Registers": BGxX/Y are copied when a frame starts, or a line after they were written
-// (nba-emu's hw-test ppu/bgx: not within the line), and move by PB/PD after every line.
+// (nba-emu's hw-test ppu/bgx: not within the line; its picture gives the cycle, counted from the start of an H-Blank DMA),
+// and move by PB/PD after every line.
 void Core::ReloadAffineReferences(uint8_t written) noexcept {
     const uint8_t* const io = bus_.video_registers();
     const auto reference = [io](uint32_t address) {
