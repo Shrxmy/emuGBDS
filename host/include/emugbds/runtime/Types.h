@@ -30,6 +30,9 @@ struct BootConfig {
     core::ModeHint mode_hint = core::ModeHint::Auto;
     std::optional<std::filesystem::path> nds_rom_path;
     std::optional<std::filesystem::path> gba_rom_path;
+    std::optional<std::filesystem::path> gb_rom_path;
+    std::optional<std::filesystem::path> gb_boot_rom_path;
+    std::optional<std::filesystem::path> gbc_boot_rom_path;
     std::optional<std::filesystem::path> slot2_rom_path;
     std::optional<std::filesystem::path> gba_bios_path;
     std::optional<std::filesystem::path> nds_bios7_path;

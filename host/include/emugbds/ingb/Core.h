@@ -27,6 +27,8 @@ public:
     bool SaveState(std::vector<uint8_t>& bytes, std::string& error);
     bool LoadState(const std::vector<uint8_t>& bytes, std::string& error);
     MemoryBus& bus() noexcept { return bus_; }
+    const MemoryBus& bus() const noexcept { return bus_; }
+    const Sm83Cpu& cpu() const noexcept { return cpu_; }
     Sm83Cpu& cpu() noexcept { return cpu_; }
 
 private:

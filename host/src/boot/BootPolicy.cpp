@@ -4,6 +4,7 @@
 #include "emugbds/core/SaveFile.h"
 #include "emugbds/gba/GbaCartridgeHeader.h"
 #include "emugbds/ingba/Backup.h"
+#include "emugbds/ingb/Cartridge.h"
 #include "emugbds/nds/NdsCartridgeHeader.h"
 
 #include <algorithm>
@@ -13,6 +14,7 @@
 #include <fstream>
 #include <string_view>
 #include <system_error>
+#include <tuple>
 
 namespace emugbds::boot {
 namespace {
@@ -77,7 +79,32 @@ std::optional<std::filesystem::path> DetectDefaultNdsFirmware(const std::vector<
     return Find(std::filesystem::path("bios") / "nds-bios" / "dsfirmware.bin", extra_roots);
 }
 
+std::optional<std::filesystem::path> DetectDefaultGbBoot(const std::vector<std::filesystem::path>& roots) {
+    auto path = Find(std::filesystem::path("bios") / "gb-bios" / "dmg_rom.bin", roots);
+    return path ? path : Find(std::filesystem::path("bios") / "gb-bios" / "mgb_boot.bin", roots);
+}
+
+std::optional<std::filesystem::path> DetectDefaultGbcBoot(const std::vector<std::filesystem::path>& roots) {
+    auto path = Find(std::filesystem::path("bios") / "gb-bios" / "cgb_boot.bin", roots);
+    return path ? path : Find(std::filesystem::path("bios") / "gb-bios" / "cgb0_boot.bin", roots);
+}
+
+RomCheck CheckGbRom(const std::filesystem::path& rom) {
+    RomCheck check;
+    std::vector<uint8_t> bytes;
+    if (!core::ReadWholeFile(rom, bytes, check.error, 1, 0x800000)) return check;
+    ingb::Cartridge cartridge;
+    if (!cartridge.Load(bytes, check.error)) return check;
+    if (!cartridge.header().header_checksum_valid) {
+        check.warning = rom.filename().u8string() + " has an invalid GB header checksum; a boot ROM may refuse it.";
+    }
+    return check;
+}
+
 RomCheck CheckRom(const std::filesystem::path& rom, bool nds) {
+    std::string extension = rom.extension().u8string();
+    std::transform(extension.begin(), extension.end(), extension.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    if (extension == ".gb" || extension == ".gbc") return CheckGbRom(rom);
     RomCheck check;
     const std::string name = rom.filename().u8string();
     std::error_code size_error;
@@ -136,6 +163,16 @@ RomCheck CheckRom(const std::filesystem::path& rom, bool nds) {
 
 
 RomCheck CheckSystemFile(const std::filesystem::path& file, SystemFile kind) {
+    if (kind == SystemFile::GbBoot || kind == SystemFile::GbcBoot) {
+        RomCheck check;
+        const size_t expected = kind == SystemFile::GbBoot ? 256u : 2304u;
+        std::vector<uint8_t> bytes;
+        if (!core::ReadWholeFile(file, bytes, check.error, 1, expected)) return check;
+        if (bytes.size() != expected) check.error = file.filename().u8string() + " must have " + std::to_string(expected) + " bytes.";
+        else if (std::all_of(bytes.begin(), bytes.end(), [&](uint8_t b) { return b == bytes[0]; }))
+            check.error = file.filename().u8string() + " is blank.";
+        return check;
+    }
     const bool gba = kind == SystemFile::GbaBios;
     const size_t limit = kind == SystemFile::DsFirmware ? core::kMaxFirmwareSize : core::kMaxBiosSize;
     // GBATEK, SWI 0Dh: the sum of all words of the BIOS, on a GBA and on a DS in GBA mode.
@@ -198,19 +235,26 @@ std::string CheckSlot2(const std::optional<std::filesystem::path>& nds, const st
 std::string SharedSaveWarning(const std::filesystem::path& rom) {
     std::string extension = rom.extension().u8string();
     std::transform(extension.begin(), extension.end(), extension.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    const std::filesystem::path other = std::filesystem::path(rom).replace_extension(extension == ".nds" ? ".gba" : ".nds");
     std::error_code error;
-    if (!std::filesystem::is_regular_file(other, error)) {
-        return {};
+    const auto folder = rom.has_parent_path() ? rom.parent_path() : std::filesystem::path(".");
+    for (std::filesystem::directory_iterator it(folder, error), end; !error && it != end; it.increment(error)) {
+        const auto& other = it->path();
+        std::string ext = other.extension().u8string();
+        std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        if (ext == extension || (ext != ".gb" && ext != ".gbc" && ext != ".gba" && ext != ".nds") ||
+            !core::SameSave(rom, other) || !it->is_regular_file(error)) continue;
+        return rom.filename().u8string() + " and " + other.filename().u8string() + " share one save file, " +
+            std::filesystem::path(rom).replace_extension(".sav").filename().u8string() +
+            ". In-game saves for this cartridge will stay in memory and be lost on close. Rename one ROM and its own .sav before playing.";
     }
-    return rom.filename().u8string() + " and " + other.filename().u8string() + " share one save file, " +
-        std::filesystem::path(rom).replace_extension(".sav").filename().u8string() +
-        ". In-game saves for this cartridge will stay in memory and be lost on close. Rename one ROM and its own .sav before playing.";
+    return {};
 }
 
 
 void ResolveDefaultBootPaths(runtime::BootConfig& config, const std::vector<std::filesystem::path>& extra_roots,
                              std::vector<std::string>* problems) {
+    if (!config.gb_boot_rom_path) config.gb_boot_rom_path = DetectDefaultGbBoot(extra_roots);
+    if (!config.gbc_boot_rom_path) config.gbc_boot_rom_path = DetectDefaultGbcBoot(extra_roots);
     if (!config.gba_bios_path.has_value()) {
         config.gba_bios_path = DetectDefaultGbaBios(extra_roots);
     }
@@ -225,6 +269,13 @@ void ResolveDefaultBootPaths(runtime::BootConfig& config, const std::vector<std:
     }
 
     if (problems != nullptr) {
+        for (auto [path, kind, name] : {std::make_tuple(&config.gb_boot_rom_path, SystemFile::GbBoot, "GB boot ROM"),
+                 std::make_tuple(&config.gbc_boot_rom_path, SystemFile::GbcBoot, "GBC boot ROM")}) {
+            if (*path) {
+                const auto check = CheckSystemFile(**path, kind);
+                if (!check.error.empty()) { problems->push_back(std::string(name) + " not used: " + check.error); path->reset(); }
+            }
+        }
         // Sizes from GBATEK. Some ARM9 BIOS dumps have the whole 32 KiB area.
         DropUnusable(config.gba_bios_path, "GBA BIOS", 0x4000u, 0x4000u, *problems);
         DropUnusable(config.nds_bios7_path, "DS ARM7 BIOS", 0x4000u, 0x4000u, *problems);

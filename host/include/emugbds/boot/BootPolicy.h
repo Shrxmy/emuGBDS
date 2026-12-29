@@ -11,6 +11,8 @@ namespace emugbds::boot {
 
 // The default BIOS/firmware files live under bios/ in the working directory, or in
 // one of `extra_roots` (checked in order after it), e.g. the executable's folder.
+std::optional<std::filesystem::path> DetectDefaultGbBoot(const std::vector<std::filesystem::path>& extra_roots = {});
+std::optional<std::filesystem::path> DetectDefaultGbcBoot(const std::vector<std::filesystem::path>& extra_roots = {});
 std::optional<std::filesystem::path> DetectDefaultGbaBios(const std::vector<std::filesystem::path>& extra_roots = {});
 std::optional<std::filesystem::path> DetectDefaultNdsBios7(const std::vector<std::filesystem::path>& extra_roots = {});
 std::optional<std::filesystem::path> DetectDefaultNdsBios9(const std::vector<std::filesystem::path>& extra_roots = {});
@@ -25,16 +27,17 @@ struct RomCheck {
     std::string error;   // it cannot run
     std::string warning; // it may run, but something is off
 };
+RomCheck CheckGbRom(const std::filesystem::path& rom);
 RomCheck CheckRom(const std::filesystem::path& rom, bool nds);
 
 // The same for a BIOS or firmware file of the right size. `error`: a game cannot start with it.
-enum class SystemFile { GbaBios, DsBios, DsFirmware };
+enum class SystemFile { GbaBios, DsBios, DsFirmware, GbBoot, GbcBoot };
 RomCheck CheckSystemFile(const std::filesystem::path& file, SystemFile kind);
 
 // Why the GBA cartridge `gba` cannot go into Slot-2 next to `nds`; empty when it can.
 std::string CheckSlot2(const std::optional<std::filesystem::path>& nds, const std::filesystem::path& gba);
 
-// Names the other system's ROM that has the same .sav as `rom` (Game.nds beside Game.gba); empty when there is none.
+// Names a GB, GBC, GBA or DS ROM that shares this cartridge's .sav; empty when there is none.
 std::string SharedSaveWarning(const std::filesystem::path& rom);
 
 } // namespace emugbds::boot

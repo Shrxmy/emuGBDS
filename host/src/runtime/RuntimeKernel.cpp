@@ -3,13 +3,16 @@
 #include "emugbds/cores/InHouseDsCoreAdapter.h"
 #include "emugbds/cores/InHouseGbaCoreAdapter.h"
 
+#include "emugbds/cores/InHouseGbCoreAdapter.h"
+
 #include <iostream>
 
 namespace emugbds::runtime {
 
-RuntimeKernel::RuntimeKernel(std::unique_ptr<core::IEmuCore> ds_core, std::unique_ptr<core::IEmuCore> gba_core)
+RuntimeKernel::RuntimeKernel(std::unique_ptr<core::IEmuCore> ds_core, std::unique_ptr<core::IEmuCore> gba_core,
+                             std::unique_ptr<core::IEmuCore> gb_core)
     : ds_core_(std::move(ds_core)),
-      gba_core_(std::move(gba_core)) {}
+      gba_core_(std::move(gba_core)), gb_core_(std::move(gb_core)) {}
 
 bool RuntimeKernel::Boot(const BootConfig& config, std::string& error) {
     const std::optional<core::EmuMode> resolved_mode = ResolveMode(config);
@@ -72,6 +75,18 @@ bool RuntimeKernel::Boot(const BootConfig& config, std::string& error) {
             return false;
         }
         active_core_ = ds_core_.get();
+    } else if (*resolved_mode == core::EmuMode::GB) {
+        if (!gb_core_ || !config.gb_rom_path) {
+            error = "GB mode requires a GB core and --gb <path>";
+            state_ = RuntimeState::Error;
+            return false;
+        }
+        if (!gb_core_->Configure(core_request, error) || !gb_core_->Initialize(error) ||
+            !gb_core_->LoadPrimaryRom(*config.gb_rom_path, error)) {
+            state_ = RuntimeState::Error;
+            return false;
+        }
+        active_core_ = gb_core_.get();
     } else {
         if (!gba_core_) {
             error = "GBA mode requested but GBA core is unavailable";
@@ -134,7 +149,12 @@ bool RuntimeKernel::Tick(TickResult& result, std::string& error) {
     last_output_.transition.reset();
     last_output_.video.reset();
     last_output_.audio.reset();
-    if (active_mode() == core::EmuMode::GBA) {
+    if (const auto* gb = dynamic_cast<const cores::InHouseGbCoreAdapter*>(active_core_)) {
+        VideoFrame frame{};
+        if (gb->GetVideoFrame(frame)) last_output_.video = frame;
+        AudioChunk audio{};
+        if (gb->GetAudioChunk(audio)) last_output_.audio = audio;
+    } else if (active_mode() == core::EmuMode::GBA) {
         if (const auto* inhouse_gba = dynamic_cast<const cores::InHouseGbaCoreAdapter*>(active_core_)) {
             VideoFrame frame{};
             if (inhouse_gba->GetVideoFrame(frame)) {
@@ -198,7 +218,9 @@ bool RuntimeKernel::InjectInput(const InputSnapshot& input, std::string& error) 
         error = "Runtime kernel is not in a state that can accept input";
         return false;
     }
-    if (active_mode() == core::EmuMode::GBA) {
+    if (auto* gb = dynamic_cast<cores::InHouseGbCoreAdapter*>(active_core_)) {
+        gb->ApplyInputMasks(input.gba_press_mask, input.gba_release_mask);
+    } else if (active_mode() == core::EmuMode::GBA) {
         if (auto* inhouse_gba = dynamic_cast<cores::InHouseGbaCoreAdapter*>(active_core_)) {
             inhouse_gba->ApplyInputMasks(input.gba_press_mask, input.gba_release_mask);
             inhouse_gba->SetSunlight(input.sunlight);
@@ -222,6 +244,7 @@ void RuntimeKernel::Shutdown() noexcept {
     if (gba_core_) {
         gba_core_->Shutdown();
     }
+    if (gb_core_) gb_core_->Shutdown();
     active_core_ = nullptr;
     state_ = RuntimeState::Stopped;
     last_output_.stats.state = state_;
@@ -244,10 +267,13 @@ std::optional<core::EmuMode> RuntimeKernel::ResolveMode(const BootConfig& config
         return core::EmuMode::DS;
     case core::ModeHint::GBA:
         return core::EmuMode::GBA;
+    case core::ModeHint::GB:
+        return core::EmuMode::GB;
     case core::ModeHint::Auto:
         break;
     }
 
+    if (config.gb_rom_path.has_value()) return core::EmuMode::GB;
     if (config.nds_rom_path.has_value()) {
         return core::EmuMode::DS;
     }
@@ -262,6 +288,9 @@ core::BootRequest RuntimeKernel::BuildCoreRequest(const BootConfig& config) cons
     request.mode_hint = config.mode_hint;
     request.nds_rom_path = config.nds_rom_path;
     request.gba_rom_path = config.gba_rom_path;
+    request.gb_rom_path = config.gb_rom_path;
+    request.gb_boot_rom_path = config.gb_boot_rom_path;
+    request.gbc_boot_rom_path = config.gbc_boot_rom_path;
     request.slot2_rom_path = config.slot2_rom_path;
     request.nds_bios7_path = config.nds_bios7_path;
     request.nds_bios9_path = config.nds_bios9_path;

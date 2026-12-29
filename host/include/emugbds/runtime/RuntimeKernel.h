@@ -13,7 +13,8 @@ namespace emugbds::runtime {
 
 class RuntimeKernel {
 public:
-    RuntimeKernel(std::unique_ptr<core::IEmuCore> ds_core, std::unique_ptr<core::IEmuCore> gba_core);
+    RuntimeKernel(std::unique_ptr<core::IEmuCore> ds_core, std::unique_ptr<core::IEmuCore> gba_core,
+                  std::unique_ptr<core::IEmuCore> gb_core = nullptr);
 
     bool Boot(const BootConfig& config, std::string& error);
     bool Tick(TickResult& result, std::string& error);
@@ -36,6 +37,7 @@ private:
 
     std::unique_ptr<core::IEmuCore> ds_core_;
     std::unique_ptr<core::IEmuCore> gba_core_;
+    std::unique_ptr<core::IEmuCore> gb_core_;
     core::IEmuCore* active_core_ = nullptr;
 
     RuntimeState state_ = RuntimeState::Uninitialized;

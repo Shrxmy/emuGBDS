@@ -28,10 +28,12 @@ public:
     uint8_t PendingInterrupts() const noexcept { return interrupt_enable_ & interrupt_flags_ & 0x1F; }
     void AcknowledgeInterrupt(unsigned bit) noexcept { interrupt_flags_ &= static_cast<uint8_t>(~(1u << bit)); }
     void SetButtons(uint8_t pressed) noexcept;
+    uint8_t buttons() const noexcept { return buttons_; }
     void SetSerialCapture(std::function<void(uint8_t)> capture) { serial_capture_ = std::move(capture); }
     uint64_t m_cycles() const noexcept { return m_cycles_; }
     bool dma_active() const noexcept { return dma_index_ < 160; }
     bool boot_mapped() const noexcept { return boot_mapped_; }
+    const Cartridge& cartridge() const noexcept { return cartridge_; }
     Cartridge& cartridge() noexcept { return cartridge_; }
     Ppu& ppu() noexcept { return ppu_; }
     const Ppu& ppu() const noexcept { return ppu_; }

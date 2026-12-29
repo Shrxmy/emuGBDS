@@ -9,12 +9,14 @@ namespace emugbds::core {
 enum class EmuMode {
     DS,
     GBA,
+    GB,
 };
 
 enum class ModeHint {
     Auto,
     DS,
     GBA,
+    GB,
 };
 
 enum class DsBootMode {
@@ -27,6 +29,9 @@ struct BootRequest {
     ModeHint mode_hint = ModeHint::Auto;
     std::optional<std::filesystem::path> nds_rom_path;
     std::optional<std::filesystem::path> gba_rom_path;
+    std::optional<std::filesystem::path> gb_rom_path;
+    std::optional<std::filesystem::path> gb_boot_rom_path;
+    std::optional<std::filesystem::path> gbc_boot_rom_path;
     std::optional<std::filesystem::path> slot2_rom_path;
     std::optional<std::filesystem::path> nds_bios7_path;
     std::optional<std::filesystem::path> nds_bios9_path;
