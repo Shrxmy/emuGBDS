@@ -100,6 +100,8 @@ App
   checksum of the zip.
 - When Windows wakes the emulator late between two frames, the game and its sound go on. That used to leave a gap in the sound.
   They also go on while Windows is slow to answer the look-up of its theme and scale, once a second.
+- When the PC cannot hold 60 frames a second (such as under battery power saver), sound stretching now tracks sustained
+  slowdowns down to about 17 frames a second and refills a low queue faster instead of falling into repeated sound gaps.
 - On Windows 11, a minimized or covered game with no sound device keeps its full speed. It ran at about 54 frames a second.
 - F1 opens the CPU / IO panel, where the optional performance monitor shows CPU, memory and battery readings.
   Tools > Memory viewer lets you inspect GBA and DS memory without changing it.
