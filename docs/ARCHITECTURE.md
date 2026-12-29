@@ -33,6 +33,10 @@ main.cpp
 - `host/third_party/imgui/`: vendored Dear ImGui (see `VERSION.txt`).
 - `host/src/core/`: what both cores share: `SaveFile` (replacing a file in one step, battery
   saves, locks between windows), `SaveVault` (previous saves), `RomImage`.
+- `host/src/update/`: updates from GitHub releases. `Manifest.cpp` checks versions, signatures and paths,
+  `Download.cpp` fetches (WinHTTP) and unpacks (Windows' `tar.exe`), `Install.cpp` replaces the files from a
+  copy of the program, with a journal and a backup, and undoes it when that was cut short. `BuiltIn.h` holds the
+  addresses and the keys, two of which have to sign. `AppUpdate.cpp` decides when to look and draws the notification. See [RELEASING.md](RELEASING.md) and [UPDATE_SECURITY.md](UPDATE_SECURITY.md).
 - `host/src/runtime/`: frame loop, input forwarding, and output polling.
 - `host/src/cores/`: adapters implementing the common core interface.
 - `host/src/arm/`: shared ARM CPU interpreter, used by the GBA core and the
@@ -69,9 +73,14 @@ decoding is unaffected.
 | --- | --- |
 | `Core.cpp` | reset, frame stepping, IRQ/HALT orchestration, driving the shared `ArmCpu` |
 | `Swi.cpp` | BIOS/SWI behavior (the `ICpuHost` implementation) |
-| `MemoryBus.cpp` | address map, MMIO, timers, DMA, routing to the save chip |
+| `SoundDriver.cpp` | the BIOS sound driver (SWI 1Ah-1Eh, 28h, 29h) for playing without a BIOS file |
+| `MemoryBus.cpp` | address map, MMIO, timers, the console's clock and its events, routing to the save chip |
+| `Dma.cpp` | the four DMA channels: triggers, priorities, one unit at a time |
+| `VideoMemory.cpp` | when the LCD circuit reads VRAM, OAM and the palette, and how long the CPU and DMA wait for it |
 | `Backup.cpp` | cartridge save chip picked from the ROM ID string: SRAM/FRAM, FLASH 64K/128K, EEPROM over DMA3; `<rom>.sav` files |
-| `CartRtc.cpp` | cartridge real-time clock on the ROM GPIO port (80000C4h), following the host clock |
+| `CartRtc.cpp` | cartridge real-time clock on the ROM GPIO port (80000C4h); `core::SettableClock` follows the host clock from what the game set; `<rom>.rtc` |
+| `MotionSensors.h` | the gyro on the GPIO pins and the tilt sensor in the save chip's area; the motion comes in with the buttons |
+| `SolarSensor.h` | light sensor of the Boktai cartridges, on the same GPIO pins; the light comes in with the buttons |
 | `Video.cpp` | LCD timing and video composition |
 | `Apu.cpp` | PSG channels 1-4 (square + sweep, square, wave RAM, noise; length/envelope/sweep sequencer), Direct Sound FIFOs, and 32768 Hz stereo mixing |
 | `*Constants.h` | focused internal constants/helpers; not public API |
@@ -79,18 +88,21 @@ decoding is unaffected.
 New behavior should be placed in the narrowest owning module. `Core.cpp` should
 coordinate modules rather than grow new device implementations.
 
+`MemoryBus` keeps the time in cycles. The CPU counts what its accesses cost and hands it over (`Elapse`) before any access whose
+moment matters; LCD steps, timer overflows, DMA and interrupts then run in their order.
+
 ## In-house DS module boundaries
 
 | Module | Owns |
 | --- | --- |
-| `Core.cpp` | ARM9/ARM7 `ArmCpu` instances and their hosts (BIOS SWI vectors, CP15), the 2:1 scheduler, IRQ delivery and halt/wake, LCD line timing, direct boot, the HALTCNT GBA-mode transition |
+| `Core.cpp` | ARM9/ARM7 `ArmCpu` instances and their hosts (BIOS SWI vectors, CP15), the 2:1 scheduler (time slices end at the next LCD, timer, cartridge or SPI event), IRQ delivery and halt/wake, LCD line timing, direct boot, the HALTCNT GBA-mode transition |
 | `MemoryBus.cpp` | ARM9/ARM7 bus views, RAM/TCM/WRAM mapping, DMA access (no TCM), routing I/O to `Io`, the unmapped-access log |
 | `Io.cpp` | per-CPU I/O registers: IME/IE/IF, DISPSTAT/VCOUNT, DMA, keypad, POSTFLG, HALTCNT, POWCNT, EXMEMCNT, VRAMCNT/WRAMCNT |
 | `Ipc.cpp` | IPCSYNC and the two IPC FIFOs with their edge-triggered IRQs |
 | `Timers.cpp` | one CPU's four 33.51 MHz timers with cascade and overflow IRQs |
 | `GameCard.cpp` | Slot-1 card bus: the KEY1 stage of a menu boot (secure area), then ROM commands (B7h data, chip ID, header) after KEY2 decoding, card DMA, transfer IRQ |
 | `Key1.cpp` | KEY1 Blowfish: key table from the ARM7 BIOS, secure-area encryption |
-| `Backup.cpp` | cartridge save chip on AUXSPI (EEPROM 0.5K/8K/64K, FLASH), type from the save file or first write, `<rom>.sav` |
+| `Backup.cpp` | cartridge save chip on AUXSPI (EEPROM 0.5K/8K/64K, FLASH), type from the save file, or from the first read and write, `<rom>.sav` |
 | `Wifi.cpp` | ARM7 wifi chip: registers, Wifi RAM, transmit/receive, multiplay, radio channels; `UdpWifiLink.cpp` carries frames between windows |
 | `Sound.cpp` | 16 sound channels (PCM8/PCM16/IMA-ADPCM, PSG, noise) read from memory, mixer with SOUNDCNT routing, master volume and SOUNDBIAS, and both capture units; 32768 Hz stereo |
 | `Spi.cpp` | ARM7 SPI bus: firmware flash (in-memory copy), power management, touchscreen X/Y conversions |
@@ -98,7 +110,7 @@ coordinate modules rather than grow new device implementations.
 | `Engine2d.cpp` | one 2D engine: registers and a scanline renderer (BGs, OBJs, windows, blending, brightness), the 3D picture as engine A BG0, display capture |
 | `Gpu3d.cpp` | 3D geometry engine: command FIFO and geometry DMA, matrices and stacks, lighting, vertices, clipping, culling, box/position/vector tests, SWAP_BUFFERS at V-Blank |
 | `Gpu3dRender.cpp` | 3D renderer: rear plane, opaque then translucent polygons, depth buffer, textures in all formats, shading and blending |
-| `Rtc.cpp` | ARM7 bit-banged Seiko RTC on 4000138h, host clock |
+| `Rtc.cpp` | ARM7 bit-banged Seiko RTC on 4000138h; `core::SettableClock` as in GBA cartridges, `<firmware>.rtc` |
 | `MathUnit.cpp` | ARM9 divider and square root |
 | `Cp15.cpp` | ARM9 CP15: ID and control registers, TCM regions, wait for interrupt |
 
@@ -112,6 +124,10 @@ without them, the Slot-2 pick is simulated). Both engines render each visible li
 the next frame at line 214. When the ARM7 writes
 HALTCNT power-down mode 1 (GBA mode), the DS core raises the DS -> GBA
 transition, the same event the runtime uses for Slot-2 boot.
+
+Programs spend much of a loading screen in a small loop that waits for the next cartridge word. `Io::SkipCardPolls` recognizes
+the loop (it reads ROMCTRL, tests bits and branches back, nothing else) and lets one read take as long as all the rounds that
+could not see a change. The program gets every word at the same cycle as without it; `inds_card_wait` checks that.
 
 ## How a battery save stays safe
 

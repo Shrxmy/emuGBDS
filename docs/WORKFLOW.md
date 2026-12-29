@@ -41,6 +41,15 @@ python tools/resource-test.py old\emugbds.exe new\emugbds.exe    # CPU and memor
 
 Save states between builds and long scripted runs: [TESTING.md](TESTING.md).
 
+The unit tests under AddressSanitizer, after changes to anything that reads a file (its DLL is next to `cl.exe`; run this in a
+"x64 Native Tools" prompt so that it is found):
+
+```powershell
+cmake -S . -B build/asan "-DCMAKE_CXX_FLAGS=/DWIN32 /D_WINDOWS /EHsc /fsanitize=address"
+cmake --build build/asan --config RelWithDebInfo --target emugbds_tests
+ctest --test-dir build/asan -C RelWithDebInfo -R unit_ --output-on-failure -j 8
+```
+
 The long ones are off by default (about an hour, real windows, `pip install psutil`):
 
 ```powershell
@@ -80,7 +89,13 @@ python tools/cpu-sampler.py
 Restoring a real save, on a copy: `emugbds_ui_tests --recover roms\Game.nds`. Memory after opening
 two games in turn many times: `emugbds_ui_tests --switch 200 roms\A.gba roms\B.nds`.
 
-`tools\build-release.ps1` makes the release zip.
+The updater from end to end, two builds and about a minute of real windows, all in a temporary folder:
+
+```powershell
+python tools/update-test.py
+```
+
+`tools\build-release.ps1` makes the release zip. Signing and publishing it: [RELEASING.md](RELEASING.md).
 
 ## Common Run Commands
 

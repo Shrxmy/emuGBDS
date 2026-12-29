@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.6.0
 
 DS and GBA together
 - File > Cartridge slots shows the DS card and the GBA cartridge side by side: insert, change, eject, then play
@@ -19,22 +19,59 @@ GBA accuracy
   scrolling, affine positions, windows, blending, brightness, mode and layer switches.
 - Playing without a BIOS file covers more of the BIOS: ArcTan, ArcTan2, ObjAffineSet, BitUnPack, HuffUnComp, the
   Diff filters, SoftReset, HardReset, Stop, SoundBias, MidiKey2Freq and CustomHalt.
-  Pokemon Emerald's GAME FREAK logo now appears without one. The sound driver calls are still missing.
-- STOP mode ends only with the keypad, cartridge or serial interrupt.
+  Pokemon Emerald's GAME FREAK logo now appears without one.
+- The sound driver of the BIOS works without a BIOS file too. Only the rarely used music player calls (SWI 20h-24h) still need one.
+- STOP mode ends only with the keypad, cartridge or serial interrupt, and stops the display, timers and sound too.
+- Code, jumps, memory accesses, DMA and interrupts take as long as on the console, with the cartridge's prefetch buffer and the waits
+  for video memory. Every GBA game now runs at a slightly different pace, and games that draw their random
+  numbers from the console's timing can take another course.
+- A background turned on, or the picture after a blank, appears two lines later, BG2X/BG2Y written while a line is drawn count from the
+  next one, object mosaic runs across neighbouring objects, and green swap works, all as in nba-emu's hardware tests.
+- Cartridge clocks can be set, and give their interrupt every minute. A clock you set in a game stays set: it is kept
+  in `Game.rtc`, beside the save. Loading a state writes a newly set clock to that file first, like the save.
+- Waiting for an interrupt without a BIOS file takes as long as with one. Timers read after it were up to 45 cycles off.
+- Without a BIOS file, ArcTan2 takes coordinates beyond 16 bits, and division and the arctangents leave r1 and r3 as the BIOS does.
+- LDM and STM reach the byte of the cartridge's save memory that the address names.
+- The sensors of gyro and tilt cartridges (WarioWare: Twisted!, Yoshi Topsy-Turvy, Koro Koro Puzzle): use the right stick,
+  or hold the mouse button on the picture and move away from the middle. Written from the documents and not yet tried
+  with these games. WarioWare's rumble is not passed on.
+- Without a BIOS file, division, square root and the arctangents take as long as in the console's BIOS. A square root of a large
+  number was up to 715 cycles off.
 - Sound samples get the FIFO byte of their exact time. Channel 1's sweep and the noise channel's highest shifts
   follow the hardware.
 - Timer 0 ignores its count-up bit, and changing a running timer's prescaler keeps its phase in range.
+- While two affine backgrounds are drawn (mode 2), the CPU and DMA wait for H-Blank to reach background memory, as on
+  the console. Madden NFL 07 showed stripes instead of its coin toss, play-calling and pause screens.
+- Without a BIOS file, copying and unpacking through the BIOS take about as long as on the console, and interrupts come in
+  between. It used to take no time: Madden NFL 07 lost its picture after choosing sides, and Grand Theft Auto Advance stayed black.
+  A BIOS call in an interrupt handler no longer ends the wait for V-Blank it came in.
+- The light sensor of the Boktai cartridges works, next to their clock. Game > Sunlight sets the light while such a game
+  runs (also in Settings > Controls). It starts at Dark, which the game asks for first; turn it up to play.
 
 DS accuracy
 - H-Blank starts 1606 cycles into a line, 70 later than before. Games that draw their random numbers from
   the console's timing can take another course: in Pokemon Black's first battle, the hits differ.
 - 3D: polygons that share a strip share their vertices in polygon memory, clipped and hidden ones take none, and
   the "memory full" flag works. One-dot polygons far away can be hidden, and decal textures blend in 6-bit steps.
+- New games on cards with FLASH saves get the right save chip from the start: Golden Sun: Dark Dawn and Metroid Prime
+  Hunters stopped with a save error. A save file that an earlier version made too small for them grows when the
+  game writes to it; the old file goes to the save backups.
+- 3D: highlight shading keeps the texture's light and dark (Dark Dawn's title logo was a black shape, as were the people
+  in Pokemon Black's intro), and solid 3D over a 2D background is no longer mixed with it (Prime Hunters' menus,
+  Pokemon Black's starter case).
 - Capturing into the VRAM bank on display shows the old picture, not the one being captured.
 - Playing without BIOS files: the sound volume table is right for quiet sounds (they came out up to 16 times too quiet), and
   the ARM9's IntrWait waits for an interrupt as the console's does.
 - The microphone is silent while its amplifier is off. The touchscreen reports a lifted pen as the hardware does,
   and the power chip keeps only the bits it has.
+- Interrupts, timers and the LCD keep their exact cycle. They used to be looked at every 32 ARM7 cycles.
+- Cartridge reads, the firmware's memory and the SPI devices take their time, so games load as slowly as on a DS:
+  Shadow Dragon's first screens come 0.7 seconds later.
+- The console's clock can be set, in the DS menu or by a game. It is kept in a small `.rtc` file beside the firmware.
+- The cartridge's save chip shows that it is busy for as long as a write takes.
+- Waiting for the cartridge costs the PC much less: about 40% less work while The World Ends with You loads.
+- DMA at the start of the display, windows that reach into V-Blank, VRAM banks mapped over each other, touch pressure and the
+  microphone's gain follow the hardware.
 - Loading a state no longer leaves local wireless silent or makes it send in a burst.
 
 App
@@ -51,12 +88,35 @@ App
   disconnects, and goes on when it is back or you press a button on another.
 - View > Frame times and sound gaps adds the average and longest frame of the last second, and the gaps in the
   sound, to the speed display. The speed is no longer hidden behind the picture in fullscreen.
+- Updates: once a day, on the start page, emuGBDS asks GitHub whether there is a new version. A small notification
+  offers Download & Restart, Remind Me Later or Skip Version. Settings > General has the interval, prereleases,
+  automatic download (off) and a switch to turn it all off. Installation requires approval and waits until the game closes.
+  GitHub sees your IP address when checking for updates. The app sends no gameplay or diagnostic reports.
+- When Windows wakes the emulator late between two frames, the game and its sound go on. That used to leave a gap in the sound.
+- F1 opens the CPU / IO panel, where the optional performance monitor shows CPU, memory and battery readings.
+  Tools > Memory viewer lets you inspect GBA and DS memory without changing it.
+- An update is signed by the project and checked before it replaces only the program's own files. If that is interrupted or
+  the new version does not start, the old one comes back. Versions before 0.6.0 have to be updated by hand once more.
+- Update information expires, and older information than your PC has already seen is refused, so nobody can hide a new version from
+  you for long. Downloads that never end, are too large for the drive or too slow are given up.
+- Files that are far too large to be a ROM, BIOS file, save or state are refused before they are read.
 - `--script-out` creates the folder if it is missing.
 
 Save states
 - New states preserve CPU fetch timing and pending instructions. The emulator still reads states
   from 0.4 and 0.5. Keep a copy of older states if you plan to go back, since older builds cannot
   read the new format.
+- States now include the in-game save. Loading a state older than the last save and saving again could hang Pokemon Black
+  and damage its save, or lose Shadow Dragon's suspended game. Your save file stays as it is until the game saves
+  again, and then goes to the save backups first; without a backup it is not replaced. A state is refused while the
+  game's last save cannot be written. States from earlier versions still load, without an in-game save.
+- The same play gives the same state file, to the byte. DS states had leftovers of other memory in them; that never
+  changed a game. States from earlier versions still load, and are clean when saved again.
+- A state made inside a BIOS function names the BIOS file it needs. With another file, or none, it is refused instead of going on
+  in the wrong code. Older states are checked by where the CPU was. The microphone's timing is in DS states.
+- Loading a state without the in-game save with `--load-state` prints a warning.
+- A state from an older version, which has no in-game save, still says so after it was loaded and saved again.
+- States with impossible values are refused, and the game goes on. Some could make the program read outside its memory or stop responding.
 
 ## 0.5.1
 

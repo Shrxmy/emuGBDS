@@ -17,11 +17,13 @@ before the new one reads them (`AppSession.cpp`). Settings live in `emugbds.ini`
 do differently (`GameOverrides`; `App::InEffect` picks the value to use).
 `AppInfo.cpp` makes the properties window and the diagnostic report. Whatever goes in the report is public: no
 paths, file names or contents (`properties_and_report` in `tests/UiTest.cpp` checks that).
+`AppUpdate.cpp` looks for new versions on a thread of its own, which shares only an `UpdateWork` with the window.
 `AppCarts.cpp` is the cartridge slots window: `carts_` is what the next start uses, not what runs.
 `boot::CheckSlot2` decides which pairs may start. When the DS turns into a GBA, `App::EnterGbaMode`
 switches settings, states and title to that game.
 Code between an `Away` and the end of its block must not touch the session: `App::CoverStalls`
-(`AppThreads.cpp`) may be running frames of it right then.
+(`AppThreads.cpp`) may be running frames of it right then. The sleep between two frames is one too: when
+Windows wakes the window's thread late, the cover thread plays on before the sound queue runs dry.
 `tests/UiTest.cpp` clicks through the real `App` in a hidden window. Debug hooks it uses on the
 cores: `set_hidden_layers` (GBA `ingba::Core`, DS `Engine2d`) and
 `inds::MemoryBus::DebugRead8`.
@@ -64,10 +66,12 @@ Think of this as the host "OS" for emulator cores.
   - `host/src/arm/ArmExecute.cpp`
   - `host/src/arm/ThumbExecute.cpp`
 - BIOS/SWI emulation:
-  - `host/src/ingba/Swi.cpp`
-- Memory bus, MMIO, timers and DMA (save chips: `ingba/Backup.h`):
+  - `host/src/ingba/Swi.cpp`, `SoundDriver.cpp`
+- Memory bus, MMIO, timers, DMA and waits for video memory (save chips: `ingba/Backup.h`):
   - `host/include/emugbds/ingba/MemoryBus.h`
-  - `host/src/ingba/MemoryBus.cpp`
+  - `host/src/ingba/MemoryBus.cpp`, `Dma.cpp`, `VideoMemory.cpp`
+- Devices in cartridges:
+  - `host/include/emugbds/ingba/CartRtc.h`, `SolarSensor.h`, `MotionSensors.h`
 - Audio:
   - `host/include/emugbds/ingba/Apu.h`
   - `host/src/ingba/Apu.cpp`

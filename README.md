@@ -26,6 +26,9 @@ A Game Boy Advance and Nintendo DS emulator for Windows x64, written from scratc
 You can start most games directly. Some games need a BIOS dump, and the original DS menu
 requires DS BIOS and firmware dumps. Use your own games and system files. None are included.
 
+From v0.6.0 on, emuGBDS tells you on the start page when there is a new version and installs it if you say so.
+Your games, saves, states and settings stay as they are. To turn this off, use **Settings → General → Updates**.
+
 Press `Ctrl+,` to open **Settings**. Choose **This game** to give a game its own controls,
 sound, window size or DS screen layout.
 
@@ -50,6 +53,8 @@ sound, window size or DS screen layout.
 | Fullscreen / screenshot | `F11` / `F12` |
 | Mute / show speed | `M` / `F3` |
 | Restart | `Ctrl+R` |
+| Motion for gyro and tilt cartridges | right stick, or hold the mouse button on the picture and move away from the middle |
+| Sunlight for the Boktai games | **Game → Sunlight** (Dark at first, as the game asks for) |
 
 Change keyboard and gamepad bindings in **Settings → Controls**. To use a real microphone,
 open **Settings → Nintendo DS**.
@@ -62,13 +67,31 @@ open **Settings → Nintendo DS**.
 In-game saves live beside the ROM. For example, `Game.nds` writes to `Game.sav`.
 The first time a game saves in each session, Save Vault backs up the previous file
 in `Game.sav.vault`. It keeps five copies by default.
+A GBA game that sets its cartridge clock gets a small `Game.rtc` too: keep it with the save.
+The DS's own clock, if you set it, is kept the same way beside the firmware file.
 
 Open **Game → Save backups** to restore or export a copy. Restoring keeps the current
 save as a backup and restarts the game. If a save fails, check `rescued-saves` beside
 the executable.
 
-Save states live in `states` beside the executable. Loading one leaves the in-game save
-alone.
+Save states live in `states` beside the executable. A state includes the in-game save as it
+was then. Loading one does not change `Game.sav`: restart without saving and the later save is
+still there. When the game saves after that, `Game.sav` first goes to the backups. If it cannot
+be copied there, it is not replaced. Each return to an older state that ends in a save uses one
+backup, so raise the number in **Settings → Saves** if you do this often.
+
+Older states (formats 6–8, including early v0.6.0 development builds) lack cartridge save data.
+The app asks before loading one. If you saved in the game since making the state, choose **Cancel**
+and use the game's **Continue** option. Saving after loading an older state can hang or corrupt progress.
+If this happens, check **Game → Save backups** before saving again.
+The DS firmware's settings are not part of a state.
+
+A game can be inside a BIOS function when you save a state. It can only go on in the same BIOS, so
+keep the same BIOS files on both computers. DS states made with BIOS files always need them. If the one a state needs is missing or another dump,
+emuGBDS says so and the running game goes on. Select the file in **Settings → BIOS files**, restart
+the game and load the state again. States from before v0.6.0 don't name their BIOS. emuGBDS works it
+out from where the CPU was and refuses one it cannot resume, except that it cannot always tell
+for a DS state.
 
 **Going back to v0.5.x:** it cannot load states saved by v0.6.0, so copy your `states` folder
 before you upgrade. It also lets `Game.nds` and `Game.gba` write to the same `Game.sav`.
@@ -109,7 +132,7 @@ battles and trades. Online play and connections between PCs are unsupported.
 </details>
 
 Something wrong? **Tools → Diagnostic report** writes a text file for a bug report. You see all of it
-first, it leaves out file names and folders, and nothing is sent.
+first, it leaves out file names and folders, and nothing is sent. [Privacy](PRIVACY.md)
 
 ## Build from source
 

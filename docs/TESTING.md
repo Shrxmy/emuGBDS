@@ -22,6 +22,8 @@ The expected pictures were recorded with GBA and DS BIOS files.
 | `120+4 start` | hold for 4 frames |
 | `300-900/60 a` | a 4-frame tap every 60 frames |
 | `300+6 touch 128 96` | the pen on the DS bottom screen |
+| `300-900 tilt 60 -20` | turn or tilt a motion cartridge: x and y, -100 to 100 |
+| `300-900 sun 60` | 60 % light on a Boktai cartridge's sensor; dark otherwise |
 | `500 shot title` | the picture after frame 500, as `title.ppm` |
 | `500 save map` | a save state after frame 500, as `map.state` |
 | `501 load map` | load it before frame 501 |
@@ -39,6 +41,8 @@ emugbds.exe Game.gba --script play.txt --script-out shots --load-state shots/map
 ```
 
 `--script-out` is created if it is missing.
+
+ROMs are looked for in `roms/`, `tests/roms/` and every `--roms FOLDER`, by their hash.
 
 ## Save States Between Builds
 
@@ -59,16 +63,37 @@ The last one also takes builds without `--script`, such as 0.5.1. It presses not
 python tools/play-test.py --soak 30          # minutes of game time; needs `pip install psutil`
 ```
 
-It repeats each script's loop, twice from power-on and once from a state in the middle. It fails when the runs
-differ, the picture hardly changes, memory grows by more than 8 MiB, or the emulator stops. Windows, sound devices and
+It repeats each script's loop, twice from power-on and once from a state in the middle. It fails when the pictures or
+the final states differ in a single byte, the picture hardly changes, memory grows by more than 8 MiB, or the emulator stops. Windows, sound devices and
 frame pacing are the job of `tools/endurance-test.py`.
 
+For a pacing check, run one game at a time on a quiet PC. Add `--strict-pacing` to fail
+on an audio underrun or a picture gap over 50 ms. The default run checks resource growth
+and process health even when other work is slowing the PC down. Builds that support
+`--frame-stats` must produce a report for each window in both modes. With
+`--csv run.csv`, the first window's full report goes to `run.0.frames.json`, the next
+to `run.1.frames.json`, and so on in the order of the `--state` arguments.
+Each entry in `seconds` includes the cumulative `audio_underruns_total` at its last frame.
+Compare successive counts to find intervals with sound gaps. Check `worst_ms` in the same
+and preceding intervals, since the audio queue may run dry just after a slow frame.
+
+## Timing
+
+`ingba_code_timing` in `tests/GbaCpuTests.cpp` builds a small ROM for each of its code snippets, runs it from the cartridge, EWRAM and IWRAM, and compares
+the cycles a timer counted. The last ROM stays in the test's temporary folder as `ingba-programs/code-timing.gba` and runs in other emulators too.
+For more, run nba-emu's [hw-test](https://codeberg.org/nba-emu/hw-test) and mGBA's [suite](https://github.com/mgba-emu/suite);
+`docs/ROADMAP.md` says what they still find.
+
 ## Compatibility Records
+
+Use `--jobs 1` with `tools/play-test.py` or `tools/accuracy-test.py` to run one game at a time.
+On Windows, the test runners put their child processes in a job that ends with the runner.
+If Windows shuts down abruptly, temporary copies may remain in `%TEMP%`.
 
 `tests/compatibility.json` holds the records and `docs/COMPATIBILITY.md` is made from it. ctest checks both.
 
 1. Write the script and look at its pictures.
-2. Add a record: ROM hash, status, build, date, evidence, and what was not checked.
+2. Add a record: ROM hash (of the file you have: call a patched one patched), status, build, date, evidence, and what was not checked.
 3. `python tools/play-test.py --update --only <id>`, then `python tools/compatibility.py`.
 
 A script can prove **In-game** at most. **Playable** and **Verified** games need a `played` line: who, how far, for how
@@ -80,6 +105,7 @@ long. Run `--update` after an emulation change only when you have looked at the 
 - A picture is one frame. A glitch between two shots goes unseen.
 - DS state bytes are counted, not judged. GBA states must match byte for byte, on a second run and after a load. States
   from 0.4 and 0.5 lack whether the next opcode fetch is sequential, so a game loaded from one can be a few cycles off.
-- A state leaves out the cartridge save. `--keep` therefore puts the save of that moment next to it (`map.sav`), and
-  `--states` starts with it: Pokemon Black formats its chip at the first start. Folders kept before 0.6.0 lack these files.
+- A state from 0.6.0 on has the cartridge's save chip in it, but loading one does not write the save file. Earlier states leave the
+  chip out. `--keep` therefore puts the save of that moment next to the state (`map.sav`), and `--states` starts with it: Pokemon
+  Black formats its chip at the first start. Folders kept before 0.6.0 lack these files.
   To test a restart, put the state checkpoint before the in-game save so the resumed script saves again before the reset.

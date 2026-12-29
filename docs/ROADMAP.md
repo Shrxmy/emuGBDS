@@ -24,15 +24,25 @@ keypad interrupts are done. All 10 jsmolka suites that report a result pass with
 BIOS test 003 also without one. Pokemon Emerald and Fire Emblem run without a BIOS file.
 Since 0.5.1: display registers written within a scanline split it at that pixel, the math, affine,
 unpacking and reset BIOS functions work without a BIOS file, and save states resume to the cycle.
+In 0.6.0: opcode fetches with the cartridge prefetcher, waits for video memory, DMA one unit at a time, the interrupt delay,
+settable cartridge clocks, the BIOS sound driver, and gyro and tilt sensors.
 Still missing or simplified:
 - Palette, OAM and VRAM writes within a line show from the next register write or line on. Backgrounds and
-  objects are not fetched ahead of the pixel, as the hardware does.
-- An immediate DMA writes everything at its start; its bus time follows.
-- BIOS functions done without a BIOS file take no time, and the sound driver ones (SWI 1Ah-1Eh,
-  20h-24h, 28h, 29h) are missing. MultiBoot reports that no console answered.
-- In STOP the CPU waits, but the LCD, timers and sound go on.
-- Interrupts are taken between instructions, without the few cycles the hardware needs first.
-- Cartridge clock writes are ignored, and its once-a-minute interrupt is not generated.
+  objects are not fetched ahead of the pixel, as the hardware does; only the waits of the CPU and DMA for them are counted.
+- A few cycles against nba-emu's hardware tests: V-Blank and H-Blank interrupts and DMA started from them are 1 cycle off in some
+  cases, a copy or timer read right after HALT 1-2, and DMA3 over a 128 KiB cartridge boundary 3.
+- mGBA's test suite: all memory, BIOS math, timing, DMA, timer and timer interrupt tests pass (without a BIOS file, all but the timing of
+  BIOS functions), and 52 of 72 carry flags of long multiplications (undefined by ARM). Its serial port tests fail: there is no link cable.
+- Without a BIOS file, CpuSet and CpuFastSet run as ARM code of our own in the built-in BIOS, and unpacking moves the data at
+  once and then waits as long as a BIOS does (it does not wait for the picture when it unpacks to VRAM). Div, DivArm, Sqrt, ArcTan and
+  ArcTan2 wait as long as a BIOS file was measured to take: within 6 cycles for Div, DivArm, Sqrt and ArcTan, 13 for ArcTan2.
+  IntrWait is ARM code of our own too, and takes as long to the cycle as with a BIOS file.
+  The music player functions (SWI 20h-24h) need a BIOS file: nothing describes them. MultiBoot reports that no console answered.
+- STOP freezes the LCD, timers and sound with the CPU, to the end of the frame it began in. The picture stays; a console turns it off.
+- The tilt and gyro sensors were checked through their registers only. No game that reads them was at hand (our WarioWare:
+  Twisted! is patched to use buttons and does not react to its gyro), so which way is which, and how far, follows the documents.
+- The light sensor responds in all three Boktai games. All three passed early gameplay tests,
+  including saving and continuing. See [compatibility](COMPATIBILITY.md) for the editions and areas tested.
 
 ## Phase 2: GBA Audio Correctness
 
@@ -75,15 +85,17 @@ Goal: an in-house DS core that plays commercial games.
     timer reads, lid and sleep mode, and sound channel addition and capture bugs.
     Next: DS Download Play (`docs/DUAL_SLOT.md` says what is missing); ARM9 interpreter speed, the limit in every DS game
     measured; and a test ROM for what rockwrestler leaves out (its tests all pass, see `docs/COMPATIBILITY.md`).
-12. Since 0.5.1: H-Blank length, polygon memory and its overflow, capture to the bank on display, and the
-    BIOS volume table and ARM9 IntrWait. Still missing or simplified:
-    - Interrupts and the LCD are handled every 32 ARM7 cycles, cartridge reads and firmware writes take no time, and
-      the ARM7 is not held while the ARM9 waits for the 3D FIFO.
-    - ARM9 DMA mode 3 (start of display), windows with Y1 = 1-6 reaching into V-Blank, and VRAM banks mapped
-      over each other are not as on the hardware.
-    - Touch pressure and temperature, the microphone's gain, and the speaker switch for headphones. The sample
-      phase of the microphone is not in save states.
-    - Without BIOS files: GetBootProcs, and calls a console does not know stop the game with an error.
+12. In 0.6.0: H-Blank length, polygon memory and its overflow, capture to the bank on display, the BIOS volume table and ARM9
+    IntrWait; interrupts, the LCD, timers, cartridge and SPI transfers at their exact cycle; the cartridge's and firmware's speed;
+    DMA mode 3, windows that wrap into V-Blank, overlapping VRAM banks, touch pressure and microphone gain. Missing or simplified:
+    - DMA mode 3 (start of display) keeps the pace measured on the GBA. No DS measurement of it was found.
+    - The ARM7 waits for the ARM9's full 3D FIFO only while its code runs from main memory, not for single accesses there.
+    - Writing overlapping VRAM banks just the value they gave together does not make them equal.
+    - Touch pressure uses typical plate resistances, headphones always count as plugged in, and the clock's
+      alarms do not ring.
+    - The save chip shows that it is busy for the time its data sheet gives, but still takes commands meanwhile. An 8K chip may be
+      FRAM or EEPROM, and nothing in the save file tells which.
+    - Without BIOS files, calls a console does not know stop the game with an error. A console hangs there.
 
 ## Phase 4: Runtime and Tooling
 
