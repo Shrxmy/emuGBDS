@@ -98,8 +98,11 @@ def bench_rom(
             return run_frames(exe_path, rom_copy, tmp_path, frames)
 
         samples: list[list[float]] = [[] for _ in exe_paths]
-        for _ in range(runs):
-            for exe_path, fps in zip(exe_paths, samples):
+        for turn in range(runs):
+            # Another one begins each time: being second alone cost an identical build 2%.
+            for step in range(len(exe_paths)):
+                which = (turn + step) % len(exe_paths)
+                exe_path, fps = exe_paths[which], samples[which]
                 dt = -timed(exe_path, warmup) if warmup > 0 else 0.0
                 dt += timed(exe_path, end_frame)
                 if dt <= 0.0:

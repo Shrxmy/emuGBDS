@@ -15,6 +15,25 @@ Seven alternating uncapped Release runs per build, measuring frames 600–1800,
 gave lower median throughput than the preceding build. Fire Emblem on GBA
 went from 872.7 to 850.4 FPS and Shadow Dragon from 431.5 to 417.2 FPS.
 
+That loss was not in the source. Those builds had no profile. Another build without one, from the same emulation code, ran at
+1.00 times the older build's speed in both games. The profile-guided builds that a release uses were
+then compared: the source before the timing changes (`aae257b`), an identical copy of that exe, and the
+current source. Six runs each of frames 0–1500, the first build changing every turn:
+
+| Game | Before | Identical copy | Current |
+| --- | ---: | ---: | ---: |
+| Fire Emblem | 937.7 | 934.2 | 950.5 |
+| Fire Emblem Shadow Dragon | 460.2 | 466.9 | 458.5 |
+
+Differences of about 1.5% are therefore noise here. `tools/bench.py` used to run the builds in the same order every
+time, and an identical copy in second place measured 2% slower. It now changes the order.
+
+All three underruns of the 45-minute run fell in two moments, 1076 and 1095 seconds in. The
+emulating thread spent about 40 ms on frames that needed 6 to 10 ms of CPU time: Windows ran something else.
+What that was is not known, and it has not been reproduced. Muted 28-second WASAPI runs of the current profile-guided
+build in both games had no underrun and no gap over 21 ms. With 60% of its two CPUs taken away, Shadow Dragon had no
+underrun and a longest gap of 38 ms in 22 seconds. Runs this short cannot rule out rare ones.
+
 ## Earlier baseline
 
 Target: full speed (60 FPS) on a 2010s PC (e.g. 4-core Sandy Bridge i5-2400 or dual-core i3: roughly 2.5–3x slower per core than this host, 2–4 cores, SSE4.2/AVX1 at most). That corresponds to roughly **150–180+ FPS** headroom on this host.
