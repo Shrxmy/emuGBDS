@@ -825,7 +825,7 @@ void SaveStates(const fs::path& gba, const fs::path& other) {
         return;
     }
     ui.Drop(gba.parent_path() / "gba_bios.bin");
-    Expect(ui.session != nullptr && ui.app.error_.find("Not a GBA or DS ROM") != std::string::npos,
+    Expect(ui.session != nullptr && ui.app.error_.find("Not a GB, GBC, GBA or DS ROM") != std::string::npos,
         "a dropped file that is no ROM says so and leaves the game running");
     ui.Click("Error", "OK");
 
@@ -1067,6 +1067,27 @@ void SettingsPages(const fs::path& gba) {
     Expect(ui.Find("##MainMenuBar", "File") != nullptr, "and stays while a menu is open");
     Expect(ui.Find("##Menu", "Screenshot") != nullptr && ui.Find("##Menu", "Sunlight") == nullptr, "a game without the sensor has no light to set");
     ui.app.fullscreen_ = false;
+}
+
+void GbWorkflow(const fs::path& gb) {
+    Ui ui;
+    ui.Drop(gb);
+    Expect(ui.session && ui.app.ShowingGb() && ui.app.texture_width_ == 160 && ui.app.texture_height_ == 144,
+        "a dropped GB game presents its native frame");
+    if (!ui.session) return;
+    ui.Press(SDL_SCANCODE_F1);
+    ui.app.show_memory_ = true;
+    ui.Frames(2);
+    Expect(ui.app.GoToMemory("c000"), "GB memory viewer finds work RAM");
+    ui.Press(SDL_SCANCODE_F5);
+    const auto slot = ReadSlotInfo(ui.app.StatePath());
+    Expect(slot.width == 80 && slot.height == 72, "GB save slots retain the picture");
+    ui.Press(SDL_SCANCODE_F7);
+    Expect(ui.session && ui.session->kernel().active_mode() == core::EmuMode::GB, "GB state reloads through the frontend");
+    ui.app.OpenProperties(gb);
+    ui.app.OpenVault(gb);
+    ui.Frames(2);
+    Expect(ui.app.Diagnostics(false).find("Running: GB") != std::string::npos, "GB diagnostic report is safe");
 }
 
 void DsAndMenus(const fs::path& nds) {
@@ -2098,7 +2119,7 @@ int main(int argc, char** argv) {
     const fs::path root = fs::temp_directory_path() / ("emugbds-ui-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     const fs::path roms = root / "roms";
     fs::create_directories(roms);
-    for (const char* name : {"ui.gba", "ui.nds", "gba_bios.bin"}) {
+    for (const char* name : {"ui.gba", "ui.nds", "test.gb", "gba_bios.bin"}) {
         fs::copy_file(fs::path(argv[1]) / name, roms / name);
     }
     fs::rename(roms / "ui.nds", roms / "ds.nds"); // or it would share ui.sav with the GBA game
@@ -2125,6 +2146,7 @@ int main(int argc, char** argv) {
             {"memory_viewer", [&] { MemoryViewer(roms / "ui.gba", roms / "ds.nds"); }},
             {"properties_and_report", [&] { PropertiesAndReport(roms / "ui.gba", roms / "ds.nds"); }},
             {"settings_pages", [&] { SettingsPages(roms / "ui.gba"); }},
+            {"gb_workflow", [&] { GbWorkflow(roms / "test.gb"); }},
             {"ds_and_menus", [&] { DsAndMenus(roms / "ds.nds"); }},
             {"vault", [&] { Vault(roms / "ui.gba"); }},
             {"safe_switching", [&] { SafeSwitching(roms / "ui.gba", roms / "ds.nds"); }},

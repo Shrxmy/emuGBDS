@@ -384,8 +384,23 @@ inline std::vector<uint8_t> BuildPaintingGbaRom() {
     return rom;
 }
 
+inline std::vector<uint8_t> BuildSyntheticGbRom(bool color = false, bool battery = false) {
+    std::vector<uint8_t> rom(0x8000, 0);
+    rom[0x100] = 0x18; rom[0x101] = 0xFE; // JR to itself, clear of the header
+    const std::string title = "TESTGB";
+    std::copy(title.begin(), title.end(), rom.begin() + 0x134);
+    rom[0x143] = color ? 0x80 : 0;
+    rom[0x147] = battery ? 0x10 : 0; // MBC3 with RAM, battery and RTC
+    rom[0x149] = battery ? 2 : 0;
+    uint8_t checksum = 0;
+    for (size_t i = 0x134; i <= 0x14C; ++i) checksum = static_cast<uint8_t>(checksum - rom[i] - 1);
+    rom[0x14D] = checksum;
+    return rom;
+}
+
 inline void EmitFixtures(const std::filesystem::path& dir) {
     std::filesystem::create_directories(dir);
+    WriteFile(dir / "test.gb", BuildSyntheticGbRom());
     WriteFile(dir / "test.gba", BuildSyntheticGbaRom());
     WriteFile(dir / "test.nds", BuildSyntheticNdsRom());
     WriteFile(dir / "ui.gba", BuildPaintingGbaRom());

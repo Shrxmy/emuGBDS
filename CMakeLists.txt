@@ -169,6 +169,7 @@ add_library(emugbds_core OBJECT
     host/src/gba/GbaCartridgeHeader.cpp
     host/src/nds/NdsCartridgeHeader.cpp
     host/src/cores/InHouseDsCoreAdapter.cpp
+    host/src/cores/InHouseGbCoreAdapter.cpp
     host/src/cores/InHouseGbaCoreAdapter.cpp
 )
 target_include_directories(emugbds_core PUBLIC host/include)
@@ -317,6 +318,12 @@ if(BUILD_TESTING)
 
     add_test(NAME cli_version COMMAND emugbds --version)
     set_tests_properties(cli_version PROPERTIES PASS_REGULAR_EXPRESSION "^emuGBDS ${EMUGBDS_FULL_VERSION}")
+
+    add_test(NAME cli_gb_smoke
+        COMMAND emugbds --mode gb --gb "${EMUGBDS_TEST_FIXTURE_DIR}/test.gb" --frames 3)
+    set_tests_properties(cli_gb_smoke PROPERTIES
+        FIXTURES_REQUIRED EMUGBDS_CLI_FIXTURES
+        PASS_REGULAR_EXPRESSION "Completed 3 frame\\(s\\) in mode GB\\.")
 
     add_test(
         NAME cli_gba_smoke

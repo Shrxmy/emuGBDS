@@ -1088,11 +1088,52 @@ void TestRunScript(TestContext& t) {
         "a folder that cannot be made stops the script before its first frame");
 }
 
+void TestGbRuntime(TestContext& t) {
+    using namespace emugbds;
+    const auto dir = MakeTempRoot() / "gb-runtime";
+    const auto rom = dir / "test.gb";
+    WriteFile(rom, BuildSyntheticGbRom());
+    runtime::BootConfig config;
+    config.gb_rom_path = rom;
+    std::string error;
+    auto gb = std::make_unique<cores::InHouseGbCoreAdapter>();
+    auto* adapter = gb.get();
+    runtime::RuntimeKernel kernel(nullptr, nullptr, std::move(gb));
+    t.Expect(kernel.Boot(config, error) && kernel.active_mode() == core::EmuMode::GB, "GB runtime boots: " + error);
+    if (kernel.state() != runtime::RuntimeState::Running) return;
+    runtime::InputSnapshot input;
+    input.gba_press_mask = input::GbaKeyMask(input::GbaKey::Right) | input::GbaKeyMask(input::GbaKey::A);
+    t.Expect(kernel.InjectInput(input, error), "GB accepts shared input masks");
+    // With neither group selected, pressed keys still read high.
+    t.Expect((adapter->core().bus().Read8(0xFF00) & 1) == 1, "unselected joypad groups read high");
+    auto& bus = const_cast<ingb::MemoryBus&>(adapter->core().bus());
+    bus.Write8(0xFF00, 0x20);
+    t.Expect((bus.Read8(0xFF00) & 1) == 0, "Right maps to the directional group");
+    bus.Write8(0xFF00, 0x10);
+    t.Expect((bus.Read8(0xFF00) & 1) == 0, "A maps to the button group");
+    input.gba_release_mask = input.gba_press_mask; input.gba_press_mask = 0;
+    t.Expect(kernel.InjectInput(input, error) && (bus.Read8(0xFF00) & 15) == 15, "GB releases held buttons");
+    runtime::TickResult tick;
+    t.Expect(kernel.Tick(tick, error), "GB frame advances: " + error);
+    t.Expect(tick.output.video && tick.output.video->width == 160 && tick.output.video->height == 144 &&
+        tick.output.video->pixels, "GB exposes 160 by 144 pixels");
+    t.Expect(tick.output.audio && tick.output.audio->sample_rate == 32768 && tick.output.audio->channels == 2 &&
+        tick.output.audio->sample_count > 0 && tick.output.audio->sample_count % 2 == 0, "GB exposes stereo audio");
+    std::vector<uint8_t> state, expected, actual;
+    t.Expect(adapter->SaveState(state, error) && kernel.Tick(tick, error) && adapter->SaveState(expected, error) &&
+        adapter->LoadState(state, error) && kernel.Tick(tick, error) && adapter->SaveState(actual, error) && actual == expected,
+        "GB save state replays the same frame: " + error);
+    kernel.Shutdown();
+    t.Expect(!adapter->IsRunning(), "GB shutdown releases the console");
+    std::filesystem::remove_all(dir);
+}
+
 } // namespace
 
 std::vector<NamedTest> RuntimeTests() {
     return {
         {"firmware_and_slot2_save_in_memory", &TestFirmwareAndSlot2SaveInMemory},
+        {"gb_runtime", &TestGbRuntime},
         {"save_states", &TestSaveStates},
         {"states_and_saves", &TestStatesAndSaves},
         {"older_gba_states", &TestOlderGbaStates},

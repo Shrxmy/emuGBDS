@@ -200,7 +200,7 @@ void TestSlot2Check(TestContext& t) {
 #ifdef _WIN32
     t.Expect(CheckSlot2(dir / "Pair.nds", dir / "." / "pair.gba").find("overwrite each other") != std::string::npos,
         "two ROMs with one .sav do not go together, however their names are written");
-    t.Expect(SharedSaveWarning(dir / "pair.gba").find("Pair.nds") == std::string::npos && !SharedSaveWarning(dir / "pair.gba").empty() &&
+    t.Expect(SharedSaveWarning(dir / "pair.gba").find("Pair.nds") != std::string::npos && !SharedSaveWarning(dir / "pair.gba").empty() &&
         SharedSaveWarning(dir / "other.nds").empty(), "and each alone comes with a warning");
 #endif
     WriteFile(dir / "pair.sav", std::vector<uint8_t>(0x2000u, 1u)); // a DS EEPROM's size; the GBA core would fill it up to 32 KB
@@ -657,10 +657,88 @@ void TestSaveSlots(TestContext& t) {
     std::filesystem::remove_all(dir);
 }
 
+void TestGbSession(TestContext& t) {
+    using namespace emugbds;
+    const auto dir = MakeTempRoot() / "gb-session";
+    const auto rom = dir / "clock.gbc";
+    WriteFile(rom, BuildSyntheticGbRom(true, true));
+    std::string error;
+    runtime::BootConfig config;
+    config.gb_rom_path = rom;
+    auto first = frontend::Session::Start(config, error);
+    t.Expect(first != nullptr, "GBC session starts: " + error);
+    if (!first) return;
+    t.Expect(first->gb().core().model() == ingb::GbModel::Cgb && first->gb().header().rtc,
+        "CGB cartridge and clock are exposed");
+    t.Expect(first->locks().Holds(rom) && first->locks().Holds(dir / "clock.rtc"), "stem lock protects RAM and RTC together");
+    auto second = frontend::Session::Start(config, error);
+    t.Expect(second && second->config().save_in_memory && second->battery().path().empty(), "second window detaches saves");
+    if (second) {
+        auto& cart = const_cast<ingb::Cartridge&>(second->gb().core().bus().cartridge());
+        cart.Write8(0x0000, 0x0A); cart.Write8(0xA000, 0x56);
+        cart.Write8(0x4000, 8); cart.Write8(0xA000, 12);
+        t.Expect(second->kernel().active_core()->FlushSave(error) && !std::filesystem::exists(dir / "clock.sav") &&
+            !std::filesystem::exists(dir / "clock.rtc"), "in-memory sessions detach RAM and RTC writes");
+    }
+    second.reset();
+    // Cartridge writes pass through the same BatteryFile and Save Vault as the other cores.
+    auto& cart = const_cast<ingb::Cartridge&>(first->gb().core().bus().cartridge());
+    cart.Write8(0x0000, 0x0A); cart.Write8(0xA000, 0x12);
+    t.Expect(first->kernel().active_core()->FlushSave(error), "GB battery flushes");
+    first.reset();
+    first = frontend::Session::Start(config, error);
+    t.Expect(first != nullptr, "GB session restarts with its save");
+    if (first) {
+        auto& next = const_cast<ingb::Cartridge&>(first->gb().core().bus().cartridge());
+        next.Write8(0x0000, 0x0A);
+        t.Expect(next.Read8(0xA000) == 0x12, "GB battery survives restart");
+        next.Write8(0xA000, 0x34);
+        t.Expect(first->kernel().active_core()->FlushSave(error) && !core::ListVault(dir / "clock.sav").empty(),
+            "GB overwrites archive the previous save");
+    }
+    first.reset();
+    std::vector<uint8_t> dmg_boot(256, 0), cgb_boot(2304, 0);
+    dmg_boot[0] = cgb_boot[0] = 0xC3; // JP 0000h keeps this synthetic boot ROM mapped.
+    WriteFile(dir / "dmg.bin", dmg_boot); WriteFile(dir / "cgb.bin", cgb_boot);
+    config.gb_boot_rom_path = dir / "dmg.bin";
+    config.gbc_boot_rom_path = dir / "cgb.bin";
+    for (bool color : {false, true}) {
+        config.gb_rom_path = dir / (color ? "color.gbc" : "mono.gb");
+        WriteFile(*config.gb_rom_path, BuildSyntheticGbRom(color));
+        auto booted = frontend::Session::Start(config, error);
+        t.Expect(booted && booted->gb().core().bus().boot_mapped() &&
+            booted->gb().core().model() == (color ? ingb::GbModel::Cgb : ingb::GbModel::Dmg),
+            "runtime selects the boot ROM for the cartridge model: " + error);
+    }
+    for (const char* a : {".gb", ".gbc", ".gba", ".nds"}) {
+        const auto one = dir / (std::string("shared") + a);
+        WriteFile(one, {0});
+        for (const char* b : {".gb", ".gbc", ".gba", ".nds"}) {
+            if (std::string(a) == b) continue;
+            const auto other = dir / (std::string("shared") + b);
+            WriteFile(other, {0});
+            t.Expect(!boot::SharedSaveWarning(one).empty(), std::string(a) + " detects shared saves with " + b);
+            std::filesystem::remove(other);
+        }
+        std::filesystem::remove(one);
+    }
+    WriteFile(dir / "boot.bin", std::vector<uint8_t>(256, 0));
+    t.Expect(!boot::CheckSystemFile(dir / "boot.bin", boot::SystemFile::GbBoot).error.empty(), "blank GB boot ROM is refused");
+    WriteFile(dir / "boot.bin", BuildBytes(256, 1));
+    t.Expect(boot::CheckSystemFile(dir / "boot.bin", boot::SystemFile::GbBoot).error.empty() &&
+        !boot::CheckSystemFile(dir / "boot.bin", boot::SystemFile::GbcBoot).error.empty(), "boot ROM sizes are checked");
+    frontend::Settings settings, loaded;
+    settings.gb_scale = 5; settings.gb_boot_rom = "dmg.bin"; settings.gbc_boot_rom = "cgb.bin";
+    t.Expect(settings.Save(dir / "settings.ini", error) && loaded.Load(dir / "settings.ini", error) && loaded.gb_scale == 5 &&
+        loaded.gb_boot_rom == "dmg.bin" && loaded.gbc_boot_rom == "cgb.bin", "GB settings persist");
+    std::filesystem::remove_all(dir);
+}
+
 } // namespace
 
 std::vector<NamedTest> FrontendTests() {
     return {
+        {"gb_session", &TestGbSession},
         {"frontend_settings", &TestFrontendSettings},
         {"save_slots", &TestSaveSlots},
         {"save_ownership", &TestSaveOwnership},
