@@ -57,6 +57,17 @@ std::vector<App::InfoRow> App::CartridgeInfo(const std::filesystem::path& rom, b
             rows.push_back({"Made for", header.unit_code == 0u ? "Nintendo DS" : header.unit_code == 2u ? "Nintendo DS, with extras on a DSi"
                 : header.unit_code == 3u ? "Nintendo DSi only" : "unknown"});
         }
+    } else if (const auto extension = Lower(rom.extension().u8string()); extension == ".gb" || extension == ".gbc") {
+        std::vector<uint8_t> bytes;
+        ingb::GbCartridgeHeaderInfo header;
+        if (core::ReadWholeFile(rom, bytes, error, 1, 0x800000) && ingb::InspectGbCartridgeHeader(bytes, header, error)) {
+            if (title) rows.push_back({"Title", header.title});
+            rows.push_back({"Made for", (header.cgb_flag & 0x80) ? "Game Boy Color" : "Game Boy"});
+            rows.push_back({"Mapper type", std::to_string(header.cartridge_type)});
+            rows.push_back({"Header checksum", header.header_checksum_valid ? "OK" : "changed or damaged"});
+            rows.push_back({"Battery RAM", ExactSize(header.cartridge_type == 5 || header.cartridge_type == 6 ? 512 : header.ram_size)});
+            rows.push_back({"Clock", header.rtc ? "MBC3 RTC" : "none"});
+        }
     } else {
         gba::GbaCartridgeHeaderInfo header;
         if (gba::InspectGbaCartridgeHeader(rom, header, error)) {
@@ -86,7 +97,7 @@ void App::OpenProperties(const std::filesystem::path& rom) {
     if (const std::string shared = boot::SharedSaveWarning(rom); !shared.empty()) {
         properties_warning_ += (properties_warning_.empty() ? "" : "\n") + shared;
     }
-    properties_ = {{"System", ds ? "Nintendo DS" : "Game Boy Advance"}};
+    properties_ = {{"System", ds ? "Nintendo DS" : Lower(rom.extension().u8string()) == ".gb" ? "Game Boy" : Lower(rom.extension().u8string()) == ".gbc" ? "Game Boy Color" : "Game Boy Advance"}};
     if (check.error.empty()) {
         for (InfoRow& row : CartridgeInfo(rom, true)) {
             properties_.push_back(std::move(row));
@@ -172,7 +183,7 @@ std::string App::Diagnostics(bool name_game) {
         return text;
     }
     const bool gba = session_->kernel().active_mode() == core::EmuMode::GBA;
-    line("Running", std::string(gba ? "GBA" : "DS") + (DsSession() && gba ? ", started from the DS menu" : session_->config().ds_menu ? " menu" : "") +
+    line("Running", std::string(ShowingGb() ? "GB" : gba ? "GBA" : "DS") + (DsSession() && gba ? ", started from the DS menu" : session_->config().ds_menu ? " menu" : "") +
         (session_->config().slot2_rom_path && !gba ? ", with a GBA cartridge" : "") + (settings_.games.count(game_key_) != 0u ? ", with its own settings" : ""));
     if (const std::optional<std::filesystem::path> rom = GameRom()) {
         for (const auto& [name, value] : CartridgeInfo(*rom, name_game)) {
@@ -184,9 +195,8 @@ std::string App::Diagnostics(bool name_game) {
     std::snprintf(numbers, sizeof(numbers), "%.2f fps, slowest 1%% %.1f fps, longest %.1f ms, %llu sound gaps, %llu pictures left out", frame_stats_.average_fps(),
         frame_stats_.low_fps(0.01), frame_stats_.worst_ms(), static_cast<unsigned long long>(underruns_), static_cast<unsigned long long>(pictures_left_out_));
     line("Frames", numbers);
-    const inds::Core& ds = session_->ds().core();
-    const uint64_t unknown = gba ? session_->gba().unknown_arm_instruction_count()
-                                 : ds.arm9_cpu().unknown_arm_instruction_count() + ds.arm7_cpu().unknown_arm_instruction_count();
+    const uint64_t unknown = ShowingGb() ? 0 : gba ? session_->gba().unknown_arm_instruction_count()
+        : session_->ds().core().arm9_cpu().unknown_arm_instruction_count() + session_->ds().core().arm7_cpu().unknown_arm_instruction_count();
     std::snprintf(numbers, sizeof(numbers), "%llu", static_cast<unsigned long long>(unknown));
     line("Instructions and BIOS calls not emulated", numbers);
     return text;
@@ -249,12 +259,12 @@ void App::ExportReport() {
 // Looks at the files the next game would start with.
 void App::RefreshBios() {
     using boot::SystemFile;
-    constexpr std::array kinds{SystemFile::GbaBios, SystemFile::DsBios, SystemFile::DsBios, SystemFile::DsFirmware};
+    constexpr std::array kinds{SystemFile::GbaBios, SystemFile::DsBios, SystemFile::DsBios, SystemFile::DsFirmware, SystemFile::GbBoot, SystemFile::GbcBoot};
     bios_stale_ = false;
     runtime::BootConfig config;
     const std::vector<std::string> problems = ResolvePaths(config);
-    const std::array<const std::optional<std::filesystem::path>*, 4> paths = {
-        &config.gba_bios_path, &config.nds_bios7_path, &config.nds_bios9_path, &config.nds_firmware_path};
+    const std::array<const std::optional<std::filesystem::path>*, 6> paths = {
+        &config.gba_bios_path, &config.nds_bios7_path, &config.nds_bios9_path, &config.nds_firmware_path, &config.gb_boot_rom_path, &config.gbc_boot_rom_path};
     for (size_t i = 0; i < bios_.size(); ++i) {
         BiosView& view = bios_[i];
         view = {};
@@ -270,7 +280,7 @@ void App::RefreshBios() {
             view.bad = true;
             view.summary = "file refused, built in";
         } else {
-            view.text = i != 0u ? "No file: the built-in replacement is used."
+            view.text = i >= 4u ? "No file: the game starts after the boot animation." : i != 0u ? "No file: the built-in replacement is used."
                 : options_.no_gba_bios ? "Turned off with --no-bios-gba." : "No file: the built-in replacement is used. The music of some games needs the file.";
             view.summary = "built in";
         }

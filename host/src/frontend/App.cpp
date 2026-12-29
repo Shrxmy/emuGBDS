@@ -575,7 +575,9 @@ std::string* App::PathSetting(int index) {
     case 0: return &settings_.gba_bios;
     case 1: return &settings_.nds_bios7;
     case 2: return &settings_.nds_bios9;
-    default: return &settings_.nds_firmware;
+    case 3: return &settings_.nds_firmware;
+    case 4: return &settings_.gb_boot_rom;
+    default: return &settings_.gbc_boot_rom;
     }
 }
 

@@ -51,13 +51,16 @@ struct CliOptions {
     bool uncapped = false;
     bool debug_stats = false;
     bool no_gba_bios = false;
+    bool no_gb_bios = false;
+    std::optional<std::filesystem::path> save_state;
+    std::optional<std::filesystem::path> dump_frame;
 };
 
 void PrintUsage() {
     std::cout
         << "emuGBDS " EMUGBDS_VERSION " - unified DS/GBA host prototype\n"
         << "Usage:\n"
-        << "  emugbds [--mode auto|ds|gba] [--gba-core auto|internal] [--nds <rom.nds>] [--gba <rom.gba>] [--slot2 <rom.gba>] [--bios-gba <bios.bin>] [--no-bios-gba] [--bios-nds7 <biosnds7.bin>] [--bios-nds9 <biosnds9.bin>] [--firmware-nds <firmware.bin>] [--boot-mode auto|ds-firmware|direct] [--ds-menu] [--trace-transition] [--frames N] [--load-state <file>] [--script <input.txt>] [--script-out <folder>] [--script-from N] [--interactive] [--uncapped] [--debug-stats] [--frame-stats <out.json>] [--version] [rom.gba|rom.nds]\n"
+        << "  emugbds [--mode auto|ds|gba|gb] [--gba-core auto|internal] [--gb <rom.gb|rom.gbc>] [--gb-boot <boot.bin>] [--gbc-boot <boot.bin>] [--no-bios-gb] [--save-state <file>] [--dump-frame <file.ppm>] [--nds <rom.nds>] [--gba <rom.gba>] [--slot2 <rom.gba>] [--bios-gba <bios.bin>] [--no-bios-gba] [--bios-nds7 <biosnds7.bin>] [--bios-nds9 <biosnds9.bin>] [--firmware-nds <firmware.bin>] [--boot-mode auto|ds-firmware|direct] [--ds-menu] [--trace-transition] [--frames N] [--load-state <file>] [--script <input.txt>] [--script-out <folder>] [--script-from N] [--interactive] [--uncapped] [--debug-stats] [--frame-stats <out.json>] [--version] [rom.gb|rom.gbc|rom.gba|rom.nds]\n"
         << "Without --frames the window opens (with --frames N it runs N frames headless, unless --interactive; --load-state starts a headless run from a state; --script plays recorded input headless, see docs/TESTING.md; --frame-stats writes how evenly the window's frames came).\n";
 }
 
@@ -68,6 +71,10 @@ bool ParseMode(const std::string& text, emugbds::core::ModeHint& out_mode) {
     }
     if (text == "ds") {
         out_mode = emugbds::core::ModeHint::DS;
+        return true;
+    }
+    if (text == "gb") {
+        out_mode = emugbds::core::ModeHint::GB;
         return true;
     }
     if (text == "gba") {
@@ -138,6 +145,20 @@ bool ParseArgs(const std::vector<std::string>& argv, CliOptions& options, std::s
                 error = "Invalid --gba-core value";
                 return false;
             }
+            continue;
+        }
+        if (arg == "--no-bios-gb") {
+            options.no_gb_bios = true;
+            continue;
+        }
+        if (arg == "--gb" || arg == "--gb-boot" || arg == "--gbc-boot" || arg == "--save-state" || arg == "--dump-frame") {
+            if (i + 1 >= argc) { error = "Missing value for " + arg; return false; }
+            const auto path = std::filesystem::u8path(argv[static_cast<size_t>(++i)]);
+            if (arg == "--gb") options.boot.gb_rom_path = path;
+            else if (arg == "--gb-boot") options.boot.gb_boot_rom_path = path;
+            else if (arg == "--gbc-boot") options.boot.gbc_boot_rom_path = path;
+            else if (arg == "--save-state") options.save_state = path;
+            else options.dump_frame = path;
             continue;
         }
         if (arg == "--nds") {
@@ -283,7 +304,9 @@ bool ParseArgs(const std::vector<std::string>& argv, CliOptions& options, std::s
             }
             const std::filesystem::path rom_path = std::filesystem::u8path(arg);
             const std::string ext = rom_path.extension().u8string();
-            if (ext == ".gba" || ext == ".GBA") {
+            if (ext == ".gb" || ext == ".GB" || ext == ".gbc" || ext == ".GBC") {
+                options.boot.gb_rom_path = rom_path;
+            } else if (ext == ".gba" || ext == ".GBA") {
                 options.boot.gba_rom_path = rom_path;
             } else if (ext == ".nds" || ext == ".NDS") {
                 options.boot.nds_rom_path = rom_path;
@@ -352,7 +375,7 @@ static int Main(const std::vector<std::string>& argv) {
         return 0;
     }
 
-    const bool has_rom = options.boot.nds_rom_path.has_value() || options.boot.gba_rom_path.has_value() ||
+    const bool has_rom = options.boot.gb_rom_path.has_value() || options.boot.nds_rom_path.has_value() || options.boot.gba_rom_path.has_value() ||
         options.boot.slot2_rom_path.has_value();
 #if EMUGBDS_HAS_SDL2
     if (!options.frames_explicit && options.script.empty()) {
@@ -377,6 +400,7 @@ static int Main(const std::vector<std::string>& argv) {
         app.boot = options.boot;
         app.has_rom = has_rom;
         app.no_gba_bios = options.no_gba_bios;
+        app.no_gb_bios = options.no_gb_bios;
         app.frame_limit = options.frames_explicit ? options.frames : 0u;
         app.uncapped = options.uncapped;
         app.frame_stats = options.frame_stats;
@@ -396,6 +420,7 @@ static int Main(const std::vector<std::string>& argv) {
         if (options.no_gba_bios) {
             options.boot.gba_bios_path.reset();
         }
+        if (options.no_gb_bios) { options.boot.gb_boot_rom_path.reset(); options.boot.gbc_boot_rom_path.reset(); }
         session = emugbds::frontend::Session::Start(options.boot, error);
         if (!session) {
             std::cerr << "Boot failed: " << error << '\n';
@@ -438,13 +463,26 @@ static int Main(const std::vector<std::string>& argv) {
 
     emugbds::runtime::RuntimeKernel& kernel = session->kernel();
     const emugbds::cores::InHouseGbaCoreAdapter* gba_inhouse_raw = &session->gba();
+    if (options.save_state) {
+        std::vector<uint8_t> state;
+        if (!kernel.active_core()->SaveState(state, error) || !emugbds::core::WriteFileReplacing(*options.save_state, state, error)) {
+            std::cerr << "Could not save the state: " << error << '\n'; return 1;
+        }
+    }
+    if (options.dump_frame) {
+        emugbds::runtime::OutputBundle output;
+        kernel.PollOutputs(output);
+        if (!output.video || !emugbds::frontend::WritePicture(*options.dump_frame, *output.video, error)) {
+            std::cerr << "Could not dump the frame: " << error << '\n'; return 1;
+        }
+    }
     const auto& transition = kernel.last_transition();
     if (transition.has_value()) {
         std::cout << "Transition: " << transition->reason << '\n';
     }
 
     std::cout << "Completed " << executed_frames << " frame(s) in mode "
-              << (kernel.active_mode() == emugbds::core::EmuMode::DS ? "DS" : "GBA") << ".\n";
+              << (kernel.active_mode() == emugbds::core::EmuMode::GB ? "GB" : kernel.active_mode() == emugbds::core::EmuMode::DS ? "DS" : "GBA") << ".\n";
     if (options.debug_stats && kernel.active_mode() == emugbds::core::EmuMode::DS) {
         PrintDsBringUpReport(session->ds().core());
     }

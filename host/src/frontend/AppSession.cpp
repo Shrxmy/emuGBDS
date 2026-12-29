@@ -5,8 +5,8 @@ namespace emugbds::frontend {
 
 void App::OpenRom(const std::filesystem::path& rom) {
     const std::string extension = Lower(rom.extension().u8string());
-    if (extension != ".gba" && extension != ".nds") {
-        ShowError("Not a GBA or DS ROM (.gba / .nds): " + rom.u8string());
+    if (extension != ".gb" && extension != ".gbc" && extension != ".gba" && extension != ".nds") {
+        ShowError("Not a GB, GBC, GBA or DS ROM (.gb / .gbc / .gba / .nds): " + rom.u8string());
         return;
     }
     std::error_code exists_error;
@@ -27,6 +27,9 @@ void App::OpenRom(const std::filesystem::path& rom) {
         if (!slot2_problem.empty()) {
             config.slot2_rom_path.reset(); // the DS game does not need it
         }
+    } else if (extension == ".gb" || extension == ".gbc") {
+        config.mode_hint = core::ModeHint::GB;
+        config.gb_rom_path = rom;
     } else if (settings_.gba_via_ds_firmware) {
         config.mode_hint = core::ModeHint::DS;
         config.slot2_rom_path = rom;
@@ -53,6 +56,8 @@ std::vector<std::string> App::ResolvePaths(runtime::BootConfig& config) const {
         }
     };
     fill(config.gba_bios_path, settings_.gba_bios);
+    fill(config.gb_boot_rom_path, settings_.gb_boot_rom);
+    fill(config.gbc_boot_rom_path, settings_.gbc_boot_rom);
     fill(config.nds_bios7_path, settings_.nds_bios7);
     fill(config.nds_bios9_path, settings_.nds_bios9);
     fill(config.nds_firmware_path, settings_.nds_firmware);
@@ -69,6 +74,10 @@ std::vector<std::string> App::ResolvePaths(runtime::BootConfig& config) const {
     }
     if (options_.no_gba_bios) {
         config.gba_bios_path.reset();
+    }
+    if (options_.no_gb_bios) {
+        config.gb_boot_rom_path.reset();
+        config.gbc_boot_rom_path.reset();
     }
     return problems;
 }
@@ -138,10 +147,13 @@ void App::Boot(const runtime::BootConfig& config, const std::vector<std::string>
         }
     }
     // Only the files this console reads: a GBA game does not care about the DS firmware.
-    const bool uses_gba_bios = !ds_boot || config.slot2_rom_path;
+    const bool uses_gba_bios = (!ds_boot && !config.gb_rom_path) || config.slot2_rom_path;
     std::vector<std::string> notices;
     std::copy_if(problems.begin(), problems.end(), std::back_inserter(notices), [&](const std::string& problem) {
-        return problem.rfind("GBA BIOS", 0) == 0 ? uses_gba_bios : ds_boot || problem.rfind("DS ", 0) != 0;
+        if (problem.rfind("GBA BIOS", 0) == 0) return uses_gba_bios;
+        if (problem.rfind("DS ", 0) == 0) return ds_boot;
+        if (problem.rfind("GB boot ROM", 0) == 0 || problem.rfind("GBC boot ROM", 0) == 0) return config.gb_rom_path.has_value();
+        return true;
     });
     using boot::SystemFile;
     for (const auto& [file, used, kind] : {std::make_tuple(&config.gba_bios_path, uses_gba_bios, SystemFile::GbaBios),
@@ -154,7 +166,7 @@ void App::Boot(const runtime::BootConfig& config, const std::vector<std::string>
             }
         }
     }
-    for (const auto* rom : {&config.nds_rom_path, &config.gba_rom_path, &config.slot2_rom_path}) {
+    for (const auto* rom : {&config.nds_rom_path, &config.gba_rom_path, &config.slot2_rom_path, &config.gb_rom_path}) {
         if (rom->has_value()) {
             const boot::RomCheck check = boot::CheckRom(**rom, rom == &config.nds_rom_path);
             if (!check.error.empty()) {
@@ -211,7 +223,7 @@ void App::Boot(const runtime::BootConfig& config, const std::vector<std::string>
     boot.local_wireless = settings_.local_wireless;
     session_ = Session::Start(boot, error, keep);
     keep = {};
-    const auto& rom = config.nds_rom_path ? config.nds_rom_path : config.gba_rom_path ? config.gba_rom_path : config.slot2_rom_path;
+    const auto& rom = config.gb_rom_path ? config.gb_rom_path : config.nds_rom_path ? config.nds_rom_path : config.gba_rom_path ? config.gba_rom_path : config.slot2_rom_path;
     if (!session_) {
         RebuildBindings();
         SDL_SetWindowTitle(window_, kTitle);
@@ -235,7 +247,7 @@ void App::Boot(const runtime::BootConfig& config, const std::vector<std::string>
     auto_paused_ = false;
     const runtime::BootConfig& started = session_->config();
     std::vector<const char*> unkept;
-    const auto& primary = ds_boot ? started.nds_rom_path : started.gba_rom_path;
+    const auto& primary = started.gb_rom_path ? started.gb_rom_path : ds_boot ? started.nds_rom_path : started.gba_rom_path;
     if (started.save_in_memory && primary && boot::SharedSaveWarning(*primary).empty()) {
         unkept.push_back("this game's save");
     }
@@ -265,7 +277,7 @@ void App::Boot(const runtime::BootConfig& config, const std::vector<std::string>
     }
     const std::string name = GameName();
     SDL_SetWindowTitle(window_, (std::string(kTitle) + " - " + name).c_str());
-    std::cerr << "[emugbds] started a " << (session_->kernel().active_mode() == core::EmuMode::GBA ? "GBA" : "DS") << " game\n";
+    std::cerr << "[emugbds] started a " << (session_->kernel().active_mode() == core::EmuMode::GB ? "GB" : session_->kernel().active_mode() == core::EmuMode::GBA ? "GBA" : "DS") << " game\n";
     if (rom) {
         const std::filesystem::path stored = std::filesystem::u8path(AbsoluteKey(*rom));
         settings_.AddRecentRom(stored.u8string()); // absolute, so the list works from any working folder
@@ -334,7 +346,8 @@ std::optional<std::filesystem::path> App::GameRom() const {
         return std::nullopt;
     }
     const runtime::BootConfig& config = session_->config();
-    return session_->kernel().active_mode() == core::EmuMode::DS ? config.nds_rom_path
+    return session_->kernel().active_mode() == core::EmuMode::GB ? config.gb_rom_path
+        : session_->kernel().active_mode() == core::EmuMode::DS ? config.nds_rom_path
         : config.gba_rom_path ? config.gba_rom_path : config.slot2_rom_path;
 }
 
@@ -404,7 +417,7 @@ bool App::ReplaceSave(const std::filesystem::path& save, const std::vector<uint8
     std::optional<runtime::BootConfig> restart;
     if (session_) {
         const runtime::BootConfig& config = session_->config();
-        for (const auto* rom : {&config.nds_rom_path, &config.gba_rom_path, &config.slot2_rom_path}) {
+        for (const auto* rom : {&config.nds_rom_path, &config.gba_rom_path, &config.slot2_rom_path, &config.gb_rom_path}) {
             if (rom->has_value() && AbsoluteKey(std::filesystem::path(**rom).replace_extension(".sav")) == AbsoluteKey(save)) {
                 restart = config;
             }

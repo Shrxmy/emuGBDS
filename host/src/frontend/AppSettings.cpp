@@ -11,7 +11,7 @@ void App::OpenSettings(Page page) {
     settings_page_ = page;
     show_settings_ = true;
     bios_stale_ = true;
-    for (int i = 0; i < 4; ++i) {
+    for (int i = 0; i < static_cast<int>(kBiosNames.size()); ++i) {
         CopyToBuffer(*PathSetting(i), path_edit_[static_cast<size_t>(i)].data(), path_edit_[0].size());
     }
 }
@@ -169,7 +169,8 @@ bool App::LayoutCombo(const char* label, DsLayout& current) {
 
 
 void App::DrawVideoPage() {
-    bool changed = ScaleCombo("GBA window size", settings_.gba_scale);
+    bool changed = ScaleCombo("GB / GBC window size", settings_.gb_scale);
+    changed |= ScaleCombo("GBA window size", settings_.gba_scale);
     changed |= ScaleCombo("DS window size", settings_.ds_scale);
     changed |= LayoutCombo("DS screens", settings_.ds_layout);
     if (changed) {
@@ -386,7 +387,7 @@ void App::DrawBiosPage() {
         ImGui::PopTextWrapPos();
     }
     ImGui::Spacing();
-    for (int i = 0; i < 4; ++i) {
+    for (int i = 0; i < static_cast<int>(kBiosNames.size()); ++i) {
         ImGui::PushID(i);
         ImGui::TextUnformatted(kBiosNames[static_cast<size_t>(i)]);
         ImGui::SetNextItemWidth(-Px(90.0f));
@@ -430,13 +431,13 @@ void App::DrawGamePage() {
         return clicked;
     };
     if (own("Window size", game.scale.has_value())) {
-        game.scale = game.scale ? std::nullopt : std::optional<int>(ds ? settings_.ds_scale : settings_.gba_scale);
+        game.scale = game.scale ? std::nullopt : std::optional<int>(ds ? settings_.ds_scale : ShowingGb() ? settings_.gb_scale : settings_.gba_scale);
     }
     ImGui::Indent();
     if (game.scale) {
         changed |= ScaleCombo("##own_scale", *game.scale);
     } else {
-        ImGui::TextDisabled("%dx, as for all games", ds ? settings_.ds_scale : settings_.gba_scale);
+        ImGui::TextDisabled("%dx, as for all games", ds ? settings_.ds_scale : ShowingGb() ? settings_.gb_scale : settings_.gba_scale);
     }
     ImGui::Unindent();
     if (ds) {

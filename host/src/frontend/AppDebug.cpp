@@ -20,7 +20,9 @@ std::string MemoryText(const std::optional<uint64_t>& bytes) {
 } // namespace
 
 // Plain memory only. I/O registers are left out: reading some of them changes what the game sees.
-const std::vector<MemoryRegion>& MemoryRegions(bool gba) {
+const std::vector<MemoryRegion>& MemoryRegions(bool gba, bool gb) {
+    static const std::vector<MemoryRegion> kGb = {{"WRAM", true, 0xC000, 0x2000}, {"HRAM", true, 0xFF80, 0x7F}};
+    if (gb) return kGb;
     static const std::vector<MemoryRegion> kGba = {
         {"EWRAM", true, 0x02000000u, 0x40000u},
         {"IWRAM", true, 0x03000000u, 0x8000u},
@@ -49,6 +51,7 @@ std::optional<uint8_t> App::ReadMemory(const MemoryRegion& region, uint32_t offs
         return std::nullopt;
     }
     const uint32_t address = region.base + offset;
+    if (ShowingGb()) return session_->gb().core().bus().Read8(static_cast<uint16_t>(address));
     if (session_->kernel().active_mode() == core::EmuMode::GBA) {
         return session_->gba().core().bus().Read8(address);
     }
@@ -83,7 +86,7 @@ bool App::GoToMemory(const std::string& text) {
         return false;
     }
     const bool gba = session_->kernel().active_mode() == core::EmuMode::GBA;
-    const std::vector<MemoryRegion>& regions = MemoryRegions(gba);
+    const std::vector<MemoryRegion>& regions = MemoryRegions(gba, ShowingGb());
     for (size_t i = 0u; i < regions.size(); ++i) {
         if (address - regions[i].base < regions[i].size) {
             memory_region_[gba ? 0u : 1u] = i;
@@ -110,8 +113,9 @@ void App::DrawMemoryWindow() {
         return;
     }
     const bool gba = session_->kernel().active_mode() == core::EmuMode::GBA;
-    const std::vector<MemoryRegion>& regions = MemoryRegions(gba);
+    const std::vector<MemoryRegion>& regions = MemoryRegions(gba, ShowingGb());
     size_t& index = memory_region_[gba ? 0u : 1u];
+    if (index >= regions.size()) index = 0;
     ImGui::SetNextItemWidth(Px(190.0f));
     if (ImGui::BeginCombo("##region", regions[index].name)) {
         for (size_t i = 0u; i < regions.size(); ++i) {

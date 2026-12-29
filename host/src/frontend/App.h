@@ -18,6 +18,7 @@ struct AppOptions {
     runtime::BootConfig boot; // from the command line; BIOS paths not resolved yet
     bool has_rom = false;     // boot `boot` when the window opens
     bool no_gba_bios = false;
+    bool no_gb_bios = false;
     uint64_t frame_limit = 0; // 0 = run until the window closes
     bool uncapped = false;
     // For the UI tests: where settings, states and screenshots go (empty: next to the executable), and no visible window.

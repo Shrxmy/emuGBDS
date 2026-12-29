@@ -65,7 +65,7 @@ bool PlainName(const std::string& name) {
     });
 }
 
-bool WritePicture(const std::filesystem::path& path, const runtime::VideoFrame& frame, std::string& error) {
+bool WritePictureImpl(const std::filesystem::path& path, const runtime::VideoFrame& frame, std::string& error) {
     const std::string header = "P6\n" + std::to_string(frame.width) + " " + std::to_string(frame.height) + "\n255\n";
     std::vector<uint8_t> bytes(header.begin(), header.end());
     const size_t pixels = static_cast<size_t>(frame.width) * frame.height;
@@ -79,6 +79,10 @@ bool WritePicture(const std::filesystem::path& path, const runtime::VideoFrame& 
 }
 
 } // namespace
+
+bool WritePicture(const std::filesystem::path& path, const runtime::VideoFrame& frame, std::string& error) {
+    return WritePictureImpl(path, frame, error);
+}
 
 
 bool InputScript::ParseLine(const std::string& line, std::string& error) {

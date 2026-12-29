@@ -185,7 +185,13 @@ bool Settings::Load(const std::filesystem::path& path, std::string& error, bool*
             this->*(flag->second) = value == "1";
             continue;
         }
-        if (key == "gba_bios") {
+        if (key == "gb_boot_rom") {
+            gb_boot_rom = value;
+        } else if (key == "gbc_boot_rom") {
+            gbc_boot_rom = value;
+        } else if (key == "gb_scale") {
+            ReadNumber(value, 1, kMaxScale, gb_scale);
+        } else if (key == "gba_bios") {
             gba_bios = value;
         } else if (key == "nds_bios7") {
             nds_bios7 = value;
@@ -279,6 +285,9 @@ bool Settings::Save(const std::filesystem::path& path, std::string& error) const
     output.imbue(std::locale::classic());
     const auto flag = [&output](const char* key, bool on) { output << key << "=" << (on ? 1 : 0) << "\n"; };
     output << "# emuGBDS settings\n"
+           << "gb_boot_rom=" << gb_boot_rom << "\n"
+           << "gbc_boot_rom=" << gbc_boot_rom << "\n"
+           << "gb_scale=" << gb_scale << "\n"
            << "gba_bios=" << gba_bios << "\n"
            << "nds_bios7=" << nds_bios7 << "\n"
            << "nds_bios9=" << nds_bios9 << "\n"

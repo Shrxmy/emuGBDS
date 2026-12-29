@@ -14,7 +14,7 @@ std::filesystem::path App::StatePath() const {
         if (DsSession() && session_->kernel().active_mode() == core::EmuMode::GBA) { // the states it has when started by itself
             config.nds_rom_path.reset();
         }
-        for (const auto* rom : {&config.nds_rom_path, &config.gba_rom_path, &config.slot2_rom_path}) {
+        for (const auto* rom : {&config.nds_rom_path, &config.gba_rom_path, &config.slot2_rom_path, &config.gb_rom_path}) {
             if (rom->has_value()) {
                 key += "|" + AbsoluteKey(rom->value());
             }

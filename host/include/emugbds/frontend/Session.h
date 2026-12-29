@@ -7,6 +7,7 @@
 #include "emugbds/core/SaveFile.h"
 #include "emugbds/cores/InHouseDsCoreAdapter.h"
 #include "emugbds/cores/InHouseGbaCoreAdapter.h"
+#include "emugbds/cores/InHouseGbCoreAdapter.h"
 #include "emugbds/runtime/RuntimeKernel.h"
 
 #include <memory>
@@ -27,6 +28,7 @@ public:
     runtime::RuntimeKernel& kernel() noexcept { return kernel_; }
     cores::InHouseDsCoreAdapter& ds() noexcept { return *ds_; }
     cores::InHouseGbaCoreAdapter& gba() noexcept { return *gba_; }
+    cores::InHouseGbCoreAdapter& gb() noexcept { return *gb_; }
     const runtime::BootConfig& config() const noexcept { return config_; }
     const core::SaveLocks& locks() const noexcept { return locks_; }
     // The running game's battery save.
@@ -34,10 +36,11 @@ public:
 
 private:
     Session(std::unique_ptr<cores::InHouseDsCoreAdapter> ds, std::unique_ptr<cores::InHouseGbaCoreAdapter> gba,
-            const runtime::BootConfig& config);
+            std::unique_ptr<cores::InHouseGbCoreAdapter> gb, const runtime::BootConfig& config);
 
     cores::InHouseDsCoreAdapter* ds_; // owned by kernel_
     cores::InHouseGbaCoreAdapter* gba_;
+    cores::InHouseGbCoreAdapter* gb_;
     core::SaveLocks locks_; // outlives the kernel, whose end writes the saves
     runtime::RuntimeKernel kernel_;
     runtime::BootConfig config_;

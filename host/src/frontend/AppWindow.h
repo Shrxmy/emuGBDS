@@ -85,7 +85,7 @@ struct MemoryRegion {
     uint32_t size;
 };
 
-const std::vector<MemoryRegion>& MemoryRegions(bool gba);
+const std::vector<MemoryRegion>& MemoryRegions(bool gba, bool gb = false);
 
 struct SaveChip {
     const char* name;
@@ -104,7 +104,7 @@ constexpr std::array<SaveChip, 7> kSaveChips = {{
 }};
 
 // In the order of App::PathSetting; boot::ResolveDefaultBootPaths names them the same way.
-constexpr std::array<const char*, 4> kBiosNames = {"GBA BIOS", "DS ARM7 BIOS", "DS ARM9 BIOS", "DS firmware"};
+constexpr std::array<const char*, 6> kBiosNames = {"GBA BIOS", "DS ARM7 BIOS", "DS ARM9 BIOS", "DS firmware", "GB boot ROM", "GBC boot ROM"};
 
 const char* ChipName(ingba::BackupType type);
 
@@ -138,7 +138,7 @@ public: // the tests look at and set everything
 #else
 private:
 #endif
-    enum class Browse { Rom, GbaBios, Bios7, Bios9, Firmware, Slot1, Slot2 };
+    enum class Browse { Rom, GbaBios, Bios7, Bios9, Firmware, GbBoot, GbcBoot, Slot1, Slot2 };
     enum class Page { General, Video, Sound, Controls, Saves, Ds, Bios, Game }; // of the Settings window
     enum class SlotAction { Overwrite, Rename, Delete, LoadLegacy };                 // that a dialog asks about
     enum class ErrorAction { None, BiosSettings, SaveBackups };           // a button besides OK
@@ -315,7 +315,7 @@ private:
         const auto game = settings_.games.find(game_key_);
         return game != settings_.games.end() && game->second.*own ? *(game->second.*own) : all;
     }
-    int& Scale() { return InEffect(&GameOverrides::scale, ShowingDs() ? settings_.ds_scale : settings_.gba_scale); }
+    int& Scale() { return InEffect(&GameOverrides::scale, ShowingDs() ? settings_.ds_scale : ShowingGb() ? settings_.gb_scale : settings_.gba_scale); }
     DsLayout Layout() const {
         const auto game = settings_.games.find(game_key_);
         return game != settings_.games.end() ? game->second.ds_layout.value_or(settings_.ds_layout) : settings_.ds_layout;
@@ -331,6 +331,7 @@ private:
     }
 
     // Layout
+    bool ShowingGb() const noexcept { return session_ && session_->kernel().active_mode() == core::EmuMode::GB; }
     bool ShowingDs() const noexcept { return texture_height_ == 2u * kDsScreenHeight; }
     bool FastForward() const noexcept { return fast_forward_toggle_ || fast_forward_hold_ || trigger_fast_forward_; }
     void UpdateStick();
@@ -544,12 +545,13 @@ private:
     uint32_t stick_mask_ = 0u;          // the left stick as the D-pad
     bool trigger_fast_forward_ = false; // right trigger held
     bool auto_paused_ = false;          // paused because the window lost focus
-    std::array<std::array<char, 1024>, 4> path_edit_{};
+    std::array<std::array<char, 1024>, 6> path_edit_{};
     bool show_vault_ = false;
     bool vault_stale_ = true;
     std::filesystem::path vault_rom_;
     std::filesystem::path vault_save_;
     int64_t vault_save_time_ = 0;
+    std::optional<size_t> vault_gb_ram_;
     std::optional<ingba::BackupType> vault_chip_; // of a GBA game whose ROM could be read
     std::string vault_now_;                       // the current save in words
     uint64_t vault_now_size_ = 0;
@@ -566,7 +568,7 @@ private:
     bool report_names_game_ = false;
     std::string report_; // as shown, copied and saved
     std::filesystem::path report_path_; // where it was saved; empty: not yet
-    std::array<BiosView, 4> bios_{};
+    std::array<BiosView, 6> bios_{};
     bool bios_stale_ = true;
     std::string ds_menu_missing_;
     bool bios_calls_warned_ = false;

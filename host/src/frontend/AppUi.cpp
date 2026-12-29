@@ -65,7 +65,7 @@ void App::DrawUi() {
 
 void App::BrowseForRom() {
     browse_ = Browse::Rom;
-    browser_.Open("Open ROM", std::filesystem::u8path(settings_.last_directory), {".gba", ".nds"});
+    browser_.Open("Open ROM", std::filesystem::u8path(settings_.last_directory), {".gb", ".gbc", ".gba", ".nds"});
 }
 
 
@@ -163,7 +163,7 @@ void App::DrawMenuBar() {
             OpenProperties(*rom);
         }
         ImGui::Separator();
-        const bool ds_active = running && !gba_active;
+        const bool ds_active = running && session_->kernel().active_mode() == core::EmuMode::DS;
         const bool lid_closed = ds_active && session_->ds().core().lid_closed();
         if (ImGui::MenuItem("Close the DS lid", nullptr, lid_closed, ds_active)) {
             session_->ds().SetLidClosed(!lid_closed);
@@ -180,7 +180,7 @@ void App::DrawMenuBar() {
     }
 
     if (ImGui::BeginMenu("View")) {
-        if (ImGui::BeginMenu(ShowingDs() ? "Window size (DS)" : "Window size (GBA)")) {
+        if (ImGui::BeginMenu(ShowingDs() ? "Window size (DS)" : ShowingGb() ? "Window size (GB / GBC)" : "Window size (GBA)")) {
             for (int s = 1; s <= Settings::kMaxScale; ++s) {
                 if (ImGui::MenuItem((std::to_string(s) + "x").c_str(), nullptr, Scale() == s)) {
                     Scale() = s;
@@ -261,7 +261,7 @@ void App::DrawMenuBar() {
             ImGui::EndMenu();
         }
         if (ImGui::BeginMenu("Dump memory", running)) {
-            for (const MemoryRegion& region : MemoryRegions(gba_active)) {
+            for (const MemoryRegion& region : MemoryRegions(gba_active, ShowingGb())) {
                 if (ImGui::MenuItem(region.name)) {
                     DumpMemory(region);
                 }
@@ -327,8 +327,8 @@ void App::DrawStatusBar() {
         ImGui::TextUnformatted(text.c_str());
     } else if (session_) {
         const bool gba = session_->kernel().active_mode() == core::EmuMode::GBA;
-        std::string left = gba ? "GBA" : "DS";
-        left += paused_ ? "   Paused" : !gba && session_->ds().core().sleeping() ? "   Asleep (lid closed)"
+        std::string left = ShowingGb() ? "GB" : gba ? "GBA" : "DS";
+        left += paused_ ? "   Paused" : session_->kernel().active_mode() == core::EmuMode::DS && session_->ds().core().sleeping() ? "   Asleep (lid closed)"
             : FastForward() ? "   Fast-forward" : "";
         left += Muted() ? "   Muted" : "";
         ImGui::TextUnformatted(left.c_str());
@@ -460,6 +460,11 @@ void App::DrawDebugWindow() {
 
     if (!session_) {
         ImGui::TextDisabled("No game running.");
+    } else if (ShowingGb()) {
+        const auto& cpu = session_->gb().core().cpu();
+        ImGui::Text("SM83  PC %04X  SP %04X", cpu.pc, cpu.sp);
+        ImGui::Text("A %02X  F %02X  B %02X  C %02X", cpu.a, cpu.f, cpu.b, cpu.c);
+        ImGui::Text("D %02X  E %02X  H %02X  L %02X", cpu.d, cpu.e, cpu.h, cpu.l);
     } else if (session_->kernel().active_mode() == core::EmuMode::GBA) {
         const cores::InHouseGbaCoreAdapter& gba = session_->gba();
         ImGui::Text("GBA  frame %llu", static_cast<unsigned long long>(gba.core().frame_counter()));

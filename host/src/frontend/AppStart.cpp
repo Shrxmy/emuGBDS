@@ -120,7 +120,7 @@ void App::DrawStartPage() {
     ImGui::PopStyleVar();
 
     const bool dragging = FileDragOver();
-    const char* hint = dragging ? "Let go to play" : "or drop a .gba or .nds file here";
+    const char* hint = dragging ? "Let go to play" : "or drop a .gb, .gbc, .gba or .nds file here";
     centered(ImGui::CalcTextSize(hint).x);
     ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(dragging ? ImGuiCol_Text : ImGuiCol_TextDisabled));
     ImGui::TextUnformatted(hint);
@@ -228,7 +228,7 @@ void App::DrawRecentGames(float width) {
         const ImVec4 grey = ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled);
         DrawPixels(draw, art, ImVec2(corner.x + 1.3f * em - 0.5f * pixel * PixelWidth(art), corner.y + 0.5f * (row - pixel * PixelHeight(art))),
             pixel, game.missing ? grey : ds ? colors.cyan : colors.lavender, game.missing ? grey : colors.rose);
-        const std::string tag = std::string(pinned ? "Pinned  " : "") + (game.missing ? "Missing" : ds ? "DS" : "GBA");
+        const std::string tag = std::string(pinned ? "Pinned  " : "") + (game.missing ? "Missing" : ds ? "DS" : Lower(path.extension().u8string()) == ".gb" ? "GB" : Lower(path.extension().u8string()) == ".gbc" ? "GBC" : "GBA");
         const ImVec2 size = ImGui::CalcTextSize(tag.c_str());
         const float text_y = corner.y + 0.5f * (row - size.y);
         const float tag_x = corner.x + cell - size.x - 0.5f * em;
@@ -258,7 +258,7 @@ void App::DrawRecentMenu(const RecentGame& game) {
     if (ImGui::MenuItem("Save backups...")) {
         OpenVault(path);
     }
-    if (ImGui::MenuItem("Put into the DS...", nullptr, false, !game.missing)) {
+    if (ImGui::MenuItem("Put into the DS...", nullptr, false, !game.missing && (Lower(path.extension().u8string()) == ".nds" || Lower(path.extension().u8string()) == ".gba"))) {
         SetSlot(Lower(path.extension().u8string()) == ".nds" ? 1 : 2, path);
         OpenCarts();
     }

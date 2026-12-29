@@ -76,6 +76,8 @@ struct Settings {
         "A", "B", "Select", "Start", "Right", "Left", "Up", "Down", "R", "L", "X", "Y", "Mic"};
 
     // Empty paths fall back to the files under bios/ in the working directory or near the executable.
+    std::string gb_boot_rom;
+    std::string gbc_boot_rom;
     std::string gba_bios;
     std::string nds_bios7;
     std::string nds_bios9;
@@ -87,6 +89,7 @@ struct Settings {
     // GBA cartridge left in Slot-2 for a DS game: DS ROM path -> GBA ROM path.
     std::map<std::string, std::string> slot2_carts;
     std::map<std::string, GameOverrides> games; // by the ROM's absolute path
+    int gb_scale = 4;
     int gba_scale = 3;
     int ds_scale = 2;
     DsLayout ds_layout = DsLayout::Vertical;
