@@ -130,6 +130,8 @@ def load_expected(expected_file: Path) -> dict[str, str]:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Accuracy test runner for test ROMs.")
+    parser.add_argument("--jobs", type=int, default=max(1, (os.cpu_count() or 4) // 3),
+                        help="number of games to test at once (use 1 for a light run)")
     parser.add_argument(
         "--exe",
         default="build/Release/emugbds.exe",
@@ -157,6 +159,8 @@ def main() -> int:
         help="Run without any BIOS or firmware file (same expected screens)",
     )
     args = parser.parse_args()
+    if args.jobs < 1:
+        parser.error("--jobs must be positive")
 
     exe_path = Path(args.exe).resolve()
     if not exe_path.is_file():
@@ -189,7 +193,7 @@ def main() -> int:
 
     results: list[tuple[str, str, str, str]] = []  # (rom_name, status, hash, reason)
 
-    with ThreadPoolExecutor(max(1, (os.cpu_count() or 4) // 3)) as pool:
+    with ThreadPoolExecutor(args.jobs) as pool:
         runs = list(pool.map(lambda rom: run_rom(exe_path, rom, bios_dir, args.frames, out_dir), roms))
     for rom_path, (ok, sha256, reason) in zip(roms, runs):
         if not ok:
@@ -224,4 +228,6 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    from test_processes import contain_children
+    contain_children()
     sys.exit(main())

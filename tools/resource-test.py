@@ -136,7 +136,7 @@ def main() -> int:
             shutil.copy2(exe, home / "emugbds.exe")
             shutil.copy2(REPO / "sdl" / "SDL2.dll", home)
             shutil.copytree(REPO / "bios", home / "bios")
-            (home / "emugbds.ini").write_text("volume=1\n")  # hardly audible
+            (home / "emugbds.ini").write_text("volume=0\n")  # silent output
 
             def show(state: str, result: str) -> None:
                 print(f"{label[:28]:28s} {state[:34]:34s} {result}", flush=True)
@@ -172,4 +172,6 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    from test_processes import contain_children
+    contain_children()
     sys.exit(main())

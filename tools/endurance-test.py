@@ -5,10 +5,13 @@
 Not part of ctest's normal run (see EMUGBDS_LONG_TESTS). Needs `pip install psutil`. One window per --state
 ("idle" is the start page), all at the same time, on temporary copies of the exe, ROMs, saves and bios/.
 Growth is judged from the end of the warm-up on; exits with 1 when a limit is passed or a window dies.
-A build with --frame-stats also reports frame pacing; other work on the PC spoils that part, not the growth.
+Builds with --frame-stats must write a report for every window. Use --strict-pacing on a quiet PC
+to also fail on audio underruns or picture gaps over 50 ms.
 """
 import argparse
 import csv
+import ctypes
+from ctypes import wintypes
 import json
 import shutil
 import statistics
@@ -37,18 +40,58 @@ def start(exe: Path, state: str, folder: Path, frame_stats: bool):
         shutil.copy2(library, folder / library.name)
     if (REPO / "bios").is_dir():
         shutil.copytree(REPO / "bios", folder / "bios")
-    (folder / "emugbds.ini").write_text("volume=1\n")  # hardly audible; the sound device works as usual
+    (folder / "emugbds.ini").write_text("volume=0\n")  # silent output, with the audio queue still active
     command = [str(folder / exe.name)]
     if state != "idle":
         rom = Path(state).resolve()
         shutil.copy2(rom, folder / rom.name)
-        if rom.with_suffix(".sav").is_file():
-            shutil.copy2(rom.with_suffix(".sav"), folder / (rom.stem + ".sav"))
+        for suffix in (".sav", ".rtc"):
+            sidecar = rom.with_suffix(suffix)
+            if sidecar.is_file():
+                shutil.copy2(sidecar, folder)
         command.append(str(folder / rom.name))
     if frame_stats:
         command += ["--frame-stats", str(folder / "frames.json")]
     return psutil.Popen(command, cwd=folder, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+
+
+def game_window(pid):
+    """Windows may also create visible input indicator windows in the same process."""
+    user = ctypes.WinDLL("user32")
+    found = None
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    def visit(handle, _):
+        nonlocal found
+        owner = wintypes.DWORD()
+        hwnd = wintypes.HWND(handle)
+        user.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
+        if owner.value == pid and user.IsWindowVisible(hwnd):
+            name = ctypes.create_unicode_buffer(256)
+            user.GetClassNameW(hwnd, name, len(name))
+            if name.value == "SDL_app":
+                found = hwnd
+        return found is None
+
+    user.EnumWindows(visit, 0)
+    return found
+
+
+def wait_for_windows(windows):
+    """Exclude process startup from memory growth, even on a busy host."""
+    deadline = time.monotonic() + 120
+    for process in windows:
+        while game_window(process.pid) is None:
+            if process.poll() is not None or time.monotonic() >= deadline:
+                raise RuntimeError(f"PID {process.pid} failed to open its window")
+            time.sleep(0.1)
+
+
+def request_close(process):
+    hwnd = game_window(process.pid)
+    if not hwnd or not ctypes.WinDLL("user32").PostMessageW(hwnd, 0x0010, 0, 0):  # WM_CLOSE
+        subprocess.run(["taskkill", "/PID", str(process.pid)], capture_output=True, check=False)
 
 
 def sample(process) -> dict:
@@ -78,6 +121,7 @@ def main() -> int:
     parser.add_argument("--every", type=float, default=15, help="seconds between samples")
     parser.add_argument("--max-growth", type=float, default=8.0, help="allowed private memory growth, MiB per hour")
     parser.add_argument("--csv", help="write every sample here")
+    parser.add_argument("--strict-pacing", action="store_true", help="fail on underruns or picture gaps over 50 ms")
     args = parser.parse_args()
     if args.cores is not None:
         process = psutil.Process()
@@ -93,34 +137,61 @@ def main() -> int:
         for kind in ("*.gba", "*.nds"):
             states += [str(p) for p in sorted((REPO / "roms").glob(kind))[-1:]]
     frame_stats = b"--frame-stats" in exe.read_bytes()
+    if args.strict_pacing and not frame_stats:
+        parser.error("--strict-pacing needs a build with --frame-stats")
+    if args.every <= 0 or args.minutes <= 0:
+        parser.error("--every and --minutes must be positive")
     seconds = args.minutes * 60
     warm_up = min(WARM_UP, seconds / 4)
     failed = False
     with tempfile.TemporaryDirectory(prefix="emugbds-endurance-") as tmp:
         folders = [Path(tmp) / str(i) for i in range(len(states))]
-        windows = [start(exe, s, f, frame_stats) for s, f in zip(states, folders)]
-        rows: list[list[dict]] = [[] for _ in windows]
-        others = [subprocess.Popen([sys.executable, "-c", BUSY]) for _ in range(args.busy)]
+        windows = []
+        rows: list[list[dict]] = [[] for _ in states]
+        others = []
         try:
+            for state, folder in zip(states, folders):
+                windows.append(start(exe, state, folder, frame_stats))
+            wait_for_windows(windows)
+            for _ in range(args.busy):
+                others.append(subprocess.Popen([sys.executable, "-c", BUSY]))
             begin = time.monotonic()
-            while time.monotonic() - begin < seconds:
-                time.sleep(min(args.every, max(0.0, seconds - (time.monotonic() - begin))))
+            deadline = begin + seconds
+            tick = min(begin + args.every, deadline)
+            while True:
+                time.sleep(max(0.0, tick - time.monotonic()))
                 for window, row in zip(windows, rows):
                     if window.is_running() and window.poll() is None:
                         row.append({"t": time.monotonic() - begin, **sample(window)})
+                now = time.monotonic()
+                if now >= deadline:
+                    break
+                tick += args.every
+                if tick <= now:
+                    tick = now + args.every
+                tick = min(deadline, tick)
         finally:
             for other in others:
                 other.kill()
                 other.wait()
             for window in windows:
-                if window.poll() is None:  # as the player would close it
-                    subprocess.run(["taskkill", "/PID", str(window.pid)], capture_output=True, check=False)
-            for window in windows:
+                if window.poll() is None:
+                    request_close(window)
+                else:
+                    failed = True
+                    print(f"PID {window.pid} exited before shutdown")
+            for state, window in zip(states, windows):
                 try:
-                    window.wait(15)
+                    code = window.wait(30)
                 except psutil.TimeoutExpired:
+                    print(f"{state}: timed out flushing results")
+                    failed = True
                     window.kill()
                     window.wait()
+                else:
+                    if code != 0:
+                        failed = True
+                        print(f"{state}: exit code {code}")
 
         print(f"{'window':26s} {'min':>5s} {'private MiB':>17s} {'MiB/h':>7s} {'handles':>12s} {'threads':>9s} {'CPU %':>6s} {'wakeups/s':>9s}")
         for state, row, folder in zip(states, rows, folders):
@@ -140,9 +211,21 @@ def main() -> int:
                   f"{first['handles']:5d} -> {last['handles']:3d} {first['threads']:3d} -> {last['threads']:2d} "
                   f"{100 * (last['cpu'] - first['cpu']) / span:6.2f} {(last['switches'] - first['switches']) / span:9.1f}"
                   + ("  GROWS" if bad else ""))
-            if (folder / "frames.json").is_file():
-                stats = json.loads((folder / "frames.json").read_text())
-                print("    " + ", ".join(f"{k} {v}" for k, v in stats.items()))
+            if frame_stats:
+                try:
+                    stats = json.loads((folder / "frames.json").read_text())
+                    if state != "idle" and stats["frames"] <= 0:
+                        raise ValueError("no frames recorded")
+                    if args.strict_pacing and (stats["audio_underruns"] or stats["picture_gaps_over_50_ms"]):
+                        print(f"{name}: pacing check failed")
+                        failed = True
+                except (OSError, ValueError, KeyError, TypeError) as error:
+                    failed = True
+                    print(f"{name}: missing or invalid frame report ({error})")
+                    continue
+                if args.csv:
+                    shutil.copyfile(folder / "frames.json", Path(args.csv).with_suffix(f".{folder.name}.frames.json"))
+                print("    " + ", ".join(f"{k} {v}" for k, v in stats.items() if not isinstance(v, (dict, list))))
         if args.csv:
             with open(args.csv, "w", newline="") as output:
                 writer = csv.writer(output)
@@ -153,4 +236,6 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    from test_processes import contain_children
+    contain_children()
     sys.exit(main())

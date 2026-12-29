@@ -6,7 +6,7 @@
     python tools/play-test.py --exe new.exe --states build/states  # ...and play on from them in another one
     python tools/play-test.py --soak 30                         # 30 minutes of game time each, twice, and from a state
 
-ROMs are found in roms/ and tests/roms/ by their hash (tests/compatibility.json), whatever their name. Everything runs
+ROMs are found in roms/ and tests/roms/ (and --roms) by their hash (tests/compatibility.json), whatever their name. Everything runs
 on temporary copies; your ROMs, saves and BIOS files are only read. The clock chips show a fixed time.
 """
 import argparse
@@ -35,8 +35,8 @@ MAX_GROWTH_MIB = 8.0
 MIB = 1024 * 1024
 
 
-def find_roms() -> dict[str, Path]:
-    files = [p for folder in ("roms", "tests/roms") if (REPO / folder).is_dir() for p in sorted((REPO / folder).iterdir())
+def find_roms(more: list[Path] = ()) -> dict[str, Path]:
+    files = [p for folder in (REPO / "roms", REPO / "tests/roms", *more) if folder.is_dir() for p in sorted(folder.iterdir())
              if p.suffix.lower() in {".gba", ".nds"}]
     return {hashlib.sha256(p.read_bytes()).hexdigest(): p for p in files}
 
@@ -59,8 +59,8 @@ def play(exe: Path, rom: Path, script: str, out: Path, work: Path, *, bios: bool
     work.mkdir(parents=True)
     out.mkdir(parents=True, exist_ok=True)
     if bios and (REPO / "bios").is_dir():
-        # Without the firmware's save: the owner's DS settings are not part of the test.
-        shutil.copytree(REPO / "bios", work / "bios", ignore=shutil.ignore_patterns("*.sav"))
+        # The player's DS settings and clock offset must not affect a recorded replay.
+        shutil.copytree(REPO / "bios", work / "bios", ignore=shutil.ignore_patterns("*.sav", "*.rtc", "*.sav.lock"))
     copy = work / f"game{rom.suffix.lower()}"
     shutil.copy2(rom, copy)
     if save is not None and save.is_file():
@@ -160,14 +160,14 @@ def test_soak(args, record, rom, tmp) -> list[str]:
              memory=memory if run == "first" else None)
     play(args.exe, rom, script, out / "resumed", tmp / f"{record['id']}-resumed", bios=not args.no_bios, frames=frames,
          state=out / "first" / "soak-middle.state", first=middle + 1,
-         save=tmp / f"{record['id']}-first" / "game.sav")  # a state leaves it out, and the loops do not save
+         save=tmp / f"{record['id']}-first" / "game.sav")  # for a state of an older build; the loops do not save
     first, second, resumed = (pictures(out / run) for run in ("first", "second", "resumed"))
     failures = [f"second run: {line}" for line in compare(first, second)]
     expected = {name: first[name] for at, name in commands(script, "shot") if at > middle}
     failures += [f"from the state: {line}" for line in compare(expected, resumed)]
     ends = [(out / run / "soak-end.state").read_bytes() for run in ("first", "second", "resumed")]
     other = [sum(a != b for a, b in zip(ends[0], end)) + abs(len(ends[0]) - len(end)) for end in ends[1:]]
-    if rom.suffix.lower() == ".gba" and any(other):  # a DS state may still have padding bytes nobody set: only counted
+    if any(other):
         failures.append("the machines ended in different states")
     if len(set(first.values())) < 3:
         failures.append("the picture hardly changed: hung, or the loop does nothing")
@@ -185,6 +185,7 @@ def main() -> int:
     parser.add_argument("--exe", type=Path, default=REPO / "build" / "Release" / "emugbds.exe")
     parser.add_argument("--only", default="", help="only records whose id contains this")
     parser.add_argument("--out", type=Path, default=REPO / "build" / "play-test", help="where the pictures go")
+    parser.add_argument("--roms", type=Path, action="append", default=[], metavar="FOLDER", help="look for ROMs here too")
     parser.add_argument("--no-bios", action="store_true", help="run without BIOS files; intros take other frames, so expect changes")
     parser.add_argument("--jobs", type=int, default=max(1, (os.cpu_count() or 4) // 4), help="games at a time")
     mode = parser.add_mutually_exclusive_group()
@@ -202,7 +203,7 @@ def main() -> int:
         parser.error("the expected pictures are recorded with the BIOS files")
 
     records = compatibility.load()
-    roms = find_roms()
+    roms = find_roms(args.roms)
     chosen = [r for r in records if args.only in r["id"] and (compatibility.SCRIPTS / f"{r['id']}.txt").is_file()]
     if args.states:  # test ROM scripts save none
         chosen = [r for r in chosen if any((args.states / r["id"]).glob("*.state"))]
@@ -233,7 +234,7 @@ def main() -> int:
                     reset = max([at for at, _ in commands(source, "reset") if at <= frame], default=1)
                     kept.append({"rom": record["sha256"], "file": f"{record['id']}/{name}.state", "frame": frame - reset + 1})
     if not ran:
-        print("error: nothing to run: no recorded ROM in roms/ or tests/roms/ matches", file=sys.stderr)
+        print("error: nothing to run: no recorded ROM in roms/, tests/roms/ or --roms matches", file=sys.stderr)
         return 2
     if args.keep:
         (args.keep / "states.json").write_text(json.dumps(kept, indent=2) + "\n", encoding="utf-8")
@@ -243,4 +244,6 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    from test_processes import contain_children
+    contain_children()
     sys.exit(main())

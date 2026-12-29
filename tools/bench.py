@@ -84,14 +84,17 @@ def bench_rom(
             shutil.copytree(bios_dir, tmp_path / "bios")
         rom_copy = tmp_path / rom_path.name
         shutil.copy2(rom_path, rom_copy)
-        save_src = rom_path.with_suffix(".sav")
-        save_dst = tmp_path / save_src.name
+        # Each run starts with the same cartridge data, even if the last
+        # executable set the clock or created a save during warm-up.
+        sidecars = [rom_path.with_suffix(suffix) for suffix in (".sav", ".rtc")]
 
         def timed(exe_path: Path, frames: int) -> float:
-            if save_src.is_file():
-                shutil.copy2(save_src, save_dst)
-            elif save_dst.exists():
-                save_dst.unlink()
+            for source in sidecars:
+                target = tmp_path / source.name
+                if source.is_file():
+                    shutil.copy2(source, target)
+                else:
+                    target.unlink(missing_ok=True)
             return run_frames(exe_path, rom_copy, tmp_path, frames)
 
         samples: list[list[float]] = [[] for _ in exe_paths]
@@ -199,4 +202,6 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    from test_processes import contain_children
+    contain_children()
     sys.exit(main())

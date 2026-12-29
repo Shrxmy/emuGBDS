@@ -11,7 +11,7 @@ and cancelling a move of the window with the keyboard (the pointer jumps for it)
 Builds with the same work can differ only because the PC did: every run is reported with the CPU's real clock and
 what else was running, second by second next to the emulator's own numbers (see cpu-sampler.py for what that can
 tell). mcycles_per_frame is emulation time times that clock, which stays put when only the clock changes (not with
---steal or a crowded CPU: time that others took is in it). Needs `pip install psutil`. Everything runs on temporary copies, with the sound on at 1% volume.
+--steal or a crowded CPU: time that others took is in it). Needs `pip install psutil`. Everything runs on temporary copies, with the audio queue active at zero volume.
 """
 import argparse
 import ctypes
@@ -26,7 +26,7 @@ from pathlib import Path
 
 import psutil
 
-start = import_module("endurance-test").start
+endurance = import_module("endurance-test")
 cpu_sampler = import_module("cpu-sampler")
 KEYS = ("average_fps", "low_1_percent_fps", "worst_ms", "audio_underruns")
 
@@ -52,27 +52,17 @@ def steal(cpu: int, percent: float) -> None:
 
 def stall(pid: int, milliseconds: float, seconds: float) -> int:
     user32 = ctypes.WinDLL("user32")
-    found = []
-
-    @ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
-    def look(window, _):
-        owner = ctypes.c_ulong()
-        user32.GetWindowThreadProcessId(ctypes.c_void_p(window), ctypes.byref(owner))
-        if owner.value == pid and user32.IsWindowVisible(ctypes.c_void_p(window)):
-            found.append(ctypes.c_void_p(window))
-        return True
-
-    user32.EnumWindows(look, None)
-    if len(found) != 1:
-        raise RuntimeError(f"expected one window, found {len(found)}")
+    hwnd = endurance.game_window(pid)
+    if not hwnd:
+        raise RuntimeError("the game window is missing")
     begin = time.monotonic()
     count = 0
     while time.monotonic() - begin < seconds - 2:
         pointer = (ctypes.c_long * 2)()
         user32.GetCursorPos(pointer)
-        user32.PostMessageW(found[0], 0x0112, ctypes.c_void_p(0xF010), None)  # WM_SYSCOMMAND, SC_MOVE
+        user32.PostMessageW(hwnd, 0x0112, ctypes.c_void_p(0xF010), None)  # WM_SYSCOMMAND, SC_MOVE
         time.sleep(milliseconds / 1000)
-        user32.PostMessageW(found[0], 0x001F, None, None)  # WM_CANCELMODE
+        user32.PostMessageW(hwnd, 0x001F, None, None)  # WM_CANCELMODE
         user32.SetCursorPos(*pointer)
         count += 1
         time.sleep(2)
@@ -90,8 +80,9 @@ def play(exe: Path, rom: str, args) -> dict:
         thieves = [subprocess.Popen([sys.executable, __file__, "--thief", str(cpu), str(args.steal)])
                    for cpu in (args.cpus if args.steal else [])]
         plugged = getattr(psutil.sensors_battery(), "power_plugged", None)
-        window = start(exe, rom, folder, True)
+        window = endurance.start(exe, rom, folder, True)
         try:
+            endurance.wait_for_windows([window])
             others = cpu_sampler.busiest()
             time.sleep(3)
             before = window.cpu_times()
@@ -108,8 +99,13 @@ def play(exe: Path, rom: str, args) -> dict:
                 thief.kill()
                 thief.wait()
             if window.poll() is None:  # as the player would close it
-                subprocess.run(["taskkill", "/PID", str(window.pid)], capture_output=True, check=False)
-            window.wait(20)
+                endurance.request_close(window)
+            try:
+                window.wait(30)
+            except psutil.TimeoutExpired:
+                window.kill()
+                window.wait()
+                raise
         frames = json.loads((folder / "frames.json").read_text())
         host = sampler.report()
         mhz = cpu_sampler.median(host["samples"], "performance_mhz")
@@ -160,4 +156,6 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    from test_processes import contain_children
+    contain_children()
     sys.exit(main())
