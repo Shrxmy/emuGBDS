@@ -38,7 +38,7 @@ bool ArmCpu::ExecuteArmDpImmNoFlags(uint32_t instruction, uint32_t fetch_pc, uin
 
     if (rd == 15u) {
         const uint32_t old_pc = cpu_.r[15];
-        cpu_.r[15] = result & ~3u;
+        JumpTo(result & ~3u);
         RecordPcFlowEvent("ARM.DP.PC", old_pc, cpu_.r[15], instruction, cpu_.cpsr, cpu_.r[14], cpu_.r[13], trace_frame_);
         return true;
     }
@@ -144,7 +144,7 @@ bool ArmCpu::ExecuteArmDpImmFlags(uint32_t instruction, uint32_t fetch_pc, uint3
         const uint32_t exception_lr = cpu_.r[14];
         WriteCpsr(spsr);
         if (write_result) {
-            cpu_.r[15] = (spsr & kCpsrThumbBit) != 0u ? (result & ~1u) : (result & ~3u);
+            JumpTo((spsr & kCpsrThumbBit) != 0u ? (result & ~1u) : (result & ~3u));
             RecordPcFlowEvent("ARM.DP.PC", old_pc, cpu_.r[15], instruction, cpu_.cpsr, cpu_.r[14], cpu_.r[13], trace_frame_);
 #ifndef NDEBUG
             if (mode_before_restore == kCpuModeIrq) {
@@ -159,7 +159,7 @@ bool ArmCpu::ExecuteArmDpImmFlags(uint32_t instruction, uint32_t fetch_pc, uint3
 
     if (write_result) {
         const uint32_t old_pc = cpu_.r[15];
-        cpu_.r[15] = result & ~3u;
+        JumpTo(result & ~3u);
         RecordPcFlowEvent("ARM.DP.PC", old_pc, cpu_.r[15], instruction, cpu_.cpsr, cpu_.r[14], cpu_.r[13], trace_frame_);
         return true;
     }
@@ -217,7 +217,7 @@ bool ArmCpu::ExecuteArmDpRegShiftImmNoFlags(uint32_t instruction, uint32_t fetch
 
     if (rd == 15u) {
         const uint32_t old_pc = cpu_.r[15];
-        cpu_.r[15] = result & ~3u;
+        JumpTo(result & ~3u);
         RecordPcFlowEvent("ARM.DP.PC", old_pc, cpu_.r[15], instruction, cpu_.cpsr, cpu_.r[14], cpu_.r[13], trace_frame_);
         return true;
     }
@@ -360,7 +360,7 @@ bool ArmCpu::ExecuteArmDpRegShiftImmFlags(uint32_t instruction, uint32_t fetch_p
         const uint32_t exception_lr = cpu_.r[14];
         WriteCpsr(spsr);
         if (write_result) {
-            cpu_.r[15] = (spsr & kCpsrThumbBit) != 0u ? (result & ~1u) : (result & ~3u);
+            JumpTo((spsr & kCpsrThumbBit) != 0u ? (result & ~1u) : (result & ~3u));
             RecordPcFlowEvent("ARM.DP.PC", old_pc, cpu_.r[15], instruction, cpu_.cpsr, cpu_.r[14], cpu_.r[13], trace_frame_);
 #ifndef NDEBUG
             if (mode_before_restore == kCpuModeIrq) {
@@ -375,7 +375,7 @@ bool ArmCpu::ExecuteArmDpRegShiftImmFlags(uint32_t instruction, uint32_t fetch_p
 
     if (write_result) {
         const uint32_t old_pc = cpu_.r[15];
-        cpu_.r[15] = result & ~3u;
+        JumpTo(result & ~3u);
         RecordPcFlowEvent("ARM.DP.PC", old_pc, cpu_.r[15], instruction, cpu_.cpsr, cpu_.r[14], cpu_.r[13], trace_frame_);
         return true;
     }
@@ -526,9 +526,9 @@ bool ArmCpu::ExecuteArmDataProcessing(
         const uint32_t exception_lr = cpu_.r[14];
         WriteCpsr(spsr);
         if (write_result) {
-            cpu_.r[15] = (spsr & kCpsrThumbBit) != 0u
+            JumpTo((spsr & kCpsrThumbBit) != 0u
                 ? (result & ~1u)
-                : (result & ~3u);
+                : (result & ~3u));
             RecordPcFlowEvent("ARM.DP.PC", old_pc, cpu_.r[15], instruction, cpu_.cpsr, cpu_.r[14], cpu_.r[13], trace_frame_);
 #ifndef NDEBUG
             if (mode_before_restore == kCpuModeIrq) {
@@ -890,7 +890,7 @@ bool ArmCpu::ExecuteArmMultiplyLong(
         return false;
     }
     const uint32_t rhs_raw = ReadArmRegister(rs, fetch_pc);
-    bus_.AddInternal(MultiplyCycles(rhs_raw) + (accumulate ? 2u : 1u)); // MULL (m+1)I, MLAL (m+2)I
+    bus_.AddInternal(MultiplyCycles(rhs_raw, signed_multiply) + (accumulate ? 2u : 1u)); // MULL (m+1)I, MLAL (m+2)I
 
     uint64_t wide_result = 0;
     if (signed_multiply) {
@@ -962,7 +962,7 @@ bool ArmCpu::ExecuteArmBlockDataTransfer(
                     ? (loaded_pc_value & ~1u)
                     : (loaded_pc_value & ~3u);
                 WriteCpsr(restored_cpsr);
-                cpu_.r[15] = restored_pc;
+                JumpTo(restored_pc);
             } else {
                 LoadPcInterworking(loaded_pc_value);
             }
@@ -1038,13 +1038,13 @@ bool ArmCpu::ExecuteArmBlockDataTransfer(
     }
 
     if (!fast_done) {
-        uint32_t address = aligned_start;
+        uint32_t address = start_address; // its low bits reach a GBA cartridge's 8-bit save memory
         uint32_t mask = reg_list;
         while (mask != 0u) {
             const uint32_t reg = Ctz32(mask);
             mask &= mask - 1u;
             if (load) {
-                const uint32_t value = bus_.Read32(address);
+                const uint32_t value = bus_.Read32Unaligned(address);
                 if (reg == 15u) {
                     loaded_pc = true;
                     loaded_pc_value = value;
@@ -1061,7 +1061,7 @@ bool ArmCpu::ExecuteArmBlockDataTransfer(
                 if (!v5_ && write_back && reg == rn && (reg_list & ((1u << rn) - 1u)) != 0u) {
                     value = updated_base;
                 }
-                bus_.Write32(address, value);
+                bus_.Write32Unaligned(address, value);
             }
             address += 4u;
         }
@@ -1082,7 +1082,7 @@ bool ArmCpu::ExecuteArmBlockDataTransfer(
                 ? (loaded_pc_value & ~1u)
                 : (loaded_pc_value & ~3u);
             WriteCpsr(restored_cpsr);
-            cpu_.r[15] = restored_pc;
+            JumpTo(restored_pc);
         } else {
             LoadPcInterworking(loaded_pc_value);
         }
@@ -1131,7 +1131,7 @@ bool ArmCpu::ExecuteArmUnconditional(uint32_t instruction, uint32_t fetch_pc, ui
         const uint32_t old_pc = cpu_.r[15];
         cpu_.r[14] = next_pc;
         SetThumbState(true);
-        cpu_.r[15] = (fetch_pc + static_cast<uint32_t>(offset)) & ~1u;
+        JumpTo((fetch_pc + static_cast<uint32_t>(offset)) & ~1u);
         RecordPcFlowEvent("ARM.BLX", old_pc, cpu_.r[15], instruction, cpu_.cpsr, cpu_.r[14], cpu_.r[13], trace_frame_);
         return true;
     }
@@ -1154,7 +1154,7 @@ bool ArmCpu::ExecuteArmV5Instruction(uint32_t instruction, uint32_t fetch_pc, ui
         cpu_.r[14] = next_pc;
         const bool thumb = (target & 1u) != 0u;
         SetThumbState(thumb);
-        cpu_.r[15] = thumb ? (target & ~1u) : (target & ~3u);
+        JumpTo(thumb ? (target & ~1u) : (target & ~3u));
         RecordPcFlowEvent("ARM.BLX", old_pc, cpu_.r[15], instruction, cpu_.cpsr, cpu_.r[14], cpu_.r[13], trace_frame_);
         return true;
     }
@@ -1286,10 +1286,10 @@ void ArmCpu::LoadPcInterworking(uint32_t value) noexcept {
     if (v5_ && load_interworking_) {
         const bool thumb = (value & 1u) != 0u;
         SetThumbState(thumb);
-        cpu_.r[15] = thumb ? (value & ~1u) : (value & ~3u);
+        JumpTo(thumb ? (value & ~1u) : (value & ~3u));
         return;
     }
-    cpu_.r[15] = cpu_.thumb ? (value & ~1u) : (value & ~3u);
+    JumpTo(cpu_.thumb ? (value & ~1u) : (value & ~3u));
 }
 
 

@@ -8,6 +8,7 @@
 #include "emugbds/arm/CpuConstants.h"
 #include "emugbds/arm/CpuState.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <cstring>
 #include <string>
@@ -154,9 +155,19 @@ public:
     };
 
     ArmCpu(IBus& bus, ICpuHost& host, ArmArchitecture architecture, bool prefetch_pipeline = false) noexcept
-        : bus_(bus), host_(host), v5_(architecture == ArmArchitecture::V5TE), prefetch_pipeline_(prefetch_pipeline) {}
+        : bus_(bus, prefetch_pipeline), host_(host), v5_(architecture == ArmArchitecture::V5TE), prefetch_pipeline_(prefetch_pipeline) {}
     // Cycles the instructions since the last call took (at least 1 per instruction), and resets the count.
-    uint32_t TakeCycles() noexcept { return bus_.TakeCycles(); }
+    uint32_t TakeCycles(uint32_t least = 1u) noexcept { return bus_.TakeCycles(least); }
+    // While an instruction accesses memory: its cycles before the last one of that access, which are then taken.
+    uint32_t TakeCyclesBeforeAccess() noexcept { return bus_.TakeCyclesBeforeAccess(); }
+    // The access being made takes longer.
+    void Stall(uint32_t cycles) noexcept { bus_.AddInternal(cycles); }
+    // GBA: DMA had the bus. `cartridge`: also the cartridge's, which loses what was prefetched from it.
+    // Only the fetch that begins the next instruction: what else it does comes after a DMA that is due by then.
+    void FetchAhead();
+    // DMA had the bus. It takes the cartridge from the prefetcher, `elapsed` cycles after it began: returns what that costs.
+    void OnDma(uint32_t cycles) noexcept { bus_.OnDma(cycles); }
+    uint32_t OnCartridgeDma(uint32_t elapsed) noexcept { return bus_.OnCartridgeDma(elapsed); }
     ArmCpu(const ArmCpu&) = delete;
     ArmCpu& operator=(const ArmCpu&) = delete;
 
@@ -195,6 +206,8 @@ public:
         bool handler_thumb,
         uint32_t return_address,
         bool mask_irq) noexcept;
+    // GBA: EnterException between two instructions, with the time it takes.
+    void TakeInterrupt(uint32_t handler_address, uint32_t return_address) noexcept;
 
 private:
     enum class UnsupportedArmClass {
@@ -211,9 +224,10 @@ private:
         bool overflow = false;
     };
 
-    // Multiplier timing: m = 1-4 by how many top bytes of the multiplier are all 0s or all 1s (GBATEK).
-    static uint32_t MultiplyCycles(uint32_t multiplier) noexcept {
-        const uint32_t top = multiplier ^ static_cast<uint32_t>(static_cast<int32_t>(multiplier) >> 31);
+    // Multiplier timing: m = 1-4 by how many top bytes of the multiplier are all 0s or, unless it is an unsigned long multiply,
+    // all 1s (GBATEK).
+    static uint32_t MultiplyCycles(uint32_t multiplier, bool is_signed = true) noexcept {
+        const uint32_t top = is_signed ? multiplier ^ static_cast<uint32_t>(static_cast<int32_t>(multiplier) >> 31) : multiplier;
         return top < 0x100u ? 1u : top < 0x10000u ? 2u : top < 0x1000000u ? 3u : 4u;
     }
     bool ExecuteThumbInstruction(uint16_t instruction, uint32_t pc, uint32_t fetch_pc);
@@ -236,6 +250,11 @@ private:
     // ARMv5TE: BLX reg, CLZ, QADD family, halfword multiplies, MRC/MCR. Sets handled when it decoded one.
     bool ExecuteArmV5Instruction(uint32_t instruction, uint32_t fetch_pc, uint32_t next_pc, bool& handled);
     // Writes a loaded value to PC; ARMv5 switches to Thumb when bit 0 is set, ARMv4 keeps the state.
+    // Every write to the PC refills the pipeline, also when it goes to the next instruction.
+    void JumpTo(uint32_t target) noexcept {
+        cpu_.r[15] = target;
+        pipeline_valid_ = false;
+    }
     void LoadPcInterworking(uint32_t value) noexcept;
     bool ExecuteSoftwareInterrupt(uint8_t swi_imm, uint32_t next_pc, bool from_thumb) {
         return host_.OnSoftwareInterrupt(swi_imm, next_pc, from_thumb, last_error_);
@@ -250,7 +269,7 @@ private:
     }
     void WriteArmRegister(uint32_t reg_index, uint32_t value) noexcept {
         if (reg_index == 15u) {
-            cpu_.r[15] = cpu_.thumb ? (value & ~1u) : (value & ~3u);
+            JumpTo(cpu_.thumb ? (value & ~1u) : (value & ~3u));
             return;
         }
         cpu_.r[reg_index & 0xFu] = value;
@@ -354,7 +373,7 @@ private:
     // LDM, SWP, POP...) also costs one internal cycle, charged on its first data read.
     class TimedBus {
     public:
-        explicit TimedBus(IBus& bus) noexcept : bus_(bus) {
+        TimedBus(IBus& bus, bool counts_accesses) noexcept : bus_(bus), early_internal_(counts_accesses ? 0u : 1u) {
             times_ = bus_.access_times();
             fast_ = bus_.fast_memory();
             if (fast_ != nullptr) {
@@ -450,20 +469,51 @@ private:
             cycles_ += (address == next_) ? seq_cost : nonseq_cost;
             next_ = address + 2u;
         }
-        void ChargeFetch(uint32_t address, uint32_t width) const {
-            if (width == 2u) {
-                ChargeUncachedFetch<2u>(address);
-            } else {
-                ChargeUncachedFetch<4u>(address);
-            }
-        }
-        // For the GBA's CPU, which has no caches.
+        // The GBA's CPU: every instruction begins with the fetch of the opcode two ahead of it.
         template <uint32_t Width>
-        EMUGBDS_ALWAYS_INLINE void ChargeUncachedFetch(uint32_t address) const {
-            loaded_ = false; // a new instruction
-            cycles_ += Cost<Width, true>(address, address == next_);
+        EMUGBDS_ALWAYS_INLINE void ChargeFetchAhead(uint32_t address) const {
+            if (fetched_ahead_) {
+                fetched_ahead_ = false;
+                return;
+            }
+            const uint32_t region = address >> 24u;
+            if (region - 0x08u < 6u) {
+                ChargeCartridgeFetch<Width>(address);
+            } else {
+                cycles_ += times_ != nullptr ? times_->cost[region & 0xFu][1][1][Width == 4u ? 1 : 0] : 1u;
+            }
             next_ = address + Width;
         }
+        template <uint32_t Width>
+        void FetchAhead(uint32_t address) const {
+            if (!fetched_ahead_) {
+                ChargeFetchAhead<Width>(address);
+                fetched_ahead_ = true;
+            }
+        }
+        // Ends such an instruction: the internal cycle of a load comes after its accesses.
+        void EndInstruction() const noexcept {
+            cycles_ += loaded_ ? 1u : 0u;
+            loaded_ = false;
+        }
+        // After a taken branch, the opcodes at its target and behind it.
+        void ChargeBranch(uint32_t target, uint32_t width) const {
+            next_ = kNowhere;
+            cartridge_next_ = kNowhere;
+            fetched_ahead_ = false;
+            if (width == 2u) {
+                ChargeFetchAhead<2u>(target);
+                ChargeFetchAhead<2u>(target + 2u);
+            } else {
+                ChargeFetchAhead<4u>(target);
+                ChargeFetchAhead<4u>(target + 4u);
+            }
+        }
+        void OnDma(uint32_t cycles) noexcept {
+            next_ = kNowhere;
+            prefetch_start_ -= cycles; // the prefetcher does not stop for it
+        }
+        uint32_t OnCartridgeDma(uint32_t elapsed) noexcept { return StopPrefetch(taken_ + elapsed); }
         uint16_t CodeFetch16(uint32_t address) const {
             if (read_pages_ != nullptr && (address >> 28u) == 0u && (address & 1u) == 0u) {
                 if (fast_->read_hole_size == 0u ||
@@ -490,8 +540,15 @@ private:
             }
             return bus_.Fetch32(address);
         }
-        // A taken branch refills the pipeline: one more (sequential) opcode fetch at the target.
-        void Refill(uint32_t target, uint32_t width) const {
+        // A taken branch (2S + 1N) refills the pipeline. Every instruction pays for the fetch of its own opcode, so what is left are the
+        // two opcodes behind the branch, fetched for nothing: one before it is known to be taken, at `from`, and one that takes as
+        // long as the opcode after the target, whose fetch is the last cycle of the branch.
+        void Refill(uint32_t target, uint32_t width, uint32_t from, uint32_t from_width) const {
+            if (times_ != nullptr && times_->caches != nullptr && times_->caches->code.last == ((from & ~31u) | 1u)) {
+                cycles_ += 1u;
+            } else {
+                cycles_ += from_width == 2u ? Cost<2u, true>(from, true) : Cost<4u, true>(from, true);
+            }
             if (times_ != nullptr && times_->caches != nullptr) {
                 if (times_->caches->code.last == (((target + width) & ~31u) | 1u)) {
                     cycles_ += 1u;
@@ -505,12 +562,27 @@ private:
                 cycles_ += Cost<4u, true>(target + 4u, true);
             }
         }
-        void AddInternal(uint32_t cycles) const noexcept { cycles_ += cycles; }
-        uint32_t TakeCycles() noexcept {
-            const uint32_t cycles = cycles_ == 0u ? 1u : cycles_;
-            cycles_ = 0u;
+        void AddInternal(uint32_t cycles) const noexcept {
+            cycles_ += cycles;
+            if (early_internal_ == 0u) {
+                next_ = kNowhere; // without prefetch, the GBA's cartridge is addressed anew after a pause
+            }
+        }
+        uint32_t TakeCycles(uint32_t least = 1u) noexcept {
+            const uint32_t cycles = std::max(cycles_ - taken_, least);
+            taken_ = cycles_;
             return cycles;
         }
+        uint32_t TakeCyclesBeforeAccess() noexcept {
+            const uint32_t cycles = cycles_ - taken_;
+            if (cycles <= 1u) {
+                return 0u;
+            }
+            taken_ = cycles_ - 1u;
+            return cycles - 1u;
+        }
+        // For save states: how far ahead of the CPU the cartridge has been read.
+        void SyncPrefetch(core::StateStream& s);
         const FastMemory* fast_memory() const noexcept { return fast_; }
         const AccessTimes* access_times() const noexcept { return times_; }
         template <uint32_t Width>
@@ -536,7 +608,7 @@ private:
         void ChargeBlockRead(uint32_t start_address, uint32_t count) const noexcept {
             if (!loaded_) {
                 loaded_ = true;
-                cycles_ += 1u;
+                cycles_ += early_internal_;
             }
             if (!ChargeCachedBlock<false>(start_address, count)) {
                 ChargeUncachedBlock(start_address, count);
@@ -551,7 +623,56 @@ private:
         }
 
     private:
+        static constexpr uint32_t kNowhere = 0xFFFFFFFFu;
+
+        // GBATEK "GamePak Prefetch": the cartridge goes on with the next halfwords whenever the CPU does not use its bus, up
+        // to 8 of them. From `prefetch_start_` on it reads the one at `cartridge_next_`.
+        // Something else needs the cartridge. Returns 1 when a halfword is in its last cycle, which cannot be stopped any more.
+        uint32_t StopPrefetch(uint32_t now) const noexcept {
+            if (cartridge_next_ == kNowhere) {
+                return 0u;
+            }
+            const uint32_t sequential = times_->cost[(cartridge_next_ >> 24u) & 0xFu][1][1][0];
+            const uint32_t ahead = now - prefetch_start_;
+            cartridge_next_ = kNowhere;
+            return times_->cartridge_prefetch && ahead < 8u * sequential && ahead % sequential == sequential - 1u ? 1u : 0u;
+        }
+        template <uint32_t Width>
+        EMUGBDS_NEVER_INLINE void ChargeCartridgeFetch(uint32_t address) const noexcept {
+            constexpr uint32_t kHalfwords = Width / 2u;
+            const auto& cost = times_->cost[(address >> 24u) & 0xFu][1];
+            const uint32_t sequential = cost[1][0];
+            const bool prefetch = times_->cartridge_prefetch;
+            // A new 128 KiB block always begins with a non-sequential access.
+            if (address == (prefetch ? cartridge_next_ : next_) && (address & 0x1FFFFu) != 0u) {
+                const uint32_t needed = kHalfwords * sequential;
+                if (prefetch) {
+                    const uint32_t ahead = std::min(cycles_ - prefetch_start_, 8u * sequential);
+                    if (ahead >= needed) { // all of it is in the buffer
+                        prefetch_start_ = cycles_ - ahead + needed;
+                        cycles_ += 1u;
+                    } else {
+                        cycles_ += needed - ahead;
+                        prefetch_start_ = cycles_;
+                    }
+                } else {
+                    cycles_ += needed;
+                }
+            } else {
+                cycles_ += cost[0][Width == 4u ? 1 : 0];
+                prefetch_start_ = cycles_;
+            }
+            cartridge_next_ = address + Width;
+        }
         void ChargeUncachedBlock(uint32_t start_address, uint32_t count) const noexcept {
+            const uint32_t end = start_address + count * 4u - 4u;
+            if (early_internal_ == 0u && end >= 0x08000000u) { // also a block that runs from OAM into the cartridge
+                cycles_ += StopPrefetch(cycles_);
+                for (uint32_t address = start_address; address != end + 4u; address += 4u) {
+                    cycles_ += TableCost<4u, false>(*times_, address, address != start_address && (address & 0x1FFFFu) != 0u);
+                }
+                return;
+            }
             cycles_ += TableCost<4u, false>(*times_, start_address, start_address == next_);
             if (count > 1u) {
                 cycles_ += (count - 1u) * TableCost<4u, false>(*times_, start_address + 4u, true);
@@ -690,8 +811,14 @@ private:
                 ChargeWithCaches<Width, Code, Write>(address);
                 return;
             }
+            if (address >= 0x08000000u) {
+                cycles_ += StopPrefetch(cycles_);
+            }
             cycles_ += Cost<Width, Code>(address, address == next_);
             next_ = address + Width;
+            if (next_ >= 0x08000000u && (next_ & 0x1FFFFu) == 0u) {
+                next_ = kNowhere; // a cartridge address counter does not carry into the next 128 KiB
+            }
         }
         template <uint32_t Width, bool Code, bool Write>
         EMUGBDS_NEVER_INLINE void ChargeWithCaches(uint32_t address) const {
@@ -703,15 +830,20 @@ private:
         void ChargeRead(uint32_t address) const {
             if (!loaded_) {
                 loaded_ = true;
-                cycles_ += 1u; // the load's internal cycle
+                cycles_ += early_internal_; // the load's internal cycle
             }
             Charge<Width, false>(address);
         }
 
         IBus& bus_;
-        mutable uint32_t cycles_ = 0u;
-        mutable uint32_t next_ = 0xFFFFFFFFu; // the address a sequential access would use
+        mutable uint32_t cycles_ = 0u; // runs on, and wraps
+        uint32_t taken_ = 0u;          // what TakeCycles has given of it
+        mutable uint32_t next_ = kNowhere; // the address a sequential access would use
+        mutable uint32_t cartridge_next_ = kNowhere;
+        mutable uint32_t prefetch_start_ = 0u;
+        mutable bool fetched_ahead_ = false; // the next instruction's fetch has been charged
         mutable bool loaded_ = false;
+        const uint32_t early_internal_; // the GBA counts a load's internal cycle where it happens, the DS with its first access
         const AccessTimes* times_ = nullptr;
         const FastMemory* fast_ = nullptr;
         const uint8_t* const* read_pages_ = nullptr;
@@ -788,7 +920,7 @@ bool ArmCpu::RunNoPrefetch(int64_t& balance, CheckIrq&& check_irq, CheckStop&& c
             ok = ExecuteThumbInstruction(thumb_instruction, pc, pc + 4u);
             if (cpu_.r[15] != pc + 2u) {
                 pipeline_valid_ = false;
-                bus_.Refill(cpu_.r[15], cpu_.thumb ? 2u : 4u);
+                bus_.Refill(cpu_.r[15], cpu_.thumb ? 2u : 4u, pc, 2u);
             }
         } else {
             uint32_t instruction = 0u;
@@ -823,7 +955,7 @@ bool ArmCpu::RunNoPrefetch(int64_t& balance, CheckIrq&& check_irq, CheckStop&& c
                         ok = ExecuteArmUnconditional(instruction, fetch_pc, next_pc);
                         if (cpu_.r[15] != next_pc) {
                             pipeline_valid_ = false;
-                            bus_.Refill(cpu_.r[15], cpu_.thumb ? 2u : 4u);
+                            bus_.Refill(cpu_.r[15], cpu_.thumb ? 2u : 4u, pc, 4u);
                         }
                     } else {
                         cpu_.r[15] = next_pc;
@@ -956,7 +1088,7 @@ bool ArmCpu::RunNoPrefetch(int64_t& balance, CheckIrq&& check_irq, CheckStop&& c
 
             if (cpu_.r[15] != next_pc) {
                 pipeline_valid_ = false;
-                bus_.Refill(cpu_.r[15], cpu_.thumb ? 2u : 4u);
+                bus_.Refill(cpu_.r[15], cpu_.thumb ? 2u : 4u, pc, 4u);
             }
         }
 

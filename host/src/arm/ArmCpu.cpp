@@ -27,58 +27,23 @@ bool ArmCpu::Step(std::string& error) {
 
 
 bool ArmCpu::StepFast() {
+    if (prefetch_pipeline_) {
+        return StepPrefetchFast();
+    }
     const bool thumb = (cpu_.cpsr & kCpsrThumbBit) != 0u;
     cpu_.thumb = thumb;
     const uint32_t pc = cpu_.r[15];
-    const uint32_t width = thumb ? 2u : 4u;
 
-    uint32_t instruction = 0u;
-    bool ok = true;
-    if (!prefetch_pipeline_) {
-        if (thumb) {
-            const uint16_t thumb_instruction = bus_.Fetch16(pc);
-            ok = ExecuteThumbInstruction(thumb_instruction, pc, pc + 4u);
-            if (cpu_.r[15] != pc + 2u) {
-                pipeline_valid_ = false;
-                bus_.Refill(cpu_.r[15], (cpu_.cpsr & kCpsrThumbBit) != 0u ? 2u : 4u);
-            }
-            return ok;
+    if (thumb) {
+        const bool ok = ExecuteThumbInstruction(bus_.Fetch16(pc), pc, pc + 4u);
+        if (cpu_.r[15] != pc + 2u) {
+            pipeline_valid_ = false;
+            bus_.Refill(cpu_.r[15], (cpu_.cpsr & kCpsrThumbBit) != 0u ? 2u : 4u, pc, 2u);
         }
-        instruction = bus_.Fetch32(pc);
-    } else {
-        if (!pipeline_valid_ || pipeline_pc_ != pc || pipeline_thumb_ != thumb) {
-            if (thumb) {
-                pipeline_[0] = bus_.CodeFetch16(pc);
-                pipeline_[1] = bus_.CodeFetch16(pc + 2u);
-            } else {
-                pipeline_[0] = bus_.CodeFetch32(pc);
-                pipeline_[1] = bus_.CodeFetch32(pc + 4u);
-            }
-            pipeline_pc_ = pc;
-            pipeline_thumb_ = thumb;
-            pipeline_valid_ = true;
-        }
-
-        instruction = pipeline_[0];
-        bus_.ChargeFetch(pc, width);
-        const uint32_t prefetched = thumb
-            ? static_cast<uint32_t>(bus_.CodeFetch16(pc + 4u))
-            : bus_.CodeFetch32(pc + 8u);
-        pipeline_[0] = pipeline_[1];
-        pipeline_[1] = prefetched;
-        pipeline_pc_ = pc + width;
-
-        if (thumb) {
-            ok = ExecuteThumbInstruction(static_cast<uint16_t>(instruction), pc, pc + 4u);
-            const uint32_t next_width = (cpu_.cpsr & kCpsrThumbBit) != 0u ? 2u : 4u;
-            if (cpu_.r[15] != pc + 2u || next_width != 2u) {
-                pipeline_valid_ = false;
-                bus_.Refill(cpu_.r[15], next_width);
-            }
-            return ok;
-        }
+        return ok;
     }
-
+    const uint32_t instruction = bus_.Fetch32(pc);
+    bool ok = true;
     const uint32_t fetch_pc = pc + 8u;
     const uint32_t next_pc = pc + 4u;
     const uint32_t cond = instruction >> 28u;
@@ -88,9 +53,9 @@ bool ArmCpu::StepFast() {
             if (v5_) {
                 ok = ExecuteArmUnconditional(instruction, fetch_pc, next_pc);
                 const uint32_t next_width = (cpu_.cpsr & kCpsrThumbBit) != 0u ? 2u : 4u;
-                if (cpu_.r[15] != next_pc || (prefetch_pipeline_ && next_width != 4u)) {
+                if (cpu_.r[15] != next_pc) {
                     pipeline_valid_ = false;
-                    bus_.Refill(cpu_.r[15], next_width);
+                    bus_.Refill(cpu_.r[15], next_width, pc, 4u);
                 }
                 return ok;
             }
@@ -219,9 +184,9 @@ bool ArmCpu::StepFast() {
         break;
     }
 
-    if (cpu_.r[15] != next_pc || (prefetch_pipeline_ && (cpu_.cpsr & kCpsrThumbBit) != 0u)) {
+    if (cpu_.r[15] != next_pc) {
         pipeline_valid_ = false;
-        bus_.Refill(cpu_.r[15], (cpu_.cpsr & kCpsrThumbBit) != 0u ? 2u : 4u);
+        bus_.Refill(cpu_.r[15], (cpu_.cpsr & kCpsrThumbBit) != 0u ? 2u : 4u, pc, 4u);
     }
     return ok;
 }
@@ -241,15 +206,16 @@ bool ArmCpu::StepPrefetchFast() {
             pipeline_valid_ = true;
         }
         const uint16_t instruction = static_cast<uint16_t>(pipeline_[0]);
-        bus_.ChargeUncachedFetch<2u>(pc);
+        bus_.ChargeFetchAhead<2u>(pc + 4u);
         pipeline_[0] = pipeline_[1];
         pipeline_[1] = bus_.CodeFetch16(pc + 4u);
         pipeline_pc_ = pc + 2u;
 
         const bool ok = ExecuteThumbInstruction(instruction, pc, pc + 4u);
-        if (cpu_.r[15] != pc + 2u || !cpu_.thumb) {
+        bus_.EndInstruction();
+        if (cpu_.r[15] != pc + 2u || !cpu_.thumb || !pipeline_valid_) {
             pipeline_valid_ = false;
-            bus_.Refill(cpu_.r[15], cpu_.thumb ? 2u : 4u);
+            bus_.ChargeBranch(cpu_.r[15], cpu_.thumb ? 2u : 4u);
         }
         return ok;
     }
@@ -262,7 +228,7 @@ bool ArmCpu::StepPrefetchFast() {
         pipeline_valid_ = true;
     }
     const uint32_t instruction = pipeline_[0];
-    bus_.ChargeUncachedFetch<4u>(pc);
+    bus_.ChargeFetchAhead<4u>(pc + 8u);
     pipeline_[0] = pipeline_[1];
     pipeline_[1] = bus_.CodeFetch32(pc + 8u);
     pipeline_pc_ = pc + 4u;
@@ -288,11 +254,11 @@ bool ArmCpu::StepPrefetchFast() {
     case detail::ArmOp::SingleDataTransferImm: ok = ExecuteArmSingleDataTransferImm(instruction, fetch_pc, next_pc); break;
     case detail::ArmOp::SingleDataTransferReg: ok = ExecuteArmSingleDataTransfer(instruction, fetch_pc, next_pc); break;
     case detail::ArmOp::Branch:
-        cpu_.r[15] = fetch_pc + static_cast<uint32_t>(static_cast<int32_t>(instruction << 8u) >> 6);
+        JumpTo(fetch_pc + static_cast<uint32_t>(static_cast<int32_t>(instruction << 8u) >> 6));
         break;
     case detail::ArmOp::BranchLink:
         cpu_.r[14] = next_pc;
-        cpu_.r[15] = fetch_pc + static_cast<uint32_t>(static_cast<int32_t>(instruction << 8u) >> 6);
+        JumpTo(fetch_pc + static_cast<uint32_t>(static_cast<int32_t>(instruction << 8u) >> 6));
         break;
     case detail::ArmOp::BlockDataTransfer:
         if (!ExecuteArmBlockDataTransfer(instruction, fetch_pc, next_pc)) {
@@ -304,7 +270,7 @@ bool ArmCpu::StepPrefetchFast() {
             const uint32_t target = ReadArmRegister(instruction & 0xFu, fetch_pc);
             const bool next_thumb = (target & 1u) != 0u;
             SetThumbState(next_thumb);
-            cpu_.r[15] = next_thumb ? (target & ~1u) : (target & ~3u);
+            JumpTo(next_thumb ? (target & ~1u) : (target & ~3u));
         } else {
             ok = ExecuteArmDataProcessing(instruction, fetch_pc, next_pc);
         }
@@ -352,9 +318,10 @@ bool ArmCpu::StepPrefetchFast() {
         break;
     }
 
-    if (cpu_.r[15] != next_pc || cpu_.thumb) {
+    bus_.EndInstruction();
+    if (cpu_.r[15] != next_pc || cpu_.thumb || !pipeline_valid_) {
         pipeline_valid_ = false;
-        bus_.Refill(cpu_.r[15], cpu_.thumb ? 2u : 4u);
+        bus_.ChargeBranch(cpu_.r[15], cpu_.thumb ? 2u : 4u);
     }
     return ok;
 }
@@ -821,8 +788,7 @@ void ArmCpu::EnterException(
     WriteCpsr(exception_cpsr);
     cpu_.r[14] = return_address;
     const uint32_t old_pc = cpu_.r[15];
-    cpu_.r[15] = handler_thumb ? (handler_address & ~1u) : (handler_address & ~3u);
-    pipeline_valid_ = false;
+    JumpTo(handler_thumb ? (handler_address & ~1u) : (handler_address & ~3u));
 #ifndef NDEBUG
     const char* site = "EXC";
     if (target_mode == kCpuModeIrq) {
@@ -839,10 +805,16 @@ void ArmCpu::SyncState(core::StateStream& s) {
     s.Tag("ARM_");
     s.Value(cpu_);
     s.Require(IsValidCpuMode(cpu_.cpsr & 0x1Fu));
+    if (s.loading()) { // fetches may cross the end of a memory page otherwise; a real one is aligned already
+        cpu_.r[15] &= (cpu_.cpsr & kCpsrThumbBit) != 0u ? ~1u : ~3u;
+    }
     cpu_.padding = {}; // before version 8 it held whatever was there
     if (s.version() >= 8u) {
         // The next fetch is sequential or not, and may already sit in the pipeline although its memory changed.
         s.Value(bus_.next_address());
+        if (s.version() < 13u && prefetch_pipeline_ && bus_.next_address() == cpu_.r[15]) {
+            bus_.next_address() += (cpu_.cpsr & kCpsrThumbBit) != 0u ? 4u : 8u; // they counted an opcode when it ran, not when it was fetched
+        }
         s.Value(pipeline_);
         s.Value(pipeline_pc_);
         s.Value(pipeline_thumb_);
@@ -851,6 +823,43 @@ void ArmCpu::SyncState(core::StateStream& s) {
         bus_.next_address() = 0xFFFFFFFFu;
         pipeline_valid_ = false;
     }
+    if (prefetch_pipeline_) {
+        bus_.SyncPrefetch(s);
+    }
+}
+
+
+void ArmCpu::TimedBus::SyncPrefetch(core::StateStream& s) {
+    uint32_t ahead = std::min(cycles_ - prefetch_start_, 255u); // more than 8 halfwords ever take
+    if (s.version() >= 13u) {
+        s.Value(cartridge_next_);
+        s.Value(ahead);
+        s.Value(fetched_ahead_);
+    } else {
+        cartridge_next_ = next_;
+        ahead = 0u;
+        fetched_ahead_ = false;
+    }
+    if (s.loading()) {
+        prefetch_start_ = cycles_ - ahead;
+    }
+}
+
+
+void ArmCpu::FetchAhead() {
+    if ((cpu_.cpsr & kCpsrThumbBit) != 0u) {
+        bus_.FetchAhead<2u>(cpu_.r[15] + 4u);
+    } else {
+        bus_.FetchAhead<4u>(cpu_.r[15] + 8u);
+    }
+}
+
+
+void ArmCpu::TakeInterrupt(uint32_t handler_address, uint32_t return_address) noexcept {
+    // The instruction that does not run any more has had its cycle, in which the next opcode came in.
+    FetchAhead();
+    EnterException(kCpuModeIrq, handler_address, false, return_address, true);
+    bus_.ChargeBranch(handler_address, 4u);
 }
 
 } // namespace emugbds::arm

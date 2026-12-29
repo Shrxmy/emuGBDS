@@ -372,7 +372,7 @@ void TestCpuCycleTiming(TestContext& t) {
             0xE5921000u, // LDR r1, [r2]        1S + 1N + 1I
             0xE8920018u, // LDMIA r2, {r3, r4}  1S + 1N + 1S + 1I
             0xE0050594u, // MUL r5, r4, r5      1S + 4I (multiplier r5 needs all 4 bytes)
-            0xEAFFFFFEu, // B .                 2S + 1N (the N is the target's own fetch)
+            0xEAFFFFFEu, // B .                 2S + 1N, as is every later round of the loop
         };
         for (uint32_t i = 0u; i < 5u; ++i) {
             bus.Write32(i * 4u, program[i]);
@@ -385,7 +385,7 @@ void TestCpuCycleTiming(TestContext& t) {
             cpu.Step(error);
             c = cpu.TakeCycles();
         }
-        t.Expect(cycles[0] == 1u && cycles[1] == 7u && cycles[2] == 9u && cycles[3] == 5u && cycles[4] == 2u,
+        t.Expect(cycles[0] == 1u && cycles[1] == 7u && cycles[2] == 9u && cycles[3] == 5u && cycles[4] == 3u,
             table ? "instruction cycles from an access table" : "instruction cycles from AccessCycles");
     }
 

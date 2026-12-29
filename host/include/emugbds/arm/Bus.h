@@ -71,6 +71,7 @@ struct AccessTimes {
     uint32_t dtcm_base = 0;  // [dtcm_base, dtcm_base + dtcm_size): DTCM (data only)
     uint32_t dtcm_size = 0;
     uint8_t tcm_cost = 1;
+    bool cartridge_prefetch = false; // GBA only: WAITCNT bit 14
     CacheModel* caches = nullptr; // ARM9 only
 };
 

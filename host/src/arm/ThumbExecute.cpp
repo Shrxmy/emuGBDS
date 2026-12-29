@@ -482,7 +482,7 @@ bool ArmCpu::ExecuteThumbInstruction(uint16_t instruction, uint32_t pc, uint32_t
             cpu_.r[rd] = value;
             cpu_.r[15] = next_pc;
         } else {
-            cpu_.r[15] = value & ~1u;
+            JumpTo(value & ~1u);
             RecordPcFlowEvent("THUMB.ADD.PC", pc, cpu_.r[15], instruction, cpu_.cpsr, cpu_.r[14], cpu_.r[13], trace_frame_);
         }
         return true;
@@ -505,7 +505,7 @@ bool ArmCpu::ExecuteThumbInstruction(uint16_t instruction, uint32_t pc, uint32_t
             cpu_.r[rd] = rhs;
             cpu_.r[15] = next_pc;
         } else {
-            cpu_.r[15] = rhs & ~1u;
+            JumpTo(rhs & ~1u);
             RecordPcFlowEvent("THUMB.MOV.PC", pc, cpu_.r[15], instruction, cpu_.cpsr, cpu_.r[14], cpu_.r[13], trace_frame_);
         }
         return true;
@@ -518,7 +518,7 @@ bool ArmCpu::ExecuteThumbInstruction(uint16_t instruction, uint32_t pc, uint32_t
         }
         const bool next_thumb = (rhs & 1u) != 0u;
         SetThumbState(next_thumb);
-        cpu_.r[15] = next_thumb ? (rhs & ~1u) : (rhs & ~3u);
+        JumpTo(next_thumb ? (rhs & ~1u) : (rhs & ~3u));
         RecordPcFlowEvent("THUMB.BX", pc, cpu_.r[15], instruction, cpu_.cpsr, cpu_.r[14], cpu_.r[13], trace_frame_);
         return true;
     }
@@ -820,13 +820,13 @@ bool ArmCpu::ExecuteThumbInstruction(uint16_t instruction, uint32_t pc, uint32_t
                 return true;
             }
         }
-        uint32_t address = aligned_start;
+        uint32_t address = cpu_.r[rn]; // its low bits reach a GBA cartridge's 8-bit save memory
         uint32_t mask = reg_list;
         while (mask != 0u) {
             const uint32_t reg = Ctz32(mask);
             mask &= mask - 1u;
             const bool new_base = !v5_ && reg == rn && (reg_list & ((1u << rn) - 1u)) != 0u;
-            bus_.Write32(address, new_base ? updated_base : cpu_.r[reg]);
+            bus_.Write32Unaligned(address, new_base ? updated_base : cpu_.r[reg]);
             address += 4u;
         }
         cpu_.r[rn] = updated_base;
@@ -865,12 +865,12 @@ bool ArmCpu::ExecuteThumbInstruction(uint16_t instruction, uint32_t pc, uint32_t
             }
         }
         if (!fast_done) {
-            uint32_t address = aligned_start;
+            uint32_t address = cpu_.r[rn];
             uint32_t mask = reg_list;
             while (mask != 0u) {
                 const uint32_t reg = Ctz32(mask);
                 mask &= mask - 1u;
-                cpu_.r[reg] = bus_.Read32(address);
+                cpu_.r[reg] = bus_.Read32Unaligned(address);
                 address += 4u;
             }
         }
@@ -884,7 +884,7 @@ bool ArmCpu::ExecuteThumbInstruction(uint16_t instruction, uint32_t pc, uint32_t
         const uint32_t cond = (instruction >> 8u) & 0xFu;
         if (ConditionPassedCond(cond)) {
             const int32_t offset = static_cast<int32_t>(static_cast<int8_t>(instruction & 0xFFu)) << 1;
-            cpu_.r[15] = fetch_pc + static_cast<uint32_t>(offset);
+            JumpTo(fetch_pc + static_cast<uint32_t>(offset));
             RecordPcFlowEvent("THUMB.B.cond", pc, cpu_.r[15], instruction, cpu_.cpsr, cpu_.r[14], cpu_.r[13], trace_frame_);
         } else {
             cpu_.r[15] = next_pc;
@@ -900,7 +900,7 @@ bool ArmCpu::ExecuteThumbInstruction(uint16_t instruction, uint32_t pc, uint32_t
     }
     case ThumbOp::Branch: {
         const int32_t offset = SignExtend(instruction & 0x07FFu, 11u) << 1u;
-        cpu_.r[15] = fetch_pc + static_cast<uint32_t>(offset);
+        JumpTo(fetch_pc + static_cast<uint32_t>(offset));
         RecordPcFlowEvent("THUMB.B", pc, cpu_.r[15], instruction, cpu_.cpsr, cpu_.r[14], cpu_.r[13], trace_frame_);
         return true;
     }
@@ -926,7 +926,7 @@ bool ArmCpu::ExecuteThumbInstruction(uint16_t instruction, uint32_t pc, uint32_t
         const uint32_t target = cpu_.r[14] + lower;
         cpu_.r[14] = next_pc | 1u;
         const uint32_t old_pc = cpu_.r[15];
-        cpu_.r[15] = target & ~1u;
+        JumpTo(target & ~1u);
         RecordPcFlowEvent("THUMB.BL", old_pc, cpu_.r[15], instruction, cpu_.cpsr, cpu_.r[14], cpu_.r[13], trace_frame_);
         return true;
     }
