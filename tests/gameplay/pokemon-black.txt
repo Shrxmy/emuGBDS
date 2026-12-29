@@ -1,31 +1,31 @@
 # New game to the end of the first battle (3D rooms, 3D battle, both screens). Then the second battle, a save
 # from the touch menu, the console off and on, Continue, and a few steps.
-300-9900/60 a
+300-10260/60 a
 2000 shot intro
-7000 shot town
+7085 shot town
 9000 save room
-10000+8 down
-10060-17600/40 a
-10600 shot choose
-13800 shot battle
-16400 shot won
-17200 shot after
-17610-25000/40 a      # the second battle, the talk after it
-28010 x
-28090 shot menu
-28100+6 touch 195 93  # SAVE
-28400+6 touch 224 60  # YES
-28700 shot saving
-29100 shot saved
-29500 reset
-29800-30350/60 a
-31200 shot continue
-31300+60 right
-31400 shot walk
+10400+8 down
+10460-18000/40 a
+11000 shot choose
+14200 shot battle
+16940 shot won
+18000 shot after
+18010-25400/40 a      # the second battle, the talk after it
+28410 x
+28490 shot menu
+28500+6 touch 195 93  # SAVE
+28800+6 touch 224 60  # YES
+29100 shot saving
+29500 shot saved
+29900 reset
+30320-30870/60 a
+31720 shot continue
+31820+60 right
+31920 shot walk
 # for --soak: talk, look around, walk
-31400 loop 800
-31400-32190/40 a
-31410+30 left
-31610+30 down
-31810+30 right
-32010+30 up
+31920 loop 800
+31920-32710/40 a
+31930+30 left
+32130+30 down
+32330+30 right
+32530+30 up

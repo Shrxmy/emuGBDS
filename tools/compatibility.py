@@ -68,7 +68,8 @@ def page(records: list[dict]) -> str:
     lines = ["# Compatibility", "",
              "<!-- Written by tools/compatibility.py from tests/compatibility.json. Do not edit here. -->", "",
              "What was tested, on which build, and what was not. [TESTING.md](TESTING.md) says how to add a game.",
-             "\"0.5.1 emulation\" is the 0.5.1 source with the script runner added, which 0.5.1 itself does not have.", "",
+             "\"0.5.1 emulation\" is the 0.5.1 source with the script runner added, which 0.5.1 itself does not have.",
+             "The long recordings were played on 0.6.0 builds from before its GBA and DS timing changes; the scripts were played again.", "",
              "| Status | Meaning |", "| --- | --- |"]
     lines += [f"| {status} | {meaning} |" for status, meaning in STATUSES.items()]
     for heading, test_rom in (("Games", False), ("Hardware test ROMs", True)):

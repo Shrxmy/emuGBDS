@@ -1,92 +1,92 @@
 # New game, prologue map: move Marth, end the turn, suspend, switch the console off and on, resume.
 # Then only the pen: move Marth, wait, talk, attack a soldier.
-300-4760/60 a
-2400 shot story
-4800 a
-4900 a
-5000+4 right
-5030+4 right
-5060+4 right
-5090 shot move
-5100 a
-5200 a
-5400 save map
-5450+4 up             # an empty tile, for the system menu
-5500 a
-5560+4 down
-5590+4 down
-5620+4 down
-5660 a
-5760+4 left           # No -> Yes
-5795 shot suspend
-5800 a
-6200 reset
-6500-7800/60 a
-6800 shot resume
-7150 shot resumed-map
-7800 shot next-turn
-7860+6 touch 156 107  # a tile
-8000 shot touch-move
-8080+6 touch 127 98   # Wait
-8310+6 touch 128 106  # Marth
-8400+6 touch 172 80
-8510+6 touch 127 98
-8810+6 touch 172 80
-9010+6 touch 128 180
-9050+6 touch 128 180
-9090+6 touch 128 180
-9130+6 touch 128 180
-9170+6 touch 128 180
-9210+6 touch 128 180
-9250+6 touch 128 180
-9290+6 touch 128 180
-9330+6 touch 128 180
-9370+6 touch 128 180
-9410+6 touch 128 180
-9450+6 touch 128 180
-9490+6 touch 128 180
-9530+6 touch 128 180
-9570+6 touch 128 180
-9610+6 touch 128 180
-9650+6 touch 128 180
-9690+6 touch 128 180
-9730+6 touch 128 180
-9770+6 touch 128 180
-9810+6 touch 128 180
-9850+6 touch 128 180
-9890+6 touch 128 180
-9930+6 touch 128 180
-9970+6 touch 128 180
-10010+6 touch 128 180
-10050+6 touch 128 180
-10090+6 touch 128 180
-10130+6 touch 128 180
-10170+6 touch 128 180
-10210+6 touch 128 180
-10250+6 touch 128 180
-10290+6 touch 128 180
-10330+6 touch 128 180
-10370+6 touch 128 180
-10410+6 touch 128 180
-10450+6 touch 128 180
-10490+6 touch 128 180
-10530+6 touch 128 180
-10570+6 touch 128 180
-10610+6 touch 128 180
-10650+6 touch 128 180
-10690+6 touch 128 180
-10710+6 touch 128 82
-10800+6 touch 200 58  # the soldier: the forecast says 7 damage, twice
-11000 shot forecast
-11010+6 touch 200 58
-11200 shot attack
-11600 shot won
-12000 shot turn
+345-4805/60 a
+2445 shot story
+4845 a
+4945 a
+5045+4 right
+5075+4 right
+5105+4 right
+5135 shot move
+5145 a
+5245 a
+5445 save map
+5495+4 up             # an empty tile, for the system menu
+5545 a
+5605+4 down
+5635+4 down
+5665+4 down
+5705 a
+5805+4 left           # No -> Yes
+5840 shot suspend
+5845 a
+6245 reset
+6605-7905/60 a
+6905 shot resume
+7255 shot resumed-map
+7905 shot next-turn
+7965+6 touch 156 107  # a tile
+8105 shot touch-move
+8185+6 touch 127 98   # Wait
+8415+6 touch 128 106  # Marth
+8505+6 touch 172 80
+8615+6 touch 127 98
+8915+6 touch 172 80
+9115+6 touch 128 180
+9155+6 touch 128 180
+9195+6 touch 128 180
+9235+6 touch 128 180
+9275+6 touch 128 180
+9315+6 touch 128 180
+9355+6 touch 128 180
+9395+6 touch 128 180
+9435+6 touch 128 180
+9475+6 touch 128 180
+9515+6 touch 128 180
+9555+6 touch 128 180
+9595+6 touch 128 180
+9635+6 touch 128 180
+9675+6 touch 128 180
+9715+6 touch 128 180
+9755+6 touch 128 180
+9795+6 touch 128 180
+9835+6 touch 128 180
+9875+6 touch 128 180
+9915+6 touch 128 180
+9955+6 touch 128 180
+9995+6 touch 128 180
+10035+6 touch 128 180
+10075+6 touch 128 180
+10115+6 touch 128 180
+10155+6 touch 128 180
+10195+6 touch 128 180
+10235+6 touch 128 180
+10275+6 touch 128 180
+10315+6 touch 128 180
+10355+6 touch 128 180
+10395+6 touch 128 180
+10435+6 touch 128 180
+10475+6 touch 128 180
+10515+6 touch 128 180
+10555+6 touch 128 180
+10595+6 touch 128 180
+10635+6 touch 128 180
+10675+6 touch 128 180
+10715+6 touch 128 180
+10755+6 touch 128 180
+10795+6 touch 128 180
+10815+6 touch 128 82
+10905+6 touch 200 58  # the soldier: the forecast says 7 damage, twice
+11105 shot forecast
+11115+6 touch 200 58
+11305 shot attack
+11705 shot won
+12105 shot turn
 # for --soak: select, move the cursor, cancel, the danger area
-12000 loop 600
-12010 a
-12100+30 right
-12200 b
-12300+30 left
-12400 x
-12500 x
+12105 loop 600
+12115 a
+12205+30 right
+12305 b
+12405+30 left
+12505 x
+12605 x

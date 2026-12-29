@@ -6,22 +6,22 @@
     "sha256": "f1200d19771b366b6ead15dec0eee4a7785b538d894c069c36f7592321ee799b",
     "status": "In-game",
     "build": "0.6.0 in development",
-    "date": "2026-12-27",
+    "date": "2026-12-28",
     "evidence": "Script: new game, settings, all of Lyn's prologue (two fights with the right damage shown, an item, the gate), saving in the game, console off and on, chapter 1 from that save.",
     "limits": "The prologue and the start of chapter 1 only. Later chapters, link play and sound were not checked.",
     "pictures": {
-      "after": "cbfbb6e3ea679c6c9309fe7f9235d6596ef53a9ae6e19dc6303812a8437b3421",
-      "attack": "cd901fda42fc232ab6d253f0ebe58f7294b259b6e5cdde4412ba413d6315bab3",
+      "after": "d90ef9b444d442fdcd4441ae0f04b8ff2867e4a177a522a4ef795d40de506623",
+      "attack": "d4d414dc4fbedc46a7f3fa51018e578b7d215bde76692f082e86c01854a7b0bb",
       "battle-end": "cce5a42da88c4fd7981b9a03d159d31a105a053e148ca7141bd559d69839084b",
-      "battle": "f3571b546dc78157a886c0ca3e9d682c4032f6b6ca0165401c1347dc9de05df2",
+      "battle": "e4890651161c63f1a3f4d3f7201b4d42c13647c0289bf72a9300039df7a1e391",
       "chapter-1": "e96c76619160aed8425e61058af4c6d95640a7a270aa49ab0832a3ade4194794",
-      "continue": "841d29ee2a00a2a09f187c8455984149d3616e8cd276606b4eee2f55847c33dd",
-      "move": "bd44b6a95775853e6d87492eb8325be23b5bba72ed959ce873e90799006728e1",
-      "save": "f85e2da44f67583a91fff01fea78f913b50d86e9f543cd49f3e504d66ffd613e",
-      "seize": "3759797d2c964ddfc392b260106144ede39a745ff0ee8d17c9bf23bd6852c63d",
+      "continue": "11475dfa01129ec76e1b9b8489b7a59886982e161367acfed6e01600d4056171",
+      "move": "7bdd08b267c504b92b03da901fb568a3f191c1feccede54990c623d9b74128f5",
+      "save": "3bad66b15e3adfda5774e0de50bb1b64f40be21730c069148b16046e9af12c7e",
+      "seize": "b04f780c4bb236ff2afc223b7b322a2689a4313ce80ef486a95aa43fc5198032",
       "story": "eac9f07d6b2e57c569ae59624a48b19bce9a80ed718a18379b15af588e4a15d0",
-      "title-menu": "46ccaf4567097829dd30ad8ca16fd23b323106bfca35bb1b30ae46964a9a13de",
-      "vulnerary": "b372dab7ccd5d5e849773e454ae786976287ae7a0157c85e853ba5db3b014300"
+      "title-menu": "96b8b6834c6a5100cc1bcdd2836a66b5946429dfb2f2a087b0aa6ecb4dd283c8",
+      "vulnerary": "ba8686bde212bda3f8e17f332149183e211c11989672de2d4322a9a39344792e"
     }
   },
   {
@@ -31,17 +31,17 @@
     "sha256": "a9dec84dfe7f62ab2220bafaef7479da0929d066ece16a6885f6226db19085af",
     "status": "In-game",
     "build": "0.5.1 emulation",
-    "date": "2026-12-27",
+    "date": "2026-12-28",
     "evidence": "Script: new game, name, the truck, the new house, walking, saving in the game, console off and on, Continue.",
     "limits": "The first minutes only. Battles, the clock's events, link play and sound were not checked.",
     "pictures": {
-      "continue": "1595d9427cdfdc56575d0d485ad1ff24f93a7f0383907955fe7047a99e1d33cf",
-      "name": "c5645ddf8a7693d79c1a7cc8f9a0a78a85ac3c8835acfcfaca75cee1f31bbd80",
-      "saved": "32fd4ad2148efc63f4e5be05d09a4a47c171823406fc726f5e616744a46b2108",
+      "continue": "7fb745a6d9640adc9084dd8a2e9997278ec044b9e948b1d38e0f7b0c5cdd65a4",
+      "name": "1c5046195e37c735204215f18e7ddf9cd60bf051afa1ee706d00697a9cf282b8",
+      "saved": "231c4a163130a6dd45c7178ef42b8aa9ae73473421f027c939e33432ef076e40",
       "title": "604fddb32733a31ed9493bf53d13ff0c9faf24ef2bcc9dc39e2ba976bc1c4b81",
       "truck": "16efc5045ba3554fac99a9688da616b014a36eea8ce81a020a09054d7c4dd727",
-      "walk-again": "38f80477f54df3f7915de9a848fcc0aabc2a08260347dfea7e1c2505d850320c",
-      "walk": "43e1961e0d37e22139faf4c273f20f6b9b344e0d862067a4e804abd773ec17a6"
+      "walk-again": "d2cadccecabaffd26db34d3ccf71df674387e3eef0e9a3cb59519568d2ab3848",
+      "walk": "f277b3e1ba427cafc1f94197c45c90f5cfa66baf7629814c261921282b7d7a12"
     }
   },
   {
@@ -55,17 +55,17 @@
     "evidence": "Script: new game, prologue 1, moving Marth, ending turns, suspending, console off and on, resuming the map. Then with the pen only: moving, waiting, and a fight won with the damage the forecast shows.",
     "limits": "Four turns and one fight of the first map. Chapter saves, wireless and sound were not checked.",
     "pictures": {
-      "attack": "c8b3cfac2ca05be24b1ae43127c251fd031131cfc493f5e1cf349c380eeaf59b",
-      "forecast": "76db2f2e4cbbe26ba82b5a44024a501bfafac09b221a0139921dc68a72f30866",
-      "move": "6affa70df931467cdc60e8e249c2c4f26b8107d69b85a755092e62869b236398",
-      "next-turn": "43285d63456eb41d8ff222a19c9f86ec591051b6765a952abdafd3fcbdc69a9e",
-      "resume": "2f5b9a43aa86b82e4c59d39b9d516347618e8cfd5e17aabf14a6a8f5d12b1d32",
-      "resumed-map": "f0e741068fbeafb2e206c12aeeb1417fc17c4fe0f6e53ea69048dd6e3b67d3c2",
-      "story": "80f9a1915b8f18c9fd7224e8a1a4a50943184be70b85a21d2503a7567264e67d",
-      "suspend": "8c68f30e04b956cba07215ae9d5a10fada47e3f1352480737bb6b94ea4249eca",
-      "touch-move": "ce2352f279aaaf0957cfc9b6f8dcad61cb7d6e3ce233f9f1afe38f5b7a68ac1c",
-      "turn": "e0cb3b5ad10b6cdfea2f532c0228a802d24ec58af802898e6323232ee900fd26",
-      "won": "b845662d4c85e02772c327e1566ea45c503fa0307da8be6ad534eb2141615985"
+      "attack": "73265e5fbaa056b54ba38c93a5e92a7a2c2d686efc49a90183e3f75cd2f5de88",
+      "forecast": "cf6ad2880d1e189d3577f169a0d1bcbcdae856e307af37f89ad620ab3b8b0ad0",
+      "move": "9b95bcb0abd1f9ea58ced4db315304f47306a83b79074bc6822d43ca3a29ccd5",
+      "next-turn": "eb7afe2eaded977768eb0fc41ad456c443ad94b693ee6d9b61e152d2b7930ebb",
+      "resume": "ca20008fa556c74245d3ace65bb319d150de77c00755283a2bd66f11a3d2ac65",
+      "resumed-map": "9c34b3653b810b9ed5a0ff88325dc6b4b296f28ba3c153752cbf829c2a828fc9",
+      "story": "ead211e420b496e8ed2a22181acef0e05e38e4f89e1020312fcb5f46e37eb2bd",
+      "suspend": "046da14ebf689fc98586fb50c6755c76ec5f6b9af0ab28226c17aa52b549d799",
+      "touch-move": "8270ecea781ba953db5c4990cd9719df0d7bd538ca7fac2e51de32ae6f786947",
+      "turn": "5495e4548945db633fc64d3242118a0c7653270241ceecd3c7e376d212e49b52",
+      "won": "cd9523332c2d1445bd608a0116ad2e6cbc1beda98efc6ef2a0c2d803839586af"
     }
   },
   {
@@ -75,21 +75,21 @@
     "sha256": "2e40416b8e8183d936084c7be0adeaab4fa3f786a68f90d7291ab77d340f0c1d",
     "status": "In-game",
     "build": "0.6.0 in development",
-    "date": "2026-12-27",
+    "date": "2026-12-28",
     "evidence": "Script: new game, the 3D town and room, choosing Tepig, the first two battles won, a save from the touch menu, console off and on, Continue, walking in the room.",
     "limits": "The first room only. Walking outside, wireless and sound were not checked. The fights turn on the console's timing, so a timing fix can change how they go.",
     "pictures": {
-      "after": "a85c802ef008fe0bed942b3904d4334b838541c2f6cf1c837a40e8298f7b6df9",
-      "battle": "ef661341d19ab03c8f69c46bdd749ee9b91a21cbecae1c0ad08e032d9b870c2e",
-      "choose": "2a7febcdde7d447308f1e78d98f4f94dc69581116a7404542ac569feebdd6143",
+      "after": "554c953fb91ff8840cd6de826592e4003222c4cde224f09b4d8c3fd17cd4c9c7",
+      "battle": "5fff48663be259142e1ff49174fca5cd4d7403d034eee59cb5926a10695e4fe7",
+      "choose": "c239fe1786bcd4c91d57522a25dc09b4d949b6d56fbc0eebf8c770bb55af7249",
       "continue": "021f3974603138d6f7d2302c30588153c151fafa678828db6d6c373b80485fc4",
-      "intro": "c333a58b9fa23a4da0a7f18c304f0caf0376926dfd61aca123057ecc524ba2d0",
+      "intro": "535a2ebd47164b25044302d18c71edc74d14e252258fb2f1dfcfbeda87020837",
       "menu": "a8bc552056114027d83b04e8c6e96d7378cdef725ff3874d53045eae03fd6927",
       "saved": "d2b2e1280593b2246e4344bb4e6837888c82ea7c6c0f600cfbe284dcd856e2db",
-      "saving": "0100c2819edf0fb515ad88a5ad8bc2008a224cdb976f52ce26395675db409d14",
-      "town": "5470189b306bd3757b5e14b993e05f2dc2162402434d4b9b67d56ab8d2cad9cd",
+      "saving": "49ece367364c3d0d94825c6002b9e5e9a8738d8336041253b8a92ea47e688cb4",
+      "town": "6cc92fc359068eacc455bcbc61f88aeaa511b5eb49577c9ddf30351d46671bc6",
       "walk": "7d9cb4b3472c003dfb32f99b7b68f158d056fd99c791199c077768f8ba6c7833",
-      "won": "1c77f21aaa34955c3f0cb61461c5e4881754c9f00901fa1dbe8b509278f3132a"
+      "won": "53e7681e4f6fac5ac2f61de951467be75f4b081756c42fa45b7cbbf766d3e30b"
     }
   },
   {
@@ -103,13 +103,385 @@
     "evidence": "Script: new game, names, story and a choice, the mail, picking places and actions on the map.",
     "limits": "No battle was reached, which is most of the game. Saving in the game, touch control and sound were not checked.",
     "pictures": {
-      "actions": "1a25a2692ee8b2154b7678362370673102c12e47e1d699f2104497d43c60672a",
-      "look-around": "e9fadca5e46f0b7c37d0083feb4e8f2e4219fe5519120278c6e0e1a0ddf145b4",
-      "mail": "f45874d141c0620e8fed9343bf5394a5278725c2f90d79b9f8bb1259a623bca7",
-      "map": "a8a2d8b0403e0c6d881bb452c826bec243efdb2c64467dd2e093f7f3794fbdca",
+      "actions": "b79f4f76d1f16d57dda6a9c0f468e500c51ca8fe95f53f0cf1eefbe9d0037f34",
+      "look-around": "1b8f3cf04d9c29c9d2dbcce5678946e430b1a4f4864f112680f9615620dc48af",
+      "mail": "c74e2e99875b742c1bdca0e40972e9d2e9bbb2d6a0494fed3bedce87ff74bb1c",
+      "map": "d48778e95c9b1081e60cd912bd14d2f31f1433190f21b16ae5e8f21a86a8c160",
       "names": "935714edebe95c195f2221d5d0b1acd770c09ca5d146cbc4ffa752c8438622b6",
-      "story": "e8fd05ef5d5ca5fd2461d92187eac42e0de9c51859e98cca538622ffcbb51daf",
-      "talk": "9a46143a7c051241ccb266bdf7cf3e2ab7b2be02b24418ccaaa695e167eaea00"
+      "story": "cd0057d0fc03d606bdf808749e61449e09a192e4d01f89f62d8950777e8fba55",
+      "talk": "71147a96e4c45f43ae067f58189c741cf661e97c3a42549b66ab485cbe12bd20"
+    }
+  },
+  {
+    "id": "balatro-gba",
+    "title": "Balatro GBA (homebrew)",
+    "system": "GBA",
+    "sha256": "bd7ee63449053fba2677080b8118742c996403f93a95f382186e582f70910cc5",
+    "status": "In-game",
+    "build": "0.6.0 in development",
+    "date": "2026-12-28",
+    "evidence": "Script: a first run up to its game over, a second one that wins its first blind. A recording of 47 minutes gave the same pictures from power on and from a state in its middle.",
+    "limits": "A homebrew game, not a commercial cartridge. Later antes were not checked. Sound was not checked.",
+    "pictures": {
+      "blinds": "5bb2518e7b3c3efe87309ac4d7f865a7dd329129b90b0ea939178099eb266d56",
+      "cash-out": "ecc5b7d9f20a62880b3bf078891c327c72ae485927b128998fb0e8ff0fbc1948",
+      "game-over": "5821d0b1f244664391bcfaf242345c788b5daf432f376ef43c34e5168e2d27bc",
+      "hand": "06b620f3b74c2d35c617f6dd64bcc5274521c5e69e24a97b3b3876771244cafb"
+    }
+  },
+  {
+    "id": "boktai",
+    "title": "Boktai: The Sun Is in Your Hand (undub patch)",
+    "system": "GBA",
+    "sha256": "2dfa71a32976d37db4a571b7c98d13a0c5b8c92fe45a5076cb26c7b762036b33",
+    "status": "In-game",
+    "build": "0.6.0 in development",
+    "date": "2026-12-28",
+    "evidence": "Script: the sensor set up in the dark, new game with the clock, the story, the solar gauge at six amounts of light (0 to 8 bars and back), a walk to Fog Castle, a save in the game, the solar gun emptied in the dark and charged by the sun, and going on from that save after a reset. By hand: shots that wound a spider, on to the first room inside the castle, power off and on, the gauge without a BIOS file.",
+    "limits": "The patched file, not the original. No enemy was beaten and no boss or coffin reached. The light is a slider: which percentage a real place would give is not known. The sound was only measured (peaks, clipping, silences), not listened to.",
+    "pictures": {
+      "bridge": "f4c3c13ba0e20a4ca420e67500f0c4ea084769236a41835f46c4536954ad37da",
+      "charged": "b067f96f294aeb1b4c4582ce5efb7a31305eaa32a60c38fef3af6dc6931f82b3",
+      "continued": "0145672380a4dd27347fb97f675a2e29bb71a05e4bc22543db3dffc0d39e7e41",
+      "dark-again": "a917607627fa0c9a0e00fe39dcf3ed9ae18694986b55f14df39daf226a643525",
+      "drained": "1749ea9a7559e785f487b4658d735be784f859e5d78fdeb9d60567bf6fd12a0b",
+      "fight": "ef265d375563c61e7236ff7f1f5c88ca17d2539527a541f67450e475ceb09f15",
+      "fog-castle": "61cd1a6710407d9366b8bfb71bcf4949020a2ce92c2c90a1b5b21f5ce46f97fe",
+      "light-0": "3fc4e9ebc8db568fdffd6b7b2289e3aac1314519820c45ef34169860ab9c6bf5",
+      "light-10": "5004c2b7428db6c7ebdb438ae499af89be220b43603088c55741ccf89cf76c5b",
+      "light-100": "dd94e88b81572448cdfb88c02667d418dbef76b6c21281f0d6060963144b06f5",
+      "light-25": "8a2e23d73b079c8129998b211fa2ec2c8b98c259e5bf1decff59a6eb53f37eaa",
+      "light-50": "a968af820f9bab2c9b498d31e2f245a423a94e0c434ba72f0f31b3aaf65b3d57",
+      "light-75": "87184ceab338cbb81276cafc082841d276a29f28d5a4f74f40cc66af1aa8f998",
+      "saved": "bab3cb9b77b4ebba01338b6ac456eba99782d51f4191bce9b0296142ee1ef4e1"
+    }
+  },
+  {
+    "id": "boktai-2",
+    "title": "Boktai 2: Solar Boy Django (undub patch)",
+    "system": "GBA",
+    "sha256": "9e1255d20009de00f23778fd8b4047100dee21fb12b0c2121296692437739c14",
+    "status": "In-game",
+    "build": "0.6.0 in development",
+    "date": "2026-12-28",
+    "evidence": "Script: the sensor set up in the dark, new game, the valley, spiders shot, the City Gate with a skeleton and a zombie beaten, a save in the game and a reset, 6th Avenue and the roofs to the Mall, sunlight filling the energy there, the talk with Zazie and a new enchantment, a second save and reset, the solar gauge at 0, 50 and 100 % light and back, and the game's sleep mode and waking up. In a separate test that .sav alone was continued in a new process, with and without a BIOS file and in an earlier build, and states of that build went on in this one.",
+    "limits": "The patched file, not the original. Two areas past the first save; no boss or coffin was reached. The light is a slider: which percentage a real place would give is not known. The sound was only measured (peaks, clipping, silences), not listened to.",
+    "pictures": {
+      "asleep": "232b3c7c123b8981abf423a8b3b87bf44264694b88002b5402f18d29601dba47",
+      "awake": "ec0a5b268320dcd7c444cd5bb922a0874b17330ab284d52f9bfe2d2c85c24556",
+      "city": "98f8fcdbfaf36d9a6326ed49d3ace269a55e7611754ecb74e6a8351a29591815",
+      "continued": "ff7a2a0b763e1d98c6185d98ac603fe92e9d005a46ffcb85cdf14a5574ad670f",
+      "dark-again": "50f7bc75bcf3deefddfa86aaff09531646d5c0eb97036686cd19b86c07601106",
+      "dark": "a7f5a8eba13afeea9e1650b236797d2dff7b8b5fcc20478a6f4f18e004b25eae",
+      "light-0": "cf7b1510b5e17c3b4f415ac5f915bb767a163f8541cbd00d5e03d10010f9f0b7",
+      "light-100": "8ac355aa0ade0bd50fc357c88b4c3a0946941689175126447bd7f97c31800c52",
+      "light-50": "3949586dba87117f9390186a81abc81532a3dcf695329c559b06cf35165148b5",
+      "save-menu": "fe8b11bcfe14eee7eabee001a6737dae18e72c9074650b3b896723f79a1748b5",
+      "saved-2": "fe8b11bcfe14eee7eabee001a6737dae18e72c9074650b3b896723f79a1748b5",
+      "saved": "f771c7d084adc765c691396422be36e493efc2fae6cc47f451ad20e8b4b42ef1",
+      "skeleton": "4c60b0dbe4fbf9db472da8db61e2281ea23f5c81ba060bb3415be8adb2f35298",
+      "slot-2": "3b3f3aa1c29df62827288053c8eea474771bae38893abbc5fb37ac56f260854a",
+      "spider": "6b15e7719fd4c9762fd4043b91ddfa7b5b75f369c2026c3fa3567fa7de5cd3e1",
+      "sunlit": "dce35bf4b6eb73f10a1ac8485cefaf2d162b03ea9f0c46a87026cc1a2f85c704",
+      "sword": "4b3437cde6c9e3298be92854b574ffc6b90b8ba887d18d0cc234870365fcb4b8",
+      "town": "c6f0ea55ec5593785e9e0c04503c0db21f13ea2b2237610da2b6c34330ab6db0",
+      "valley": "9639a6b4ad1fba1ea83a535da68b23c7ec14b3d95e0062e19457499e4e0bb317",
+      "walking": "c2d0ff8ebe77dc759ddf53b4d2026c4beb1456afdbb6f42c4aad5d6d2b149bf0",
+      "zazie": "6af76fc9667bba6060c09544b30a02bb6758745a2599c7271c35c81285cc9d83",
+      "zombie": "fe3da38d2bc0516c415a6ce9240d54b219ac876e91eb34e40cf2bbd91c5f9456"
+    }
+  },
+  {
+    "id": "boktai-3",
+    "title": "Shin Bokura no Taiyou: Gyakushuu no Sabata (Boktai 3, Japan)",
+    "system": "GBA",
+    "sha256": "0b170fc99def2ca5bdebbfd642327e135304adba1e3e0bfd5d66cdd298adb90f",
+    "status": "In-game",
+    "build": "0.6.0 in development",
+    "date": "2026-12-28",
+    "evidence": "Script: the sensor set up in the dark, new game, the first cell, a chest, the stairs, a save in the game and a reset, a zombie beaten with the sword, sunlight through a hole in the roof filling the energy (in the dark it stayed empty), the next room, a second save and reset, and the solar gauge at 0, 50 and 100 % light and back. In a separate test that .sav alone was continued in a new process, with and without a BIOS file and in an earlier build, and states of that build went on in this one.",
+    "limits": "The first two floors only: a narrow ledge two rooms further on was not passed. No boss was reached. The light is a slider: which percentage a real place would give is not known. The sound was only measured (peaks, clipping, silences), not listened to.",
+    "pictures": {
+      "beaten": "78703e0e8e09bf4e3b3a3a295d41714bee692c36abbc29d681820a5124fed759",
+      "cell": "90e82b081bb060cf57a815c0f494c71d7b1a224d9eb4251e7becd5f64c866d83",
+      "charged": "0d4cca539879ac3de8228c751dece92bbde3f3d68d432c276e50d905ace8845c",
+      "chest": "1aeecaa78c993a4f0edc749149ba273ee1105eb32bbeb35f34906c1741457dd4",
+      "continued": "ff842bed2b2ad58b07d05bd8b0c45cd6724907b245cda0492ce584fe88970d0e",
+      "dark-again": "4741df97c233db4eab7d235aeb9aef4acb04f74b84ff763369311e364168e9ea",
+      "items": "0ea842cb95ef4f5428ae78f428a4896794f0e64538e7077fb3df8f2ca9ed9835",
+      "light-0": "7f237e7cdfdd14fc20c10266359198d0579be9a40562f247e534939b21724910",
+      "light-100": "21c7ffad933fec31c5a5b31f476c794e6184dcbaab4c4a87432ba76cc5fab62c",
+      "light-50": "70ad18de6cf6618d6c04a16cc444e8483700ace5f0dc3a8beb4b6945ffff6222",
+      "next-floor": "7cc8bc25088ddcd4661165d6f38cc68dd45fb80c6bb244ad54511d9de5964796",
+      "next-room": "1937c12ac1e2507bac499cb5fdaf2ce5e89686b0451414b2aa4d7a5ef592d0cc",
+      "saved-2": "28b7e281dad1095ed60b2180737f5120e0092bb18a1410f7a1148bb7d175b477",
+      "saved": "9c5fca90a6f1f407db950d29c4b2dccceedc826a81f9945c68934e77d915367d",
+      "skylight": "0cdc1833da5d657a5b47f04fa300a3b151a40c51835fcddd2030575fa99e411b",
+      "slot-2": "02a6be8136bcbe9961f9626e31642ba8b92d6b25df54493d5dba470d1646e2b7",
+      "zombie": "1a5840ab066dce62f6204fecd0865f5b0266e97e1cd52f061c9ef8655a109b29"
+    }
+  },
+  {
+    "id": "golden-sun-dark-dawn",
+    "title": "Golden Sun: Dark Dawn",
+    "system": "DS",
+    "sha256": "a8c19413b847ac73b2cddab76cf361944e56754594e3f938cda19812091ff8cf",
+    "status": "In-game",
+    "build": "0.6.0 in development",
+    "date": "2026-12-28",
+    "evidence": "Script: the intro, the first talk, walking, the map. A recording of 11 minutes gave the same pictures from power on and from a state in its middle.",
+    "limits": "The first minutes of play only. No battle or in-game save was reached. Sound was not checked.",
+    "pictures": {
+      "map": "950d8c4ed8493dee57df42fbbb81d4fa601691ad45c36bf80fcbbc2ca55aa130",
+      "story": "ffff434ebbaf1db80fa270deba5cd29eb0efd00fdcd97c3e796ef0aec797d679",
+      "title": "165c0e0334baef6b87c5bb75cf72303fed8492c7119dd06d0f6f61235c770dd3",
+      "walk": "3a7709418593922a7d26584d236a5f257a0deb42fef74818226f0f25c374ddbd"
+    }
+  },
+  {
+    "id": "golden-sun-lost-age",
+    "title": "Golden Sun: The Lost Age",
+    "system": "GBA",
+    "sha256": "4199d82f845edf3e2e92f3783bca00190b5bc102d7c8aa339b951de280b1e6cc",
+    "status": "In-game",
+    "build": "0.6.0 in development",
+    "date": "2026-12-28",
+    "evidence": "Script: new game, the first talk, walking in the lighthouse. Saving in the game, console off and on and Continue worked in a separate test.",
+    "limits": "The first rooms only. No battle was reached. Sound was not checked.",
+    "pictures": {
+      "story": "28307965cb06a94d79db247b077395e8a345577ef536fc39ef73878dbb6343f1",
+      "talk": "093c8e6f2c7937a53935111e15b3ffd0d96a875116bfc4fb1d5eadd97504ab24",
+      "walk": "9719e4a9916bf424e7b9730fb7aecb7e8e6ccba36f52ce5839b8ee02343114a2"
+    }
+  },
+  {
+    "id": "gta-advance",
+    "title": "Grand Theft Auto Advance",
+    "system": "GBA",
+    "sha256": "215c574d5afbda0aadbf89dc76b765cfaaeb35953eab63f7687d8bfe8a8e0f4d",
+    "status": "In-game",
+    "build": "0.6.0 in development",
+    "date": "2026-12-28",
+    "evidence": "Script: new game, on foot in the streets, a mission failed, the pause menu; also without a BIOS file, where it used to stay black. A recording of 48 minutes gave the same pictures from power on and from a state in its middle.",
+    "limits": "On foot only: no car was driven, no mission done and no save reached. Sound was not checked.",
+    "pictures": {
+      "mission-failed": "7d5794dc273943bcbf821137ebb0ab7fab8b9ca952fa6d4f25e1a99d2c7cc657",
+      "new-game": "a3c43f1c310241fffb572b6d065bebb25d63577dd4af2df53d7f2e9171351651",
+      "pause": "593f2736344fc1bd452d94854bd89a2fd302d478be5a7302acecbe6929eb468f",
+      "street": "d49796302eface9555a3c0d4c903f8df24dfdfbea8c0545267db2c75a3e6e834",
+      "walk": "73c4c7a7404d8544a06e5a2a80f8e8c118629f81ae99cf2013b3dbc2c8bec64e"
+    }
+  },
+  {
+    "id": "gta-chinatown-wars",
+    "title": "Grand Theft Auto: Chinatown Wars",
+    "system": "DS",
+    "sha256": "3c944ef4408e321aa0887855054d8b53c86a2e250c2e69cd46f38a162c45fad4",
+    "status": "In-game",
+    "build": "0.6.0 in development",
+    "date": "2026-12-28",
+    "evidence": "Script: new game, swimming to the shore, the next scene. A recording of 7 minutes gave the same pictures from power on and from a state in its middle.",
+    "limits": "Little more than the first swim. No driving, no mission and no save was reached. Sound was not checked.",
+    "pictures": {
+      "new-game": "3ad1f066bc8adf5fb62b7879d40975b0cebb94b7c07a7991134424948876ade7",
+      "pier": "ec5cfbcec81064a1e29ba127a6b93168db400f1d2637ec87075cd6ae2a0152cc",
+      "story": "d0b9044cdceab11274e679b07ed42792b3b2b7be9f36cd62eaa4f7e5ce636227",
+      "swim": "a4e73c189748dd07b581074c3593a26a8a559774de8dea898620d927ec6a6815"
+    }
+  },
+  {
+    "id": "kingdom-hearts-358-2-days",
+    "title": "Kingdom Hearts 358/2 Days (undub patch)",
+    "system": "DS",
+    "sha256": "c98b2492e8ef067fd1bffa3ec62266c0ee85f773846102c7774814e8e73feda5",
+    "status": "In-game",
+    "build": "0.6.0 in development",
+    "date": "2026-12-28",
+    "evidence": "Script: new game, walking and talking in the first room, the menu. A recording of 11 minutes gave the same pictures from power on and from a state in its middle.",
+    "limits": "The patched file, not the original. No mission or fight was reached. Sound was not checked.",
+    "pictures": {
+      "axel": "7f1613b08c090021c20ffbd9613491cdb19acde2c88fb7755bbe24476d9ed41d",
+      "menu": "c8a78d0c474742f977b594b37cfafdef1a5417ef1efd33a6d778652f656f70f2",
+      "talk": "3fbb80f015dbfbd26aa12625d96b2fe5d058979106849645fb5427c99af1289f",
+      "title": "5d0c10ffae65e7e8481ceba5f4960c8763524647f575d81c9ed19aa4ccea6e22",
+      "tutorial": "bd99913494c7442fa4a790caa6c5d371bb75afaa3491144162d2d1d1ed6d9931",
+      "walk": "097ab76a1812b964ae118d4ec86e040136681eea76d51d1da2c62251eef4705b"
+    }
+  },
+  {
+    "id": "lady-sia",
+    "title": "Lady Sia",
+    "system": "GBA",
+    "sha256": "e5621eacc61af62e6f1e838053936f1404df7e13b48ab53a9558c4f6700690d5",
+    "status": "In-game",
+    "build": "0.6.0 in development",
+    "date": "2026-12-28",
+    "evidence": "Script: the dungeon, the talk after it, the castle's wall. A recording of 48 minutes gave the same pictures from power on and from a state in its middle.",
+    "limits": "The first two areas only. No in-game save was reached. Sound was not checked.",
+    "pictures": {
+      "castle": "a4acc9ffc406d280405693fd0730948abbe12366fcd73447a0beb92c8407ea44",
+      "dungeon": "118a2797d6625a1c803f528d28ee0bcc625032027401790f865253486fc778a8",
+      "story": "827d04c928154f698630d89f6b00faaec9e91687a9e1516cee98c786a7f76944"
+    }
+  },
+  {
+    "id": "madden-nfl-07",
+    "title": "Madden NFL 07",
+    "system": "GBA",
+    "sha256": "c2b1cb5acda7b2afbacc982ecd2ed41c462a220133c9f994f19c0762c360aaee",
+    "status": "In-game",
+    "build": "0.6.0 in development",
+    "date": "2026-12-28",
+    "evidence": "Script: kickoff and return, choosing plays, a pass, an incomplete one, a run, a field goal, the next kickoff. By hand without a BIOS file: the same up to a field goal.",
+    "limits": "Part of the first quarter, on offence and defence; without a BIOS file up to a field goal. No whole game or save was reached. Sound was not checked.",
+    "pictures": {
+      "field-goal": "5bbc00c6f7cf35b8ca89455a8092a8bd58996df059f8aa4b5bf43590b2578dd4",
+      "formation": "e6ec36d9e4ff48b2f5aeceaa35b9a7950caee8344049199f3ce824454035b18a",
+      "incomplete": "f1577d563fd8b4cae4ab919c59702116bf570c579309a4eb259c368bae122e97",
+      "kickoff": "3ba1e4d6e84ca41a725e360c16972fbbea2d70462c3e14ce2e151346ba956d59",
+      "pass": "f73745d54d4f94eb04c9d21aea8706e3cf29289aaa0fe0a89b3024ef5c083c40",
+      "playcall": "74e3dec5c2fda6edaa61a698c84503e3a6c2a2dae456843ec74d4a6d7b438539",
+      "run": "21282923f2ab3e16fd96213629cd75006d07477e96db31ae310160d837df9f11",
+      "tackle": "eb6e6923677c7e27ea2d7282b4357c2c200c712e25d60be56246ea878d6556f9"
+    }
+  },
+  {
+    "id": "mario-kart-ds",
+    "title": "Mario Kart DS",
+    "system": "DS",
+    "sha256": "0ea8a91a0ae3e9db26337c25a6a8568f6737fa36c1e0761988c0fa0ecbf210ed",
+    "status": "In-game",
+    "build": "0.6.0 in development",
+    "date": "2026-12-28",
+    "evidence": "Script: Grand Prix, the first race, 3 laps, won. A recording of 48 minutes gave the same pictures from power on and from a state in its middle. It has 15 races on 4 tracks and the end of a cup. The cup's rank was still there after console off and on.",
+    "limits": "50cc and a few tracks only. Wireless and battle mode were not checked. Sound was not checked.",
+    "pictures": {
+      "cup": "f28be81aaffbfc7625050ac21e6f425c58868b2ff40e4809d7684708b9573a1b",
+      "finish": "4db4624d5ff9195b9933d48d07454553f074cf3ef0721eb5d648ee51c6357077",
+      "lap-2": "37fa6fce379043e474f48ba79379991c4aca79de10c0b4a168715717fbba2749",
+      "lap-3": "2a485235f9d3c6fb28000faa89994c60f191f69a181d9b61723641629143748c",
+      "race": "b1c381a7807b4208d188045ac3d6b20b721364b246d586958f1db76b9dee3e38"
+    }
+  },
+  {
+    "id": "mega-man-battle-network",
+    "title": "Mega Man Battle Network",
+    "system": "GBA",
+    "sha256": "0f1b800b023802b79fc29cc36fd38178723dc59152e536f4a8629e14d811982c",
+    "status": "In-game",
+    "build": "0.6.0 in development",
+    "date": "2026-12-28",
+    "evidence": "Script: new game, the house, the town, school. Saving in the game, console off and on and Continue worked in a separate test. A recording of 11 minutes gave the same pictures from power on and from a state in its middle.",
+    "limits": "No battle was reached. Sound was not checked.",
+    "pictures": {
+      "mother": "da6a293eee7aee4dd3387b84a0239ba85ff52b9faab91b620217aade3c91d490",
+      "room": "2f4e2032c1986049a7982863c957e256ad304efab3785d5bda7803ff34c47c63",
+      "school": "bb915e51697e5736650e5d903a76d19e8a04c7e4c685d33df534c4419ab65e49",
+      "title": "b34e0b190e96d916ca90c7c96130d82ed4f0c9e72fdc762024c499fd313e7186",
+      "town": "ca080b555bb0f8f719279ad03975d9e4bab30a0802d6d2ceaba64d535126aa93"
+    }
+  },
+  {
+    "id": "metroid-prime-hunters",
+    "title": "Metroid Prime Hunters",
+    "system": "DS",
+    "sha256": "faac3ac98be17375b90916a3c12b5a9b8c220165fbb485cf179033f90839f97e",
+    "status": "In-game",
+    "build": "0.6.0 in development",
+    "date": "2026-12-28",
+    "evidence": "Script: new game, the scan visor, walking, turning with the pen. A recording of 49 minutes gave the same pictures from power on and from a state in its middle. It walks and shoots through the first area.",
+    "limits": "The first area only. No enemy was seen in the pictures and no save point was reached. Wireless was not checked. Sound was not checked.",
+    "pictures": {
+      "landed": "a6ccb9ccd2be6d5c3ba602e4f526a188019d7ef9318963b5567fe79ee5490155",
+      "scan-visor": "0133f998590d8c9527e00e161e3e35abcd70b1af56bda14c04d8941045be568b",
+      "turn": "81aedc1bf7b55907b5383e7d0345af7d36b7cc07767d8b44c174ce3b18faf916",
+      "walk": "d2220a234f628e607a1554d132731d63b5654caa7c6f61fbbd21779a9fb4debe"
+    }
+  },
+  {
+    "id": "phoenix-wright",
+    "title": "Phoenix Wright: Ace Attorney",
+    "system": "DS",
+    "sha256": "09a1156aea4e79d6a3f8ba4f717bdb224708500a869a76e8ce01cb89a840c4bd",
+    "status": "In-game",
+    "build": "0.6.0 in development",
+    "date": "2026-12-28",
+    "evidence": "Script: new game in Italian, the lobby, the first question in court answered. A recording of 12 minutes gave the same pictures from power on and from a state in its middle.",
+    "limits": "The start of the first case only. Presenting evidence, the microphone and saving were not checked. Sound was not checked.",
+    "pictures": {
+      "answer": "e5abba079ab5e2163c7f016bbba530d69bf3c02e6bd3ca02bfb944cb870baa74",
+      "court": "7f83bf132d2d0fb283538a7ed9c51c7f6c573a95d6399272eadf40e3bf0410e1",
+      "lobby": "cb945c3f1390b0a297ac0d1323de8af531ec20899d3c03ca08bcb9f92e7c4d1b",
+      "question": "0b094b69fabac42f618765f42179c4d99e39d299ab7542c00937f4bf5082edf1",
+      "title": "a927241268437f0df3e1f1b541e90eb0dc9a0fe457d4bb32ac3a86be5680666f"
+    }
+  },
+  {
+    "id": "the-world-ends-with-you",
+    "title": "The World Ends with You (undub patch)",
+    "system": "DS",
+    "sha256": "ba73c713cb357df9aba3df1b65c589f19c5fcd1957fbdb9c2778b1ab4fe18b7c",
+    "status": "In-game",
+    "build": "0.6.0 in development",
+    "date": "2026-12-28",
+    "evidence": "Script: new game, walking at Scramble Crossing, the start of the first battle. A recording of 15 minutes gave the same pictures from power on and from a state in its middle. It wins the first battle with a pin and walks on.",
+    "limits": "The patched file, not the original. No in-game save was reached. Sound was not checked.",
+    "pictures": {
+      "battle": "7cdba43307218a1daf8f7850ab743a67b32f837283609d642566013de30e1898",
+      "crossing": "fa9fa277e1384a243c8304bf9fded0ef5d7f0536697fdd7de6bc90cd78683491",
+      "title": "c329cde6812e11da3c0c70e9d281d82baffd7d0ef4fb5654c47d2c283af455f0"
+    }
+  },
+  {
+    "id": "v-rally-3",
+    "title": "V-Rally 3",
+    "system": "GBA",
+    "sha256": "5818fa74fdcacf39b53a1acea99432c4362979dd656c8153fd9861094aca51f7",
+    "status": "In-game",
+    "build": "0.6.0 in development",
+    "date": "2026-12-28",
+    "evidence": "Script: a new career, a contract, most of the first stage. A recording of 49 minutes gave the same pictures from power on and from a state in its middle. It finishes a whole rally of stages with its ranking.",
+    "limits": "One car and team. No in-game save was checked. Sound was not checked.",
+    "pictures": {
+      "contract": "8cc497b3906d6c5c821848e320db5c44a125fc55d4d57164b216a4e3a5b240e7",
+      "corner": "78cfe9789f51ac2126cbc3fbf0dc2d33835bca7cad75674d38e549f3f6c7965b",
+      "far": "8bbe80e4b3be6cc89a182da61bad5752474f6aa347ce28a548b6b3493e0e8ca2",
+      "stage": "b8df2022acc27efdadf7eed4b21490b2d7d13ed30cd3f5ffec541893aca740cb"
+    }
+  },
+  {
+    "id": "warioware-twisted",
+    "title": "WarioWare: Twisted! (gyro patch)",
+    "system": "GBA",
+    "sha256": "cefe4edb5322375e3bd83f8a494e7d8108e4e5bcc30ea05e1886833dd6e55292",
+    "status": "In-game",
+    "build": "0.6.0 in development",
+    "date": "2026-12-28",
+    "evidence": "Script: new game, a first microgame, turned with left and right.",
+    "limits": "Only with the patch that puts the gyro sensor on buttons. The patched game does not react to the gyro emuGBDS now has, and the original was not at hand. Three microgames. Rumble was not checked. Sound was not checked.",
+    "pictures": {
+      "back": "0542d229d907b002dfa795ead7f92805b0556d5a058d7af54c7272ea645a8703",
+      "garage": "88e3b4d3894bb328f4298ec63c033631ccebf95d941b6675b8d276fbd83c6c7a",
+      "left": "f34d5ca176877cd33ddc7ab807bc8cbb591251086890e3ac8d786489916041d8",
+      "right": "d272ab08bae4865322fc7a77b6df8102d28aa7d4c7b09955092db9811a5e8fe8"
+    }
+  },
+  {
+    "id": "zelda-phantom-hourglass",
+    "title": "The Legend of Zelda: Phantom Hourglass",
+    "system": "DS",
+    "sha256": "2dd43288c1b7b428cbd09d9a74464b9a46fe0239eaed82849369f261678011f7",
+    "status": "In-game",
+    "build": "0.6.0 in development",
+    "date": "2026-12-28",
+    "evidence": "Script: a new file with a name, the story, walking on Mercay Island with the pen. A recording of 58 minutes gave the same pictures from power on and from a state in its middle. Saving in the game, console off and on and Continue worked in a separate test.",
+    "limits": "The first island only, and its story was not gone on with. The microphone was not checked. Sound was not checked.",
+    "pictures": {
+      "files": "b62d0f4d1a42b882505ab44fc9213d0bec88cb868444e09e5245d8d830694f4f",
+      "grass": "a2b66745bea27ce0d785f48498476263a73b703b089cb8205c8b70a156a9eeba",
+      "map": "031dc92adb297a95cd754bc8bbb544d2ce022634e4d3673a4421647f63f724da",
+      "name": "e392df60e41ab8dfc5478980cfe0e4b2b79346289d57e775065788938f786aeb",
+      "story": "db1a748914f9eb2b7263b3e1def4a07d3e74d71205a236d2def228c210956b66"
     }
   },
   {

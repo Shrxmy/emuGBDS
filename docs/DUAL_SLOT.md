@@ -22,14 +22,17 @@ File > Cartridge slots. How it behaves:
 | Real DS menu with a card and a cartridge, only a cartridge, and nothing | headless script | the menu shows the right entries |
 | Real DS menu to Pokemon Emerald (with Shadow Dragon in Slot-1) and to Fire Emblem | headless script | both reach their intros; Fire Emblem writes the same save as when opened directly |
 | Pokemon Black with Emerald in Slot-2, Shadow Dragon with Fire Emblem | their scripts in `tests/gameplay` | every picture as without a cartridge, GBA save unchanged |
+| Pal Park: Pokemon Platinum with Emerald in Slot-2 | headless script; the games' own saves, edited to skip the story (see below) | six Pokemon move, are caught, and are in the PC after a restart; Emerald loads its save without them |
+
+Pal Park opens after Platinum's main story, and no save that far was at hand. Two new saves were edited: in Platinum the
+National Pokedex, one Pokemon and a start inside Pal Park; in Emerald six Pokemon in the first box. From the "Migrate
+from Emerald" menu on, everything was done by the two unchanged games.
 
 ## Not Tested
 
-- **Pal Park** needs Pokemon Diamond, Pearl, Platinum, HeartGold or SoulSilver. None was at hand.
+- **Pal Park with a save played that far**, with other pairs of games, and the one-day wait before a second migration.
 - **Cartridge bonuses** (dual-slot encounters and the like): none of the DS games at hand is known to have one. The runs
   above only show that a cartridge does no harm.
-- What stands in for both is a small test ROM that writes to the cartridge's SRAM and finds it in the right `.sav`.
-  FLASH saves, which the GBA Pokemon games have, share the GBA core's code but were not used by a DS game.
 - EEPROM saves are not visible to DS games here, and rumble, Memory Expansion and other Slot-2 devices do not exist.
 - The real firmware inside the app's window, sound across the switch, and a second window with the same pair.
 

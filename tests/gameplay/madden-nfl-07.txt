@@ -1,0 +1,78 @@
+# Kickoff and return, then choosing plays and playing them: a pass, an incomplete one, a run, a field goal, the next kickoff.
+751-754 a
+917-920 start
+1083-1086 a
+1249-1252 start
+1415-1418 a
+1581-1584 start
+1747-1750 a
+1913-1916 start
+2079-2082 a
+2245-2248 start
+2411-2414 a
+2577-2580 start
+2743-2746 a
+2909-2912 start
+3075-3078 a
+3241-3244 start
+3457-3460 a
+3573-3576 a
+3689-3692 a
+3805-3808 a
+3921-3924 a
+4037-4040 a
+4153-4156 a
+4229-4232 a
+4305-4308 a
+4381-4500 up
+4501-4620 right up
+4821-4824 a
+4937-4940 a
+5450 shot playcall
+5520+4 a
+5820+4 a
+6000+4 a
+6000 shot formation
+6080-6280 up right
+6220+4 a
+6670 shot pass
+7020+4 a
+7320+4 a
+7500+4 a
+7580-7780 up right
+7720+4 a
+8520+4 a
+8600 shot incomplete
+8820+4 a
+9000+4 a
+9080-9280 up right
+9220+4 a
+10000 shot run
+10020+4 a
+10320+4 a
+10500+4 a
+10580-10780 up right
+10720+4 a
+11520+4 a
+11820+4 a
+12000+4 a
+12080-12280 up right
+12220+4 a
+12600 shot field-goal
+13020+4 a
+13320+4 a
+13500+4 a
+13580-13780 up right
+13720+4 a
+13800 shot kickoff
+14520+4 a
+14820+4 a
+15000+4 a
+15080-15280 up right
+15220+4 a
+16020+4 a
+16200 shot tackle
+16320+4 a
+16500+4 a
+16580-16780 up right
+16720+4 a

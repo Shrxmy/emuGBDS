@@ -7,54 +7,54 @@
 700 a
 900-1100/60 start
 1160 a
-1220-5400/40 a
+1220-5440/40 a
 2100 shot story
-5700-5820/30 left     # the marked tile
-5800 save map
-5880 shot move
-5900 a
-6000-7560/60 a
-7620+4 left           # beside the bandit
-7680-8700/60 a
-8100 shot attack
-8280 shot battle
-8640 shot battle-end
-9000 shot after
-9480-10000/60 a
-10260-11160/60 a
-11240+4 left          # the marked tile
-11260+4 left
-11280+4 up
-11300+4 up
-11320+4 up
-11360 a
-11540-12120/60 a
-12240+4 down          # the vulnerary
-12300 a
-12360 shot vulnerary
-12400 a
-12720-13260/60 a
-13340+4 left          # below the bandit at the gate
-13360+4 left
-13380+4 up
-13420 a
-13560-18600/60 a
-18700+4 up            # the gate
-18740 a
-18820 shot seize
+5820-5940/30 left     # the marked tile
+5920 save map
+6000 shot move
+6020 a
+6120-7680/60 a
+7740+4 left           # beside the bandit
+7800-8820/60 a
+8220 shot attack
+8400 shot battle
+8760 shot battle-end
+9600 shot after
+9600-10120/60 a
+10380-11280/60 a
+11360+4 left          # the marked tile
+11380+4 left
+11400+4 up
+11420+4 up
+11440+4 up
+11480 a
+11660-12240/60 a
+12360+4 down          # the vulnerary
+12420 a
+12480 shot vulnerary
+12520 a
+12840-13380/60 a
+13460+4 left          # below the bandit at the gate
+13480+4 left
+13500+4 up
+13540 a
+13680-18720/60 a
+18820+4 up            # the gate
 18860 a
-18920-24240/60 a
-24000 shot save
-24400 reset
-24700-24940/60 start
-25000 a
-25080 shot continue
-25140-28360/60 a
-28400 shot chapter-1
+18940 shot seize
+18980 a
+19040-24360/60 a
+24120 shot save
+24520 reset
+24820-25060/60 start
+25120 a
+25200 shot continue
+25260-28480/60 a
+28520 shot chapter-1
 # for --soak: talk on
-28400 loop 800
-28400-29190/60 a
-28410+30 left
-28610+30 down
-28810+30 right
-29010+30 up
+28520 loop 800
+28520-29310/60 a
+28530+30 left
+28730+30 down
+28930+30 right
+29130+30 up
