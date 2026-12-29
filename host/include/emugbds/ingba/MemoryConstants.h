@@ -27,7 +27,8 @@ inline constexpr uint32_t kSaveBase = 0x0E000000u;
 inline constexpr uint32_t kSaveEnd = 0x10000000u; // SRAM/FLASH mirrors fill E000000h-FFFFFFFh
 
 inline constexpr uint32_t kHleMusicPlayerAddress = 0x310u; // there too: what SWI 2Ah hands out
-inline constexpr uint32_t kHleCallAddress = 0x154u; // in the built-in BIOS: runs a call that takes time
+inline constexpr uint32_t kHleCallAddress = 0x400u; // in the built-in BIOS: runs a call that takes time, up to 3 cycles less if entered later
+inline constexpr uint32_t kHleHaltAddress = 0x4A0u; // the same for the calls that write HALTCNT
 inline constexpr uint32_t kHleIntrWaitAddress = 0x320u; // and this one waits for an interrupt
 inline constexpr size_t kBiosSize = 0x00004000u;
 inline constexpr const char* kNeedsBiosFile = "this state was saved inside the GBA BIOS and needs the same BIOS file. "
@@ -39,6 +40,7 @@ inline constexpr size_t kIoSize = 0x00000400u;
 inline constexpr uint32_t kKeyInputAddress = 0x04000130u;
 inline constexpr uint32_t kKeyCntAddress = 0x04000132u;
 inline constexpr uint32_t kRcntAddress = 0x04000134u;
+inline constexpr uint32_t kSioCntAddress = 0x04000128u;
 inline constexpr uint32_t kInterruptEnableAddress = 0x04000200u;
 inline constexpr uint32_t kInterruptFlagAddress = 0x04000202u;
 inline constexpr uint32_t kWaitCntAddress = 0x04000204u;

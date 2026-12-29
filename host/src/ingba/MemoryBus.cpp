@@ -100,8 +100,8 @@ std::vector<uint8_t> HleBiosImage() {
             address += 4u;
         }
     };
-    // Core::RunInBios comes here in supervisor mode with r11, r12 and r14 on the stack, and in r12 what to do.
-    code(kHleCallAddress, {
+    // Older save states may be in here; calls begin at kHleCallAddress now. The way out is still this one.
+    code(0x154u, {
         0xE14FB000u, // mrs    r11,spsr
         0xE92D0800u, // stmfd  r13!,{r11}
         0xE20BB080u, // and    r11,r11,80h
@@ -181,7 +181,7 @@ std::vector<uint8_t> HleBiosImage() {
         0x1AFFFFFDu, // bne    wait
         0xE12FFF1Eu, // bx     r14
     });
-    // How long a console's BIOS takes to get to the first word of a copy, longer than ours.
+    // For those older states too: about how long a console's BIOS takes to get to the first word of a copy.
     code(0x2F4u, {
         0xE35C0000u, // cmp    r12,0
         0xCAFFFFC0u, // bgt    200h
@@ -219,6 +219,51 @@ std::vector<uint8_t> HleBiosImage() {
         0x114C20B8u, // strneh r2,[r12,-8h]
         0xE3A02001u, // mov    r2,1
         0xE5CC2208u, // strb   r2,[r12,208h]
+        0xE12FFF1Eu, // bx     r14
+    });
+    // Core::RunInBios comes here in supervisor mode with r11, r12 and r14 on the stack, and in r12 what to do. For a copy,
+    // r3 is how long to wait first.
+    code(kHleCallAddress, {
+        0xE1A00000u, // nop
+        0xE1A00000u, // nop
+        0xE1A00000u, // nop
+        0xE55EB002u, // ldrb   r11,[r14,-2]     ; a console gets the number of the call here, faster from IWRAM than from ROM
+        0xE14FB000u, // mrs    r11,spsr
+        0xE92D0800u, // stmfd  r13!,{r11}
+        0xE20BB080u, // and    r11,r11,80h
+        0xE38BB01Fu, // orr    r11,r11,1Fh
+        0xE121F00Bu, // msr    cpsr_c,r11       ; system mode, interrupts as the caller had them
+        0xE92D4004u, // stmfd  r13!,{r2,r14}
+        0xE3A0EF5Cu, // mov    r14,170h
+        0xE35C0000u, // cmp    r12,0
+        0xCAFFFF72u, // bgt    200h
+        0x03A0ED12u, // moveq  r14,480h
+        0xE2533001u, // subs   r3,r3,1
+        0x1AFFFFFDu, // bne    .-4
+        0xEAFFFF6Eu, // b      200h
+    });
+    code(0x480u, { // a console's CpuSet takes 11 cycles longer after the last unit (nba-emu's hw-test haltcnt)
+        0xE3A0C002u, // mov    r12,2
+        0xE25CC001u, // subs   r12,r12,1
+        0x1AFFFFFDu, // bne    .-4
+        0xE1A00000u, // nop
+        0xEAFFFF36u, // b      170h
+    });
+    code(kHleHaltAddress, { // r12 is what to write
+        0xE55EB002u, // ldrb   r11,[r14,-2]
+        0xE14FB000u, // mrs    r11,spsr
+        0xE92D0800u, // stmfd  r13!,{r11}
+        0xE20BB080u, // and    r11,r11,80h
+        0xE38BB01Fu, // orr    r11,r11,1Fh
+        0xE121F00Bu, // msr    cpsr_c,r11
+        0xE92D4004u, // stmfd  r13!,{r2,r14}
+        0xE3A0EF5Cu, // mov    r14,170h
+        0xE3A0B004u, // mov    r11,4            ; a console takes 18 cycles longer to get here
+        0xE25BB001u, // subs   r11,r11,1
+        0x1AFFFFFDu, // bne    .-4
+        0xEAFFFFFFu, // b      .+4
+        0xE3A0B301u, // mov    r11,4000000h
+        0xE5CBC301u, // strb   r12,[r11,301h]
         0xE12FFF1Eu, // bx     r14
     });
     return image;
@@ -608,8 +653,7 @@ uint8_t MemoryBus::Read8Slow(uint32_t address) const {
     case 0x04u: {
         const uint32_t offset = address - kIoBase;
         const uint32_t word = (offset >> 2u) * 2u;
-        if (offset >= kIoSize ||
-            ((kIoReadMask[word] | kIoReadMask[word + 1u]) == 0u && word * 2u != kMosaicAddress - kIoBase)) {
+        if (offset >= kIoSize || (kIoReadMask[word] | kIoReadMask[word + 1u]) == 0u) {
             return static_cast<uint8_t>(OpenBus() >> ((address & 3u) * 8u)); // nothing readable in the whole word
         }
         const uint8_t read_mask = static_cast<uint8_t>(kIoReadMask[offset >> 1u] >> ((offset & 1u) * 8u));

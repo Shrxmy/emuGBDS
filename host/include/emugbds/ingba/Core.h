@@ -18,7 +18,7 @@ namespace emugbds::ingba {
 
 // How long BIOS calls take was measured on a BIOS file, with timers 0 and 1 around an SWI in ROM. The way into the built-in
 // BIOS and back takes this much of it.
-inline constexpr uint32_t kCallCycles = 56u;
+inline constexpr uint32_t kCallCycles = 59u;
 
 class Core final : public arm::ICpuHost {
 public:
@@ -90,12 +90,12 @@ public:
 
 private:
     bool HandleSoftwareInterrupt(uint8_t swi_imm, std::string& error);
-    // Goes on in the built-in BIOS (HleBiosImage). At kHleCallAddress `what` is one of these, or how long to wait there,
-    // in kWaitCycles.
+    // Goes on in the built-in BIOS (HleBiosImage). At kHleCallAddress `what` is one of these, or how often to go round the
+    // loop that waits there. RunTimed works that out from the cycles a call takes beyond kCallCycles.
     void RunInBios(uint32_t what, uint32_t next_pc, uint32_t address);
     static constexpr uint32_t kCpuSet = 0u;
     static constexpr uint32_t kCpuFastSet = 0x80000000u;
-    static constexpr uint32_t kWaitCycles = 4u; // of its loop, as ArmCpu counts them
+    void RunTimed(uint32_t cycles, uint32_t next_pc);
     void SoftReset() noexcept;
     void RegisterRamReset(uint32_t reset_flags);
     bool ExecuteBgAffineSet();

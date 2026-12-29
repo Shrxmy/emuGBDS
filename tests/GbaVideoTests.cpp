@@ -570,13 +570,14 @@ void TestIngbaAffineAndMosaic(TestContext& t) {
 // end where the H-Blank flag rises, 4 cycles per pixel).
 void TestIngbaRegistersChangeWithinScanline(TestContext& t) {
     // In line 80, `first` nops after its start: stores a, then b `gap` nops later; line 200 restores.
+    // The BIOS takes 28 cycles to come back from Halt, as long as 7 of them.
     const auto render = [&](const char* name, std::vector<TimedStore> setup, uint32_t address, uint16_t a, uint16_t b, uint16_t restore,
                             uint16_t first, uint16_t gap) {
         setup.push_back({kNow, 0x04000204u, 0x0317u}); // no cartridge prefetch: 4 cycles for each opcode in a row
         setup.push_back({kNow, 0x04000200u, 0x0004u}); // IE: VCOUNT match in line 80; IME stays off, so it only ends HALT
         setup.push_back({kNow, 0x04000004u, 0x5020u});
         return RenderTimedStores(t, name, setup, {{200u, address, restore}, {kNow, 0x04000202u, 0xFFFFu}, {kHalt, 0u, 0u},
-            {kNops, 0u, first}, {kNow, address, a}, {kNops, 0u, gap}, {kNow, address, b}});
+            {kNops, 0u, static_cast<uint16_t>(first - 7u)}, {kNow, address, a}, {kNops, 0u, gap}, {kNow, address, b}});
     };
     const auto row = [](const std::vector<uint32_t>& pixels, uint32_t y, uint32_t color) { // first pixel and count of a colour
         const auto begin = pixels.begin() + y * 240u;
@@ -696,7 +697,7 @@ void TestIngbaOpenBus(TestContext& t) {
     read(3u, 0x040000B0u, kLdr);  // DMA0SAD, write-only
     read(4u, 0x04000010u, kLdrh); // BG0HOFS, write-only
     read(5u, 0x040000B8u, kLdr);  // DMA0CNT: the write-only count reads zero beside its control half
-    read(6u, 0x0400004Cu, kLdr);  // MOSAIC reads zero
+    read(6u, 0x0400004Cu, kLdr);  // MOSAIC, write-only (mGBA's test suite has it from a console)
     read(7u, 0x04000400u, kLdr);  // past the I/O registers
     WriteWordLe(rom, pc, 0xE1A00000u);
     WriteWordLe(rom, pc + 4u, EncodeBranchRelativeWords(-2));
@@ -714,7 +715,7 @@ void TestIngbaOpenBus(TestContext& t) {
     t.Expect(r[3] == word(0x1Cu + 8u), "ingba write-only I/O words read the prefetched opcode");
     t.Expect(r[4] == (word(0x24u + 8u) & 0xFFFFu), "ingba write-only halfwords read half the prefetched opcode");
     t.Expect(r[5] == 0u, "ingba a write-only half beside a readable one reads zero");
-    t.Expect(r[6] == 0u, "ingba MOSAIC reads zero");
+    t.Expect(r[6] == word(0x34u + 8u), "ingba MOSAIC reads the prefetched opcode");
     t.Expect(r[7] == word(0x3Cu + 8u), "ingba I/O past 4000400h reads the prefetched opcode");
 
     // Thumb: ROM repeats [$+4]; IWRAM pairs [$+4] with [$+2] by alignment.
@@ -829,19 +830,21 @@ void TestIngbaHleMathTiming(TestContext& t) {
         t.Expect(core->cpu().r[0] == expected, "math SWI returns its result");
         return core->cpu().r[4];
     };
-    // What the same calls took on a BIOS file. Sqrt does not simply grow with its argument.
+    // What the same calls took on a BIOS file, to the cycle. Sqrt does not simply grow with its argument.
     const auto takes = [&](uint32_t swi, uint32_t x, uint32_t y, uint32_t result, int32_t cycles) {
         const auto measured = static_cast<int32_t>(measure(swi, x, y, result));
-        t.Expect(std::abs(measured - cycles) <= 6, "SWI " + std::to_string(swi) + " of " + std::to_string(x) + " took " +
+        t.Expect(measured == cycles, "SWI " + std::to_string(swi) + " of " + std::to_string(x) + " took " +
             std::to_string(measured) + " cycles instead of " + std::to_string(cycles));
     };
-    takes(6u, 7u, 7u, 1u, 87);
-    takes(6u, 1000000u, 7u, 142857u, 308);
-    takes(7u, 7u, 1000000u, 142857u, 311);
-    takes(8u, 0u, 0u, 0u, 116);
-    takes(8u, 1u, 0u, 1u, 97);
-    takes(8u, 1000000u, 0u, 1000u, 410);
-    takes(8u, 0xFFFFFFFFu, 0u, 0xFFFFu, 615);
+    takes(6u, 7u, 7u, 1u, 86);
+    takes(6u, 1000000u, 7u, 142857u, 307);
+    takes(7u, 7u, 1000000u, 142857u, 310);
+    takes(8u, 0u, 0u, 0u, 115);
+    takes(8u, 1u, 0u, 1u, 96);
+    takes(8u, 1000000u, 0u, 1000u, 409);
+    takes(8u, 0xFFFFFFFFu, 0u, 0xFFFFu, 614);
+    takes(6u, 10u, 5u, 2u, 94); // exact, and the quotient a power of two: it stops early
+    takes(9u, 0x2000u, 0u, 0x12E4u, 117);
     t.Expect(measure(9u, 0u, 0u, 0u) > 80u, "ArcTan polynomial takes time");
     const auto axis = measure(10u, 0u, 7u, 0x4000u);
     t.Expect(axis > 60u && measure(10u, 7u, 7u, 0x2000u) > axis + 180u, "ArcTan2 axis shortcut");

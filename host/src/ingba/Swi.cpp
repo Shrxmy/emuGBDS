@@ -30,11 +30,12 @@ std::array<int16_t, 4u> AffineMatrix(int32_t scale_x, int32_t scale_y, uint16_t 
         static_cast<int16_t>((scale_y * sine) >> 14), static_cast<int16_t>((scale_y * cosine) >> 14)};
 }
 
-uint32_t DivisionWait(uint32_t quotient) noexcept {
-    uint32_t cycles = 87u - kCallCycles;
-    while (quotient > 1u) {
-        cycles += 13u;
-        quotient >>= 1u;
+// The times of the arithmetic calls are exact: measured on a BIOS file for some hundred values, with the caller in ROM.
+uint32_t DivisionWait(uint64_t numerator, uint64_t denominator) noexcept {
+    uint32_t cycles = 86u - kCallCycles;
+    while (denominator <= numerator / 2u) { // it lines the two up and then goes back bit by bit
+        cycles += denominator == numerator / 2u ? 8u : 13u;
+        denominator *= 2u;
     }
     return cycles;
 }
@@ -43,9 +44,9 @@ uint32_t DivisionWait(uint32_t quotient) noexcept {
 // why the time jumps around with the value. All 72 values measured (1 to FFFFFFFFh) come out to the cycle.
 uint32_t SquareRootWait(uint32_t value) noexcept {
     if (value == 0u) {
-        return 116u - kCallCycles;
+        return 115u - kCallCycles;
     }
-    uint32_t cycles = 78u - kCallCycles;
+    uint32_t cycles = 77u - kCallCycles;
     uint32_t guess = 1u;
     while (guess < value / guess) { // powers of two, so this is a shift
         guess *= 2u;
@@ -72,39 +73,51 @@ struct ArcTanResult {
     uint32_t angle;
     uint32_t minus_square; // the BIOS leaves these two in r1 and r3
     uint32_t sum;
+    uint32_t cycles;
 };
 
 ArcTanResult ArcTan(uint32_t tangent) noexcept {
     const auto product = [](uint32_t a, uint32_t b) { return static_cast<int32_t>(a * b); };
     const uint32_t minus_square = 0u - static_cast<uint32_t>(product(tangent, tangent) >> 14);
     uint32_t sum = 0xA9u;
+    uint32_t cycles = 100u - kCallCycles + 2u * arm::ArmCpu::MultiplyCycles(tangent);
     for (const uint32_t coefficient : {0x390u, 0x91Cu, 0xFB6u, 0x16AAu, 0x2081u, 0x3651u, 0xA2F9u}) {
+        cycles += arm::ArmCpu::MultiplyCycles(sum);
         sum = static_cast<uint32_t>(product(sum, minus_square) >> 14) + coefficient;
     }
-    return {static_cast<uint32_t>(product(sum, tangent) >> 16), minus_square, sum};
+    return {static_cast<uint32_t>(product(sum, tangent) >> 16), minus_square, sum, cycles};
 }
 
 // SWI 0Ah: ArcTan of the smaller side over the larger one, from the nearest axis.
 // `r1` changes only where there is a polynomial to work out.
-uint32_t ArcTan2(int32_t x, int32_t y, uint32_t& r1) noexcept {
+uint32_t ArcTan2(int32_t x, int32_t y, uint32_t& r1, uint32_t& cycles) noexcept {
     if (y == 0) {
+        cycles = (x < 0 ? 93u : 90u) - kCallCycles;
         return x < 0 ? 0x8000u : 0u;
     }
     if (x == 0) {
+        cycles = (y < 0 ? 97u : 95u) - kCallCycles;
         return y < 0 ? 0xC000u : 0x4000u;
     }
-    const auto ratio = [&r1](int32_t a, int32_t b) {
+    const auto ratio = [&r1, &cycles](int32_t a, int32_t b) {
         const auto scaled = static_cast<int32_t>(static_cast<uint32_t>(a) << 14u); // 32 bits, as in the BIOS
         const ArcTanResult result = ArcTan(static_cast<uint32_t>(static_cast<int64_t>(scaled) / b));
         r1 = result.minus_square;
+        cycles = result.cycles + kCallCycles + DivisionWait(static_cast<uint64_t>(std::abs(static_cast<int64_t>(scaled))),
+            static_cast<uint64_t>(std::abs(static_cast<int64_t>(b)))) - 2u;
         return result.angle;
     };
     const int64_t width = std::abs(static_cast<int64_t>(x));
     const int64_t height = std::abs(static_cast<int64_t>(y));
+    uint32_t angle;
     if (width > height || (width == height && (x > 0 || y > 0))) {
-        return ratio(y, x) + (x < 0 ? 0x8000u : y < 0 ? 0x10000u : 0u); // yes, a tiny angle below 0 gives 10000h
+        angle = ratio(y, x) + (x < 0 ? 0x8000u : y < 0 ? 0x10000u : 0u); // yes, a tiny angle below 0 gives 10000h
+        cycles += x < 0 ? (y < 0 ? 5u : 3u) : (y < 0 ? 3u : 0u);
+    } else {
+        angle = (y < 0 ? 0xC000u : 0x4000u) - ratio(x, y);
+        cycles += x < 0 ? (y < 0 ? 3u : 4u) : (y < 0 ? 7u : 2u);
     }
-    return (y < 0 ? 0xC000u : 0x4000u) - ratio(x, y);
+    return angle;
 }
 
 // What a byte more takes in EWRAM than in IWRAM.
@@ -153,6 +166,11 @@ bool Core::OnSoftwareInterrupt(uint8_t swi_imm, uint32_t next_pc, bool from_thum
         return true;
     }
 
+    if (swi == 0x02u || swi == 0x03u || swi == 0x27u) { // Halt, Stop, CustomHalt
+        RunInBios(swi == 0x02u ? 0u : swi == 0x03u ? 0x80u : cpu_.state().r[2] & 0xFFu, next_pc, kHleHaltAddress);
+        return true;
+    }
+
     if (swi == 0x04u || swi == 0x05u) { // IntrWait, VBlankIntrWait
         if (swi == 0x05u) {
             cpu_.state().r[0] = 1u;
@@ -168,7 +186,12 @@ bool Core::OnSoftwareInterrupt(uint8_t swi_imm, uint32_t next_pc, bool from_thum
         const uint32_t source = cpu_.state().r[0];
         const uint32_t bytes = (cpu_.state().r[2] & 0x001FFFFFu) * 4u;
         if (bytes != 0u && (source & 0x0E000000u) != 0u && ((source + bytes) & 0x0E000000u) != 0u) { // the BIOS does not copy itself
-            RunInBios(swi == 0x0Bu ? kCpuSet : kCpuFastSet, next_pc, kHleCallAddress);
+            // What it takes to get to the first unit, beyond our own code.
+            const bool words = (cpu_.state().r[2] & (1u << 26u)) != 0u;
+            const bool fill = (cpu_.state().r[2] & (1u << 24u)) != 0u;
+            const uint32_t wait = swi == 0x0Cu ? (fill ? 28u : 27u) : 38u - (words ? 3u : 0u) - (fill ? 4u : 0u);
+            cpu_.state().r[3] = wait / 4u;
+            RunInBios(swi == 0x0Bu ? kCpuSet : kCpuFastSet, next_pc, kHleCallAddress + (3u - wait % 4u) * 4u);
             return true;
         }
     }
@@ -192,10 +215,16 @@ bool Core::OnSoftwareInterrupt(uint8_t swi_imm, uint32_t next_pc, bool from_thum
     arm::RecordPcFlowEvent("SWI.RETURN", old_pc, cpu_.state().r[15], static_cast<uint32_t>(swi_imm), cpu_.state().cpsr, cpu_.state().r[14], cpu_.state().r[13], frame_counter_);
     // Results are ready immediately. Spend the estimated time in the built-in
     // BIOS so timers and interrupts can run. VRAM contention is omitted.
-    if (handled && swi_cycles_ >= kWaitCycles) {
-        RunInBios((swi_cycles_ + kWaitCycles / 2u) / kWaitCycles, next_pc, kHleCallAddress);
+    if (handled && swi_cycles_ != 0u) {
+        RunTimed(swi_cycles_, next_pc);
     }
     return handled;
+}
+
+
+void Core::RunTimed(uint32_t cycles, uint32_t next_pc) {
+    // Its loop takes 4 cycles. The rest are no-ops.
+    RunInBios(std::max(cycles / 4u, 1u), next_pc, kHleCallAddress + (3u - cycles % 4u) * 4u);
 }
 
 
@@ -215,18 +244,9 @@ bool Core::HandleSoftwareInterrupt(uint8_t swi_imm, std::string& error) {
     case 0x01:
         RegisterRamReset(cpu_.state().r[0]);
         return true;
-    case 0x02: // Halt
-        bus_.RequestHalt(false);
-        return true;
-    case 0x03: // Stop
-        bus_.RequestHalt(true);
-        return true;
-    case 0x27: // CustomHalt
-        bus_.RequestHalt((cpu_.state().r[2] & 0x80u) != 0u);
-        return true;
     case 0x09: {
-        swi_cycles_ = 118u - kCallCycles; // 116 to 125
         const ArcTanResult result = ArcTan(cpu_.state().r[0]);
+        swi_cycles_ = result.cycles;
         cpu_.state().r[0] = result.angle;
         cpu_.state().r[1] = result.minus_square;
         cpu_.state().r[3] = result.sum;
@@ -235,12 +255,7 @@ bool Core::HandleSoftwareInterrupt(uint8_t swi_imm, std::string& error) {
     case 0x0A: {
         const auto x = static_cast<int32_t>(cpu_.state().r[0]);
         const auto y = static_cast<int32_t>(cpu_.state().r[1]);
-        const int64_t a = std::abs(static_cast<int64_t>(x));
-        const int64_t b = std::abs(static_cast<int64_t>(y));
-        // Axis-aligned vectors skip the fixed-point division and polynomial.
-        swi_cycles_ = a == 0 || b == 0 ? 91u - kCallCycles : 105u + DivisionWait(
-            static_cast<uint32_t>(a < b ? (a << 14) / b : (b << 14) / a));
-        cpu_.state().r[0] = ArcTan2(x, y, cpu_.state().r[1]);
+        cpu_.state().r[0] = ArcTan2(x, y, cpu_.state().r[1], swi_cycles_);
         cpu_.state().r[3] = 0x170u; // where its last division returned to
         return true;
     }
@@ -312,7 +327,7 @@ bool Core::HandleSoftwareInterrupt(uint8_t swi_imm, std::string& error) {
         const int64_t denominator = static_cast<int32_t>(cpu_.state().r[reversed ? 0 : 1]);
         swi_cycles_ = reversed ? 3u : 0u;
         if (denominator == 0) {
-            swi_cycles_ += DivisionWait(0u);
+            swi_cycles_ += DivisionWait(0u, 1u);
             cpu_.state().r[0] = numerator < 0 ? 0xFFFFFFFFu : 1u; // for -1, 0 and 1; a console hangs with the others
             cpu_.state().r[1] = static_cast<uint32_t>(numerator);
             cpu_.state().r[3] = 1u;
@@ -324,7 +339,7 @@ bool Core::HandleSoftwareInterrupt(uint8_t swi_imm, std::string& error) {
         cpu_.state().r[1] = static_cast<uint32_t>(remainder);
         const int64_t abs_quotient = quotient < 0 ? -quotient : quotient;
         cpu_.state().r[3] = static_cast<uint32_t>(abs_quotient);
-        swi_cycles_ += DivisionWait(cpu_.state().r[3]);
+        swi_cycles_ += DivisionWait(static_cast<uint64_t>(std::abs(numerator)), static_cast<uint64_t>(std::abs(denominator)));
         return true;
     }
     case 0x08: { // Sqrt
