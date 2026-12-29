@@ -39,6 +39,8 @@ GBA accuracy
   cycle. A square root of a large number was up to 715 cycles off.
 - The serial port reads as it does on a console with nothing plugged in, and a transfer with the GBA's own clock ends and gives its
   interrupt. It never did, and a program could wait for it forever.
+- DMA started by H-Blank begins one cycle later, and BG2X/BG2Y written during a line are taken over one cycle later, as in
+  nba-emu's and mGBA's hardware tests.
 - Multiplications leave the carry flag that an ARM7 does, and MOSAIC reads as the write-only register it is.
 - Sound samples get the FIFO byte of their exact time. Channel 1's sweep and the noise channel's highest shifts
   follow the hardware.
@@ -73,6 +75,7 @@ DS accuracy
 - The console's clock can be set, in the DS menu or by a game. It is kept in a small `.rtc` file beside the firmware.
 - The cartridge's save chip shows that it is busy for as long as a write takes, and ignores other commands until then.
 - The clock's alarms work, as do its interrupts every minute or up to 32,768 times a second. An alarm wakes a sleeping console.
+  A console reset keeps them, as the clock's battery does.
 - Waiting for the cartridge costs the PC much less: about 40% less work while The World Ends with You loads.
 - DMA at the start of the display, windows that reach into V-Blank, VRAM banks mapped over each other, touch pressure and the
   microphone's gain follow the hardware.
@@ -97,6 +100,8 @@ App
   automatic download (off) and a switch to turn it all off. Installation requires approval and waits until the game closes.
   GitHub sees your IP address when checking for updates. The app sends no gameplay or diagnostic reports.
 - When Windows wakes the emulator late between two frames, the game and its sound go on. That used to leave a gap in the sound.
+  They also go on while Windows is slow to answer the look-up of its theme and scale, once a second.
+- On Windows 11, a minimized or covered game with no sound device keeps its full speed. It ran at about 54 frames a second.
 - F1 opens the CPU / IO panel, where the optional performance monitor shows CPU, memory and battery readings.
   Tools > Memory viewer lets you inspect GBA and DS memory without changing it.
 - An update is signed by the project and checked before it replaces only the program's own files. If that is interrupted or

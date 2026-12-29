@@ -53,12 +53,15 @@ settable cartridge clocks, the BIOS sound driver, and gyro and tilt sensors.
 Still missing or simplified:
 - Palette, OAM and VRAM writes within a line show from the next register write or line on. Backgrounds and
   objects are not fetched ahead of the pixel, as the hardware does; only the waits of the CPU and DMA for them are counted.
-- A few cycles against nba-emu's hardware tests: V-Blank and H-Blank interrupts and DMA started from them are 1 cycle off in some
-  cases, a copy or timer read right after HALT 1-2, and DMA3 over a 128 KiB cartridge boundary 3.
-- mGBA's test suite passes with and without a BIOS file, but for its 7 values of "DMA prefetch" and "H-blank bit start". Why the
-  first (10002B1Ch, not 10002A94h) differs is not known. For the second the suite's downloadable ROM cannot give its own reference
-  values: its loops go round every 8 cycles, and 87h is not on that grid. They must be from another build of it. The multi-player
-  transfers count as skipped there: they need a second console.
+- A few cycles against nba-emu's hardware tests: a copy or timer read right after HALT is 1-2 off, DMA3 counting down over a 128 KiB
+  cartridge boundary 2, and an interrupt taken back by IE after exactly 3 instructions still comes on a console. The archived
+  exact-timing also disagrees by one sample (2 cycles) on the H-Blank interrupt and DMA, and by 3 cycles on video capture DMA.
+  Starting that DMA a cycle later would mend the first two, but breaks its VCOUNT value and the newer status-irq-dma, which passes.
+- mGBA's test suite passes with and without a BIOS file, but for 6 values of "H-blank bit start". The suite's downloadable ROM
+  cannot give its own reference values: its loops go round every 8 cycles, and 87h is not on that grid. Its second timer read
+  also comes three one-cycle instructions later after HALT than the first, so H-Blanks 1232 cycles apart read as 4D3h, as they
+  do here, and not 4D0h. They must be from another build of it. The multi-player transfers count as skipped there: they need a
+  second console.
 - The serial port answers as with nothing plugged in. There is no link cable, and UART mode sends nothing.
 - Without a BIOS file, CpuSet and CpuFastSet run as ARM code of our own in the built-in BIOS, and unpacking moves the data at
   once and then waits as long as a BIOS does (it does not wait for the picture when it unpacks to VRAM). Div, DivArm, Sqrt, ArcTan,
@@ -120,7 +123,8 @@ Goal: an in-house DS core that plays commercial games.
     - Writing overlapping VRAM banks just the value they gave together does not make them equal.
     - Touch pressure uses typical plate resistances, and headphones always count as plugged in.
     - The clock's alarms, minute and frequency interrupts work and wake a sleeping console. They were checked against the data sheet
-      with test programs, not yet with a game. A console reset forgets them, and they come on a grid of 1/128 s.
+      with test programs, not yet with a game. They outlast a console reset, but not closing the game (they
+      are not in the `.rtc` file), and come on a grid of 1/128 s.
     - An 8K save chip may be FRAM, which is never busy, or EEPROM, and nothing in the save file tells which. It counts as FRAM from the
       moment a game does not wait for it.
     - Without BIOS files, calls a console does not know stop the game with an error. A console hangs there.
