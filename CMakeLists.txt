@@ -75,6 +75,7 @@ set(EMUGBDS_INHOUSE_GB_SOURCES
     host/src/ingb/Sm83Cpu.cpp
     host/src/ingb/Timers.cpp
     host/src/ingb/Cartridge.cpp
+    host/src/ingb/Apu.cpp
     host/src/ingb/Ppu.cpp
     host/src/ingb/Core.cpp
     host/src/ingb/MemoryBus.cpp
@@ -243,6 +244,8 @@ if(BUILD_TESTING)
         host/src/core/HostPerformance.cpp
     )
     target_link_libraries(emugbds_tests PRIVATE emugbds_core)
+    add_executable(emugbds_gb_smoke tests/GbSmoke.cpp)
+    target_link_libraries(emugbds_gb_smoke PRIVATE emugbds_core)
     foreach(suite arm gb gb-cpu gba-cpu gba gba-video ds ds-video ds-devices runtime frontend)
         add_test(NAME unit_${suite} COMMAND emugbds_tests ${suite})
     endforeach()

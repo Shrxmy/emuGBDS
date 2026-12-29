@@ -3,6 +3,7 @@
 #include "emugbds/ingb/Cartridge.h"
 #include "emugbds/ingb/Timers.h"
 #include "emugbds/ingb/Ppu.h"
+#include "emugbds/ingb/Apu.h"
 #include <array>
 #include <functional>
 
@@ -11,6 +12,12 @@ namespace emugbds::ingb {
 class MemoryBus {
 public:
     void Reset();
+    void SetCgb(bool cgb, bool compatibility) noexcept;
+    bool SwitchSpeed() noexcept;
+    bool double_speed() const noexcept { return double_speed_; }
+    uint64_t dots() const noexcept { return dots_; }
+    Apu& apu() noexcept { return apu_; }
+    const Apu& apu() const noexcept { return apu_; }
     bool LoadBootRom(const std::vector<uint8_t>& bytes, std::string& error);
     uint8_t Read8(uint16_t address) const noexcept;
     void Write8(uint16_t address, uint8_t value);
@@ -32,11 +39,19 @@ public:
     void SyncState(core::StateStream& s);
 
 private:
+    void HdmaBlock();
+    size_t WramOffset(uint16_t address) const noexcept;
     uint8_t Joypad() const noexcept;
     Cartridge cartridge_;
     Timers timers_;
     Ppu ppu_;
-    std::array<uint8_t, 0x2000> vram_{}, wram_{};
+    Apu apu_;
+    std::array<uint8_t, 0x4000> vram_{};
+    std::array<uint8_t, 0x8000> wram_{};
+    uint64_t dots_ = 0;
+    uint16_t hdma_source_ = 0, hdma_dest_ = 0;
+    uint8_t vram_bank_ = 0, wram_bank_ = 1, hdma_blocks_ = 0, key0_ = 0;
+    bool cgb_ = false, double_speed_ = false, speed_armed_ = false, hdma_active_ = false, hdma_copying_ = false;
     std::array<uint8_t, 160> oam_{};
     std::array<uint8_t, 127> hram_{};
     std::array<uint8_t, 128> io_{};

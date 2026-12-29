@@ -162,6 +162,193 @@ void Rtc(TestContext& t) {
     running.Write8(0x4000, 9); t.Expect(running.Read8(0xA000) == 2, "running RTC includes elapsed offline minutes");
     core::fixed_console_time = previous_time;
 }
+void CgbBanksAndDma(TestContext& t) {
+    MemoryBus bus; bus.Reset();
+    bus.Write8(0xFF70, 7); bus.Write8(0xFF4F, 1);
+    t.Expect(bus.Read8(0xFF70) == 0xFF && bus.Read8(0xFF4F) == 0xFF, "DMG ignores bank registers");
+    bus.SetCgb(true, false);
+    for (unsigned bank = 1; bank < 8; ++bank) {
+        bus.Write8(0xFF70, static_cast<uint8_t>(bank)); bus.Write8(0xD123, static_cast<uint8_t>(bank * 3));
+    }
+    bus.Write8(0xC123, 91);
+    for (unsigned bank = 1; bank < 8; ++bank) {
+        bus.Write8(0xFF70, static_cast<uint8_t>(bank));
+        t.Expect(bus.Read8(0xD123) == bank * 3 && bus.Read8(0xF123) == bank * 3 && bus.Read8(0xE123) == 91, "WRAM and echo follow selected bank");
+    }
+    bus.Write8(0xFF70, 0); t.Expect(bus.Read8(0xD123) == 3 && bus.Read8(0xFF70) == 0xF9, "SVBK zero selects bank one");
+    bus.Write8(0x8000, 17); bus.Write8(0xFF4F, 1); bus.Write8(0x8000, 29);
+    t.Expect(bus.Read8(0xFF4F) == 0xFF && bus.Read8(0x8000) == 29, "VBK selects second VRAM bank");
+    bus.Write8(0xFF4F, 0); t.Expect(bus.Read8(0x8000) == 17 && bus.Read8(0xFF4F) == 0xFE, "VRAM banks independent");
+    for (unsigned i = 0; i < 64; ++i) { bus.Write8(static_cast<uint16_t>(0xC200 + i), static_cast<uint8_t>(i + 1)); }
+    const auto setup = [&] { bus.Write8(0xFF51, 0xC2); bus.Write8(0xFF52, 7); bus.Write8(0xFF53, 0xE0); bus.Write8(0xFF54, 0x87); };
+    setup(); bus.Write8(0xFF4F, 1); auto before = bus.dots(); bus.Write8(0xFF55, 1);
+    t.Expect(bus.Read8(0x8080) == 1 && bus.Read8(0x809F) == 32 && bus.Read8(0xFF55) == 0xFF && bus.dots() - before == 64, "GDMA masks addresses and copies two blocks in 64 dots");
+    bus.Write8(0xFF4F, 0); t.Expect(bus.Read8(0x8080) == 0, "GDMA targets active VRAM bank");
+    setup(); bus.Write8(0xFF40, 0x91); bus.Write8(0xFF55, 0x82);
+    t.Expect(bus.Read8(0x8080) == 0 && bus.Read8(0xFF55) == 2, "HDMA waits for HBlank");
+    Tick(bus, 63);
+    t.Expect(bus.Read8(0x808F) == 16 && bus.Read8(0x8090) == 0 && bus.Read8(0xFF55) == 1, "one HDMA block per HBlank edge");
+    bus.Write8(0xFF55, 0); Tick(bus, 114);
+    t.Expect(bus.Read8(0xFF55) == 0x81 && bus.Read8(0x8090) == 0, "HDMA cancellation preserves remaining count");
+    bus.Write8(0xFF55, 0x81); Tick(bus, 114 * 2);
+    t.Expect(bus.Read8(0xFF55) == 0xFF && bus.Read8(0x80AF) == 48, "HDMA resumes from next source and destination");
+    bus.Write8(0xFF40, 0); bus.Write8(0xFF4D, 1); bus.SwitchSpeed(); setup();
+    before = bus.m_cycles(); bus.Write8(0xFF55, 0);
+    t.Expect(bus.m_cycles() - before == 16, "double-speed GDMA takes sixteen CPU M-cycles per block");
+}
+
+void CgbSpeed(TestContext& t) {
+    ingb::Core gb; std::string error; auto rom = Rom(); rom[0x143] = 0x80;
+    rom[0x100] = 0x10; rom[0x101] = 0; rom[0x102] = 0x18; rom[0x103] = 0xFE;
+    gb.LoadRom(rom, error); auto& bus = gb.bus();
+    t.Expect(gb.cpu().a == 0x11 && gb.cpu().f == 0x80 && gb.cpu().c == 0 && gb.cpu().d == 0xFF && gb.cpu().e == 0x56 && gb.cpu().h == 0 && gb.cpu().l == 0x0D, "CGB direct-boot registers");
+    bus.Write8(0xFF4D, 1); gb.cpu().Step(bus);
+    t.Expect(bus.Read8(0xFF4D) == 0xFE && !gb.cpu().stopped() && bus.Read8(0xFF04) == 0, "armed STOP changes speed, clears arm and DIV without sleep");
+    for (unsigned i = 1; i <= 4; ++i) {
+        t.Expect(gb.RunFrame(error) && bus.dots() >= i * 70224 && bus.dots() - i * 70224 < 12, "double-speed frame follows 70224-dot cumulative budget");
+        t.Expect(gb.samples().size() / 2 >= 548 && gb.samples().size() / 2 <= 549, "APU sample clock unaffected by double speed");
+    }
+    t.Expect(bus.m_cycles() > 140000, "double-speed CPU receives twice the cycles");
+    bus.Write8(0xFF4D, 1); gb.cpu().pc = 0x100; gb.cpu().Step(bus);
+    t.Expect(bus.Read8(0xFF4D) == 0x7E && !gb.cpu().stopped(), "STOP switches back to normal speed");
+    // Switch at dot 82, so subsequent four-dot cycles cross old PPU phase boundaries.
+    MemoryBus phase; phase.Reset(); phase.SetCgb(true, false); phase.Write8(0xFF40, 0x91);
+    phase.Write8(0xFF4D, 1); phase.SwitchSpeed(); Tick(phase, 41);
+    phase.Write8(0xFF4D, 1); phase.SwitchSpeed(); Tick(phase, 94);
+    t.Expect(phase.Read8(0xFF44) == 1 && phase.ppu().mode() == 2, "mid-line speed switch preserves PPU transitions");
+    phase.Write8(0xFF04, 0); Tick(phase, 64);
+    t.Expect(phase.Read8(0xFF04) == 1, "normal-speed divider counts CPU T-cycles");
+    phase.Write8(0xFF4D, 1); phase.SwitchSpeed(); phase.Write8(0xFF04, 0);
+    const auto dma_start = phase.dots();
+    for (unsigned i = 0; i < 160; ++i) { phase.Write8(static_cast<uint16_t>(0xC000 + i), static_cast<uint8_t>(i)); }
+    phase.Write8(0xFF46, 0xC0); Tick(phase, 160);
+    t.Expect(!phase.dma_active() && phase.Read8(0xFE9F) == 159 && phase.dots() - dma_start == 320 && phase.Read8(0xFF04) == 2, "double-speed OAM DMA and timers tick twice per PPU clock");
+    auto mid = Rom(); mid[0x143] = 0x80;
+    const uint8_t code[] = {0x06, 100, 0x05, 0x20, 0xFD, 0x3E, 1, 0xE0, 0x4D, 0x10, 0, 0x18, 0xFE};
+    std::copy(std::begin(code), std::end(code), mid.begin() + 0x100);
+    gb.LoadRom(mid, error);
+    t.Expect(gb.RunFrame(error) && gb.bus().double_speed() && gb.bus().dots() >= 70224 && gb.bus().dots() < 70236, "mid-frame STOP retains exact frame-dot budget");
+    gb.bus().Write8(0xFF70, 7); gb.bus().Write8(0xD123, 0x57);
+    gb.bus().Write8(0xFF4F, 1); gb.bus().Write8(0x8123, 0x96);
+    gb.bus().Write8(0xFF68, 0x83); gb.bus().Write8(0xFF69, 0x42);
+    gb.bus().Write8(0xFF51, 0xC0); gb.bus().Write8(0xFF52, 0); gb.bus().Write8(0xFF53, 0); gb.bus().Write8(0xFF54, 0);
+    gb.bus().Write8(0xFF55, 0x83);
+    const auto saved = gb.SaveState(); gb.RunFrame(error); const auto next = gb.SaveState(); const auto audio = gb.samples();
+    t.Expect(gb.LoadState(saved, error) && gb.SaveState() == saved, "CGB and APU state restores byte-for-byte");
+    gb.RunFrame(error); t.Expect(gb.SaveState() == next && gb.samples() == audio, "CGB and APU replay deterministically");
+}
+
+void Palette(MemoryBus& bus, bool obj, unsigned palette, unsigned color, uint16_t rgb) {
+    const uint16_t index = obj ? 0xFF6A : 0xFF68;
+    bus.Write8(index, static_cast<uint8_t>(0x80 | palette * 8 | color * 2));
+    bus.Write8(index + 1, static_cast<uint8_t>(rgb)); bus.Write8(index + 1, static_cast<uint8_t>(rgb >> 8));
+}
+void CgbPixels(TestContext& t) {
+    constexpr uint32_t red = 0xFF0000FF, green = 0xFF00FF00, blue = 0xFFFF0000;
+    MemoryBus bus; Prepare(bus); bus.SetCgb(true, false);
+    bus.Write8(0xFF68, 0xBF); bus.Write8(0xFF69, 0x12);
+    t.Expect(bus.Read8(0xFF68) == 0xC0, "BG palette index wraps with auto-increment");
+    bus.Write8(0xFF68, 63); t.Expect(bus.Read8(0xFF69) == 0x12, "BG palette data reads selected byte");
+    bus.Write8(0xFF6A, 0xBF); bus.Write8(0xFF6B, 0x34);
+    t.Expect(bus.Read8(0xFF6A) == 0xC0, "OBJ palette auto-increment wraps independently");
+    Palette(bus, false, 3, 1, 0x001F); Palette(bus, true, 2, 2, 0x03E0); Palette(bus, true, 1, 1, 0x7C00);
+    bus.Write8(0x9800, 1); bus.Write8(0xFF4F, 1); bus.Write8(0x9800, 0x6B);
+    bus.Write8(0x801E, 1); bus.Write8(0xFF4F, 0); bus.Write8(0xFF40, 0x91); Tick(bus, 63);
+    t.Expect(bus.ppu().frame()[0] == red && bus.ppu().frame()[7] == white, "BG attributes select palette, tile bank, X and Y flip");
+    bus.Write8(0xFF40, 0); bus.Write8(0xFF4F, 1); bus.Write8(0x9800, 0xEB); Tile(bus, 2, 0, 0xFF);
+    bus.Write8(0xFF4F, 0); Sprite(bus, 0, 8, 16, 2, 0x0A); bus.Write8(0xFF40, 0x93); Tick(bus, 63);
+    t.Expect(bus.ppu().frame()[0] == red && bus.ppu().frame()[1] == green, "BG priority hides banked OBJ only over nonzero BG");
+    bus.Write8(0xFF40, 0); bus.Write8(0xFF40, 0x92); Tick(bus, 63);
+    t.Expect(bus.ppu().frame()[0] == green, "LCDC master priority zero lets OBJ win while BG still renders");
+    bus.Write8(0xFF40, 0); Tile(bus, 3, 0xFF, 0); Sprite(bus, 0, 10, 16, 3, 1); Sprite(bus, 1, 8, 16, 2, 0x0A);
+    bus.Write8(0xFF40, 0x92); Tick(bus, 63);
+    t.Expect(bus.ppu().frame()[2] == blue, "CGB OBJ priority follows OAM order");
+    bus.Write8(0xFF40, 0); bus.Write8(0xFF6C, 1); bus.Write8(0xFF40, 0x92); Tick(bus, 63);
+    t.Expect(bus.ppu().frame()[2] == green && bus.Read8(0xFF6C) == 0xFF, "OPRI enables coordinate priority");
+    bus.Write8(0xFF40, 0); bus.SetCgb(true, true); bus.Write8(0xFF47, 0x0C); bus.Write8(0xFF48, 0x08); bus.Write8(0xFF49, 0x08);
+    Palette(bus, false, 0, 3, 0x001F); Palette(bus, true, 0, 2, 0x03E0); Palette(bus, true, 1, 2, 0x7C00);
+    Tile(bus, 1, 0xFF, 0); Sprite(bus, 0, 8, 16, 1, 0x10); Sprite(bus, 1, 0, 0, 0);
+    bus.Write8(0xFF40, 0x93); Tick(bus, 63);
+    t.Expect(bus.ppu().frame()[0] == blue && bus.ppu().frame()[8] == white, "compatibility mode maps OBP1 through CGB OBJ palette one");
+    bus.Write8(0xFF40, 0); bus.Write8(0xFF40, 0x91); Tick(bus, 63);
+    t.Expect(bus.ppu().frame()[0] == red, "compatibility BG ignores attributes and maps BGP through palette zero");
+    std::vector<uint8_t> boot(2304); std::string error; bus.LoadBootRom(boot, error); bus.Write8(0xFF4C, 4);
+    t.Expect(bus.Read8(0xFF4C) == 0xFF, "boot ROM can select compatibility mode with KEY0");
+    bus.Write8(0xFF50, 1); bus.Write8(0xFF4C, 0);
+    t.Expect(bus.Read8(0xFF4C) == 0xFF, "KEY0 locks after boot unmaps");
+}
+
+void Advance(ingb::Apu& apu, unsigned dots) { while (dots-- != 0) { apu.TickDot(); } }
+void Pulse(ingb::Apu& apu) {
+    apu.Write8(0xFF26, 0x80); apu.Write8(0xFF24, 0x77); apu.Write8(0xFF25, 0x22);
+    apu.Write8(0xFF16, 0x80); apu.Write8(0xFF17, 0xF1); apu.Write8(0xFF18, 0x80); apu.Write8(0xFF19, 0x87);
+}
+void GbAudio(TestContext& t) {
+    ingb::Apu apu; apu.Reset();
+    apu.Write8(0xFF30, 0xAB); apu.Write8(0xFF12, 0xF3);
+    t.Expect(apu.Read8(0xFF26) == 0x70 && apu.Read8(0xFF12) == 0, "powered-off APU blocks sound writes");
+    Pulse(apu);
+    t.Expect(apu.Read8(0xFF26) == 0xF2 && apu.Read8(0xFF13) == 0xFF && apu.Read8(0xFF16) == 0xBF && apu.Read8(0xFF19) == 0xBF, "APU unused-bit masks and live channel flags");
+    Advance(apu, 70224);
+    t.Expect(apu.samples().size() == 1096 && std::any_of(apu.samples().begin(), apu.samples().end(), [](int16_t v) { return v != 0; }), "APU emits 548 nonzero stereo pairs in first frame");
+    t.Expect(apu.samples()[0] == apu.samples()[1], "center panning gives equal stereo samples");
+    apu.Write8(0xFF26, 0); t.Expect(apu.Read8(0xFF30) == 0xAB && apu.Read8(0xFF24) == 0 && apu.Read8(0xFF26) == 0x70, "power off clears control and preserves wave RAM");
+    apu.Reset(); Pulse(apu); apu.Write8(0xFF25, 0x20); Advance(apu, 4096);
+    bool left = false, right = false;
+    for (size_t i = 0; i < apu.samples().size(); i += 2) { left |= apu.samples()[i] != 0; right |= apu.samples()[i + 1] != 0; }
+    t.Expect(left && !right, "NR51 routes channel two to left only");
+    apu.Reset(); Pulse(apu); apu.Write8(0xFF25, 2); Advance(apu, 4096);
+    left = false; right = false;
+    for (size_t i = 0; i < apu.samples().size(); i += 2) { left |= apu.samples()[i] != 0; right |= apu.samples()[i + 1] != 0; }
+    t.Expect(!left && right, "NR51 routes channel two to right only");
+    apu.Reset(); Pulse(apu); apu.Write8(0xFF16, 63); apu.Write8(0xFF19, 0xC7); Advance(apu, 8192);
+    t.Expect((apu.Read8(0xFF26) & 2) == 0, "pulse length expires at first 256-Hz clock");
+    apu.Reset(); apu.Write8(0xFF26, 0x80); apu.Write8(0xFF12, 0xF0); apu.Write8(0xFF10, 0x11); apu.Write8(0xFF13, 0xF8); apu.Write8(0xFF14, 0x87);
+    t.Expect((apu.Read8(0xFF26) & 1) == 0, "sweep trigger overflow disables channel one");
+    apu.Write8(0xFF13, 0); apu.Write8(0xFF14, 0x83);
+    t.Expect((apu.Read8(0xFF26) & 1) != 0, "nonoverflowing sweep starts");
+    Advance(apu, 8192 * 3); t.Expect((apu.Read8(0xFF26) & 1) != 0, "first sweep keeps frequency in range");
+    Advance(apu, 8192 * 4); t.Expect((apu.Read8(0xFF26) & 1) == 0, "second sweep overflow check disables channel");
+    apu.Reset(); Pulse(apu); apu.Write8(0xFF17, 0x19); apu.Write8(0xFF19, 0x87);
+    auto writer = core::StateStream::Writer(); apu.SyncState(writer); Advance(apu, 65536);
+    apu.ClearSamples(); Advance(apu, 8192); const auto enveloped = apu.samples();
+    auto reader = core::StateStream::Reader(writer.data()); apu.SyncState(reader);
+    apu.ClearSamples(); Advance(apu, 8192);
+    const auto energy = [](const std::vector<int16_t>& samples) { int64_t total = 0; for (int v : samples) { total += std::abs(v); } return total; };
+    const auto amplitude = [](const std::vector<int16_t>& samples) { const auto range = std::minmax_element(samples.begin(), samples.end()); return *range.second - *range.first; };
+    t.Expect(reader.ok() && amplitude(enveloped) > amplitude(apu.samples()), "64-Hz increasing envelope raises pulse amplitude");
+    std::array<int64_t, 4> wave_energy{};
+    for (unsigned shift = 0; shift < 4; ++shift) {
+        apu.Reset(); apu.Write8(0xFF26, 0x80); apu.Write8(0xFF24, 0x77); apu.Write8(0xFF25, 0x44);
+        for (unsigned i = 0; i < 16; ++i) { apu.Write8(static_cast<uint16_t>(0xFF30 + i), static_cast<uint8_t>(i * 17)); }
+        t.Expect(apu.Read8(0xFF3F) == 0xFF, "wave RAM keeps packed sample nibbles");
+        apu.Write8(0xFF1A, 0x80); apu.Write8(0xFF1C, static_cast<uint8_t>(shift << 5)); apu.Write8(0xFF1D, 0xF0); apu.Write8(0xFF1E, 0x87);
+        Advance(apu, 262144); apu.ClearSamples(); Advance(apu, 32768); wave_energy[shift] = amplitude(apu.samples());
+    }
+    t.Expect(wave_energy[1] > wave_energy[2] && wave_energy[2] > wave_energy[3] && wave_energy[3] > wave_energy[0], "wave output shifts select mute, full, half and quarter volume");
+    std::vector<int16_t> wide;
+    for (unsigned width = 0; width < 2; ++width) {
+        apu.Reset(); apu.Write8(0xFF26, 0x80); apu.Write8(0xFF24, 0x77); apu.Write8(0xFF25, 0x88);
+        apu.Write8(0xFF21, 0xF0); apu.Write8(0xFF22, width == 0 ? 0 : 8); apu.Write8(0xFF23, 0x80); Advance(apu, 32768);
+        t.Expect((apu.Read8(0xFF26) & 8) != 0 && energy(apu.samples()) != 0, "noise LFSR produces active nonzero output");
+        if (width == 0) { wide = apu.samples(); } else { t.Expect(wide != apu.samples(), "7-bit and 15-bit noise sequences differ"); }
+    }
+    apu.Write8(0xFF21, 0); t.Expect((apu.Read8(0xFF26) & 8) == 0, "disabling DAC silences live channel");
+    apu.Reset(); apu.Write8(0xFF26, 0x80); apu.Write8(0xFF1A, 0x80); apu.Write8(0xFF1B, 255); apu.Write8(0xFF1E, 0xC0);
+    t.Expect((apu.Read8(0xFF26) & 4) != 0, "wave trigger enables DAC-backed channel");
+    Advance(apu, 8192); t.Expect((apu.Read8(0xFF26) & 4) == 0, "wave 256-step length expires");
+    apu.Write8(0xFF1E, 0x80); apu.Write8(0xFF1A, 0);
+    t.Expect((apu.Read8(0xFF26) & 4) == 0, "wave DAC disable clears channel status");
+    apu.Reset(); apu.Write8(0xFF26, 0x80); apu.Write8(0xFF20, 63); apu.Write8(0xFF21, 0xF0); apu.Write8(0xFF23, 0xC0);
+    Advance(apu, 8192); t.Expect((apu.Read8(0xFF26) & 8) == 0, "noise length shares the 256-Hz clock");
+    MemoryBus normal, fast; normal.Reset(); fast.Reset(); normal.SetCgb(true, false); fast.SetCgb(true, false);
+    Pulse(normal.apu()); Pulse(fast.apu()); fast.Write8(0xFF4D, 1); fast.SwitchSpeed();
+    Tick(normal, 17556); Tick(fast, 35112);
+    auto normal_state = core::StateStream::Writer(), fast_state = core::StateStream::Writer();
+    normal.apu().SyncState(normal_state); fast.apu().SyncState(fast_state);
+    t.Expect(normal_state.data() == fast_state.data(), "all APU clocks and stereo output remain identical across CPU speeds");
+}
+
 void CoreBoot(TestContext& t) {
     ingb::Core gb; std::string error; auto rom = Rom(); t.Expect(gb.LoadRom(rom, error), "core loads synthetic ROM");
     t.Expect(gb.cpu().pc == 0x100 && gb.cpu().sp == 0xFFFE && gb.cpu().a == 1 && gb.cpu().f == 0xB0 && gb.cpu().c == 0x13 && gb.cpu().e == 0xD8 && gb.cpu().h == 1 && gb.cpu().l == 0x4D, "DMG direct boot register values");
@@ -184,6 +371,7 @@ void CoreBoot(TestContext& t) {
 }
 std::vector<NamedTest> GbTests() {
     return {{"GB PPU timing and STAT", Timing}, {"GB backgrounds", Background}, {"GB window counter", Window},
-        {"GB objects", Objects}, {"GB cartridge mappers", Mappers}, {"GB RTC and persistence", Rtc}, {"GB core boot and state", CoreBoot}};
+        {"GB objects", Objects}, {"GB cartridge mappers", Mappers}, {"GB RTC and persistence", Rtc}, {"GB core boot and state", CoreBoot},
+        {"CGB banks and DMA", CgbBanksAndDma}, {"CGB speed and state", CgbSpeed}, {"CGB palette and pixels", CgbPixels}, {"GB audio", GbAudio}};
 }
 } // namespace emugbds::tests

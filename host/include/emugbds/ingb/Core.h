@@ -17,6 +17,8 @@ public:
     GbModel model() const noexcept { return model_; }
     void Reset();
     bool RunFrame(std::string& error);
+    const std::vector<int16_t>& samples() const noexcept { return bus_.apu().samples(); }
+    void ClearSamples() noexcept { bus_.apu().ClearSamples(); }
     const Ppu::Frame& frame() const noexcept { return bus_.ppu().frame(); }
     void SetButtons(uint8_t pressed) noexcept { bus_.SetButtons(pressed); }
     bool FlushSave(std::string& error) { return bus_.cartridge().Flush(error); }

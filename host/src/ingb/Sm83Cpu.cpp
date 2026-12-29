@@ -136,7 +136,7 @@ void Sm83Cpu::Execute(MemoryBus& bus, uint8_t opcode) {
                 bus.CpuWrite8(static_cast<uint16_t>(address + 1), static_cast<uint8_t>(sp >> 8));
             } else if (y == 2) {
                 // The padding byte belongs to STOP, but has no separate bus cycle.
-                ++pc; bus.Write8(0xFF04, 0); stopped_ = true;
+                ++pc; bus.Write8(0xFF04, 0); stopped_ = !bus.SwitchSpeed();
             } else if (y >= 3) {
                 const auto offset = static_cast<int8_t>(Fetch(bus));
                 if (y == 3 || Condition(y - 4)) { bus.TickM(); pc = static_cast<uint16_t>(pc + offset); }
