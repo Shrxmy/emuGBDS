@@ -1,5 +1,32 @@
 # Performance Baseline and Hotspot Report
 
+## 0.6.0 battery and audio-pacing check, 2026-12-30
+
+In earlier live scripted Pokémon Black runs (muted WASAPI in a background window on an isolated
+desktop, PGO build `20f0a40`), 45 minutes on AC High Performance averaged 59.80 FPS (4.29 ms
+emulation, 2 audio underruns and 2 picture gaps over 50 ms). Running the same isolated
+background test for 10 minutes on battery Power Saver dropped to 33.66 FPS (28.81 ms emulation)
+and recorded 2,064 audio underruns because audio stretching was capped at 1.4x and queue refill
+was bounded to 5% per chunk.
+
+Commit `cd49668` tracks sustained slowdowns down to about 17 FPS and recovers a quarter of a
+depleted queue deficit per frame, while ignoring single-frame stalls. Under simulated CPU
+contention (`tools/pacing-test.py` on Pokémon Black), sustained play held without new underruns
+even at 85% contention (~30 FPS average, dipping to 18–23 FPS); brief startup gaps remain under
+heavy contention, while AC playback stays at 59.8 FPS with zero stretched frames.
+
+Paired foreground battery Power Saver runs (`tools/pacing-test.py`, two alternating 45-second
+muted WASAPI runs per PGO ZIP build, `plugged=False`) showed that normal foreground play on
+battery Power Saver does not suffer the background-window throttle:
+
+| Pokémon Black (foreground, battery Power Saver) | Avg FPS | 1% low | Worst frame | Emulate | Audio underruns | Clock |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Before (`20f0a40`) | 59.81 | 51.71 | 23.47 ms | 6.05 ms | 0 | 1,999 MHz |
+| After (`cd49668`) | 59.81 | 54.28 | 18.95 ms | 5.77 ms | 0 | 2,084 MHz |
+
+Short 45-second foreground runs cannot rule out rare stalls over long sessions, and background
+windows on Power Saver remain subject to Windows CPU throttling.
+
 ## 0.6.0 development check, 2026-12-29
 
 Fire Emblem: Shadow Dragon ran for 45 minutes with SDL dummy audio. The window
