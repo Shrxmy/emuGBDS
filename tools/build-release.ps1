@@ -2,13 +2,17 @@
 # in roms\ headless (about 15-20% faster code for the interpreter), then the final build uses
 # that profile. Training runs on copies, so your ROM folder and saves are not touched.
 #
-#   .\tools\build-release.ps1 [-StateDir <folder>] [-Frames 900] [-BuildDir build/pgo]
+#   .\tools\build-release.ps1 [-StateDir <folder>] [-Frames 900] [-BuildDir build/pgo] [-Prerelease beta.1]
 #
+# Only from a clean checkout: the commit goes into the update information, and the signers compare it with theirs.
+# It also prepares the update information. Signing it is for other PCs than this one (docs/RELEASING.md).
+# -Prerelease: the version becomes <version>-beta.1, for those who asked for prereleases.
 # -StateDir: optional "<rom name>@<anything>.state" files, to also train on gameplay scenes.
 param(
     [string]$StateDir = "",
     [int]$Frames = 900,
-    [string]$BuildDir = "build/pgo"
+    [string]$BuildDir = "build/pgo",
+    [string]$Prerelease = ""
 )
 $ErrorActionPreference = "Stop"
 $Repo = Split-Path -Parent $PSScriptRoot
@@ -30,10 +34,20 @@ function Run([string]$File, [string[]]$Arguments) {
 }
 
 function Configure([string]$Mode) {
-    Run "cmake" @("-S", $Repo, "-B", $Build, "-DEMUGBDS_PGO=$Mode", "-DEMUGBDS_PGD=$($Pgd -replace '\\', '/')")
+    Run "cmake" @("-S", $Repo, "-B", $Build, "-DEMUGBDS_PGO=$Mode", "-DEMUGBDS_PGD=$($Pgd -replace '\\', '/')", "-DEMUGBDS_UPDATE_TEST=OFF", "-DEMUGBDS_PRERELEASE=$Prerelease")
     if (Test-Path $Exe) { Remove-Item $Exe } # the link options changed: always relink
     Run "cmake" @("--build", $Build, "--config", "Release", "--target", "emugbds")
 }
+
+# Now, and not after half an hour of building: a commit, the official SDL2, three keys, and a history that fits them.
+Import-Module (Join-Path $PSScriptRoot "update-signing.psm1") -Force
+$Commit = Get-CleanCommit $Repo
+Write-Host "commit: $Commit"
+foreach ($File in "sdl\SDL2.dll", "sdl\lib\x64\SDL2.lib") {
+    if ((Get-FileHash -LiteralPath (Join-Path $Repo $File)).Hash -ne $SdlHashes[(Split-Path -Leaf $File)]) { throw "$File is not from the SDL2 archive that CI uses." }
+}
+$Keys = Read-TrustedKeys (Join-Path $Repo "host\update-key.txt")
+Read-KeyHistory (Join-Path $Repo "host\update-key-history.txt") $Keys | Out-Null
 
 if (Test-Path (Split-Path -Parent $Exe)) { Remove-Item (Join-Path (Split-Path -Parent $Exe) "emugbds!*.pgc") } # from earlier runs
 Configure "gen"
@@ -77,4 +91,9 @@ Run "cmake" @("--build", $Build, "--config", "Release")
 Run "ctest" @("--test-dir", $Build, "-C", "Release", "--output-on-failure")
 Push-Location $Build
 try { Run "cpack" @("-G", "ZIP", "-C", "Release", "--config", "CPackConfig.cmake") } finally { Pop-Location }
-Get-ChildItem $Build -Filter "emuGBDS-*.zip" | ForEach-Object { Write-Host "built: $($_.FullName)" }
+$Name = (Select-String -Path (Join-Path $Build "CPackConfig.cmake") -Pattern 'set\(CPACK_PACKAGE_FILE_NAME "(.*)"\)').Matches[0].Groups[1].Value
+$Package = Join-Path $Build "$Name.zip"
+Write-Host "built: $Package"
+if ((Get-CleanCommit $Repo) -cne $Commit) { throw "The checkout moved to another commit during the build. Build again." }
+Run "pwsh" @("-NoProfile", "-File", (Join-Path $PSScriptRoot "sign-release.ps1"), "-Prepare", "-Package", $Package)
+Write-Warning "Not signed yet: two key holders have to sign it, each on their own PC. See docs/RELEASING.md."

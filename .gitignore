@@ -39,7 +39,12 @@ CMakeUserPresets.json
 /roms/
 *.sav.vault/
 *.sav.lock
+*.rtc
 __pycache__/
+
+# Private keys never belong here (docs/RELEASING.md)
+*.pem
+*.pfx
 
 # IDE and editor metadata
 /.vs/
