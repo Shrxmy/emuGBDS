@@ -110,6 +110,21 @@ def per_hour(rows: list[dict], key: str) -> float:
     return statistics.linear_regression([r["t"] for r in rows], [r[key] for r in rows]).slope * 3600
 
 
+def pacing_by_window(seconds: list[dict]) -> list[str]:
+    """One line for each state the window was in: `window` frames came from its own thread, `game` adds those that
+    ran without it while it was late. Older builds do not say which state it was."""
+    lines = []
+    for state in ("focused", "background", "minimized"):
+        spans = [s for s in seconds if s.get("window") == state]
+        length = sum(s["end"] - s["begin"] for s in spans)
+        if length > 0:
+            frames = sum(s["frames"] for s in spans)
+            covered = sum(s["covered_frames"] for s in spans)
+            lines.append(f"{state}: {length:.0f} s, window {frames / length:.2f} fps, game {(frames + covered) / length:.2f} fps, "
+                         f"{covered} covered, longest {max(s['worst_ms'] for s in spans):.1f} ms")
+    return lines
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--exe", default="build/Release/emugbds.exe")
@@ -226,6 +241,8 @@ def main() -> int:
                 if args.csv:
                     shutil.copyfile(folder / "frames.json", Path(args.csv).with_suffix(f".{folder.name}.frames.json"))
                 print("    " + ", ".join(f"{k} {v}" for k, v in stats.items() if not isinstance(v, (dict, list))))
+                for line in pacing_by_window(stats.get("seconds", [])):
+                    print("    " + line)
         if args.csv:
             with open(args.csv, "w", newline="") as output:
                 writer = csv.writer(output)

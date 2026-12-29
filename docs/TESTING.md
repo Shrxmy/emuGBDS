@@ -77,6 +77,12 @@ Each entry in `seconds` includes the cumulative `audio_underruns_total` at its l
 Compare successive counts to find intervals with sound gaps. Check `worst_ms` in the same
 and preceding intervals, since the audio queue may run dry just after a slow frame.
 
+`average_fps` counts only the frames of the window's own thread. While that thread is late the game plays on without
+it; those are the `covered_frames`, and `game_fps` counts both. Covered here has nothing to do with other windows on top.
+`window` says whether an interval was `focused`, in the `background` (perhaps under other windows) or `minimized`, and
+the test sums up each. `sound` is SDL's driver: Windows 11 treats a program that plays sound differently from one
+without (`dummy`, `none`), so compare only runs with the same one.
+
 ## Timing
 
 `ingba_code_timing` in `tests/GbaCpuTests.cpp` builds a small ROM for each of its code snippets, runs it from the cartridge, EWRAM and IWRAM, and compares

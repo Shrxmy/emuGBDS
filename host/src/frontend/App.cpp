@@ -60,23 +60,27 @@ bool App::Run(uint64_t& executed_frames, std::string& error) {
         const auto parts = [](const FrameParts& p) {
             return "{\"ui\": " + std::to_string(p.ui) + ", \"emulate\": " + std::to_string(p.emulate) +
                 ", \"present\": " + std::to_string(p.present) + ", \"events\": " + std::to_string(p.events) +
-                ", \"swap\": " + std::to_string(p.swap) + ", \"on_cpu\": " + std::to_string(p.on_cpu) + "}";
+                ", \"swap\": " + std::to_string(p.swap) + ", \"on_cpu\": " + std::to_string(p.on_cpu) + ", \"look\": " + std::to_string(p.look) + "}";
         };
         std::ostringstream slowest;
         for (const FrameStats::SlowFrame& frame : frame_stats_.slowest()) {
             if (frame.milliseconds > 0.0) {
                 slowest << (slowest.tellp() > 0 ? ", " : "") << "{\"at_s\": " << frame.at_seconds << ", \"clock\": " << std::to_string(frame.clock) << ", \"ms\": " << frame.milliseconds
+                    << ", \"covered_frames\": " << frame.covered
                     << ", \"parts\": " << parts(frame.parts) << "}";
             }
         }
+        constexpr const char* kStates[] = {"focused", "background", "minimized"};
         std::ostringstream seconds;
         for (const FrameStats::Second& second : frame_stats_.seconds()) {
             seconds << (seconds.tellp() > 0 ? ", " : "") << "{\"begin\": " << std::to_string(second.begin) << ", \"end\": " << std::to_string(second.end)
-                << ", \"frames\": " << second.frames << ", \"audio_underruns_total\": " << second.underruns_total
+                << ", \"window\": \"" << kStates[static_cast<size_t>(second.window)] << "\", \"frames\": " << second.frames
+                << ", \"covered_frames\": " << second.covered << ", \"audio_underruns_total\": " << second.underruns_total
                 << ", \"worst_ms\": " << second.worst_ms << ", \"average_ms\": " << parts(second.sum.Per(second.frames)) << "}";
         }
         const GLubyte* renderer = glGetString(GL_RENDERER);
         std::ofstream(options_.frame_stats) << "{\"frames\": " << frame_stats_.frames() << ", \"average_fps\": " << frame_stats_.average_fps()
+            << ", \"game_fps\": " << frame_stats_.game_fps()
             << ", \"low_1_percent_fps\": " << frame_stats_.low_fps(0.01) << ", \"worst_ms\": " << frame_stats_.worst_ms()
             << ", \"audio_underruns\": " << underruns_ << ", \"sound_slowed_frames\": " << slowed_chunks_ << ", \"pictures\": " << pictures_
             << ", \"pictures_left_out\": " << pictures_left_out_ << ", \"average_ms\": " << parts(frame_stats_.average_parts())
@@ -84,6 +88,7 @@ bool App::Run(uint64_t& executed_frames, std::string& error) {
             << ", \"pictures_not_ready\": " << pictures_not_ready_
             << ", \"longest_picture_gap_ms\": " << frame_stats_.longest_gap_ms() << ", \"picture_gaps_over_50_ms\": " << frame_stats_.long_gaps()
             << ", \"covered_frames\": " << covered_ << ", \"slowest_frames\": [" << slowest.str() << "], \"seconds\": [" << seconds.str() << "]"
+            << ", \"sound\": \"" << (SDL_GetCurrentAudioDriver() != nullptr ? SDL_GetCurrentAudioDriver() : "none") << "\""
             << ", \"graphics\": \"" << (renderer != nullptr ? reinterpret_cast<const char*>(renderer) : "") << "\"}\n";
     }
     ShutdownSdl();
@@ -130,7 +135,9 @@ void App::Frame() {
     }
 
     if (SecondsSince(look_time_) > 1.0) {
+        const Clock::time_point look_begin = Clock::now();
         CheckLook();
+        parts_.look = std::chrono::duration<double, std::milli>(Clock::now() - look_begin).count();
     }
     TickUpdates();
     const bool hidden = Hidden();
@@ -216,7 +223,10 @@ void App::Frame() {
             --frame_stats_skip_;
         } else {
             const double length = Milliseconds(now - last_frame_).count();
-            frame_stats_.Add(length, parts_, std::chrono::duration<double>(now.time_since_epoch()).count(), underruns_);
+            const Uint32 flags = SDL_GetWindowFlags(window_);
+            const WindowState state = (flags & SDL_WINDOW_MINIMIZED) != 0u ? WindowState::Minimized
+                : (flags & SDL_WINDOW_INPUT_FOCUS) != 0u ? WindowState::Focused : WindowState::Background;
+            frame_stats_.Add(length, parts_, std::chrono::duration<double>(now.time_since_epoch()).count(), underruns_, covered_ - covered_before, state);
             frame_sum_ += length;
             frame_longest_ = std::max(frame_longest_, length);
             ++frame_count_;
@@ -400,7 +410,13 @@ void App::ApplyLook() {
 
 void App::CheckLook() {
     look_time_ = Clock::now();
-    const float scale = DisplayScale();
+    float scale = 0.0f;
+    bool light = light_;
+    {
+        const Away away(*this); // Windows usually answers in microseconds, but it has taken a quarter of a second
+        scale = DisplayScale();
+        light = settings_.theme == Theme::System ? SystemUsesLightTheme() : light_;
+    }
     if (scale != ui_scale_) { // moved to another screen, or changed in Windows
         ui_scale_ = scale;
         ImGuiIO& io = ImGui::GetIO();
@@ -414,7 +430,7 @@ void App::CheckLook() {
         io.Fonts->ClearInputData();
         ApplyLook();
         ResizeWindow();
-    } else if (settings_.theme == Theme::System && SystemUsesLightTheme() != light_) {
+    } else if (light != light_) {
         ApplyLook();
     }
 }

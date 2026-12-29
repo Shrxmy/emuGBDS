@@ -1,5 +1,22 @@
 # Performance Baseline and Hotspot Report
 
+## 0.6.0 development check, 2026-12-29
+
+Fire Emblem: Shadow Dragon ran for 45 minutes with SDL dummy audio. The window
+was in the background for all but seven seconds. It averaged 60.06 FPS on the
+window thread and 60.07 FPS including frames the game ran while that thread
+was late. The strict test failed with three audio underruns and three picture
+gaps over 50 ms. The longest gap was 98.5 ms. Private memory grew from 48.7
+to 50.4 MiB. A separate three-minute muted WASAPI run averaged 59.82 FPS
+without underruns or gaps over 50 ms. The short run cannot establish long-term
+stability. Neither run used scripted inputs.
+
+Seven alternating uncapped Release runs per build, measuring frames 600–1800,
+gave lower median throughput than the preceding build. Fire Emblem on GBA
+went from 872.7 to 850.4 FPS and Shadow Dragon from 431.5 to 417.2 FPS.
+
+## Earlier baseline
+
 Target: full speed (60 FPS) on a 2010s PC (e.g. 4-core Sandy Bridge i5-2400 or dual-core i3: roughly 2.5–3x slower per core than this host, 2–4 cores, SSE4.2/AVX1 at most). That corresponds to roughly **150–180+ FPS** headroom on this host.
 
 Host machine: **13th Gen Intel Core i5-13450HX** (10 cores / 16 logical CPUs), Windows x64, MSVC 19.44 Release (`/O2 /Ob3 /LTCG`).

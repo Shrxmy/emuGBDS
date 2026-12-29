@@ -1,6 +1,7 @@
 #include "TestSupport.h"
 
 #include "emugbds/boot/BootPolicy.h"
+#include "emugbds/core/HostPerformance.h"
 #include "emugbds/core/SaveVault.h"
 #include "emugbds/frontend/FrameStats.h"
 #include "emugbds/frontend/LogFile.h"
@@ -370,7 +371,36 @@ void TestFrameStats(TestContext& t) {
         seconds[3].begin == 107.625, "seconds follow each other, and a pause is in none");
     t.Expect(seconds[0].frames == 7u && seconds[0].worst_ms == 250.0 && seconds[1].worst_ms == 125.0 && seconds[0].sum.Per(seconds[0].frames).emulate == 8.0 / 7.0,
         "each with its own frames and parts");
+
+    // Late wake-ups: the window's thread runs three frames in the time of four, and the game plays the fourth without it.
+    emugbds::frontend::FrameStats late;
+    late.KeepSeconds(true);
+    parts.look = 12.0;
+    using emugbds::frontend::WindowState;
+    for (int i = 0; i < 6; ++i) {
+        late.Add(i % 3 == 0 ? 50.0 : 25.0, parts, 200.0 + 0.1 * (i / 3) + (i % 3 == 0 ? 0.05 : i % 3 == 1 ? 0.075 : 0.1), 0u, i % 3 == 0 ? 1u : 0u,
+            i < 3 ? WindowState::Background : WindowState::Minimized);
+    }
+    t.Expect(std::abs(late.average_fps() - 30.0) < 0.01 && std::abs(late.game_fps() - 40.0) < 0.01, "the game's speed is told apart from the window's");
+    t.Expect(late.seconds().size() == 2u && late.seconds()[0].window == WindowState::Background && late.seconds()[0].covered == 1u &&
+        late.seconds()[1].window == WindowState::Minimized && late.seconds()[1].frames == 3u, "a window that is minimized starts a new entry");
+    t.Expect(late.slowest()[0].covered == 1u && late.average_parts().look == 12.0, "a slow frame says how much of it was covered");
 }
+
+#ifdef _WIN32
+// Windows 11 rounds every sleep up to 15.6 ms in a process that is minimized or covered and plays no sound, unless it asks not to.
+void TestTimerResolution(TestContext& t) {
+    emugbds::core::PreferPerformanceCores();
+    PROCESS_POWER_THROTTLING_STATE state{};
+    state.Version = PROCESS_POWER_THROTTLING_CURRENT_VERSION;
+    if (!GetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &state, sizeof(state))) {
+        return; // before Windows 11 22H2 it cannot be asked
+    }
+    t.Expect((state.ControlMask & PROCESS_POWER_THROTTLING_EXECUTION_SPEED) != 0u, "never slowed down");
+    t.Expect((state.ControlMask & PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION) != 0u, "sleeps stay exact while nobody sees the window");
+    t.Expect(state.StateMask == 0u, "both are opted out of, not into");
+}
+#endif
 
 void TestUsageMonitor(TestContext& t) {
     using emugbds::frontend::ProcessUsage;
@@ -650,6 +680,9 @@ std::vector<NamedTest> FrontendTests() {
         {"file_checks", &TestFileChecks},
         {"frame_stats", &TestFrameStats},
         {"usage_monitor", &TestUsageMonitor},
+#ifdef _WIN32
+        {"timer_resolution", &TestTimerResolution},
+#endif
         {"log_file", &TestLogFile},
         {"rom_image", &TestRomImage},
     };

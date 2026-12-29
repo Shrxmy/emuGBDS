@@ -264,6 +264,7 @@ if(BUILD_TESTING)
         tests/GbaVideoTests.cpp
         tests/RuntimeTests.cpp
         tests/UpdateTests.cpp
+        host/src/core/HostPerformance.cpp
     )
     target_link_libraries(emugbds_tests PRIVATE emugbds_core)
     foreach(suite arm gba-cpu gba gba-video ds ds-video ds-devices runtime frontend update)

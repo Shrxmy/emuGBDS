@@ -16,9 +16,13 @@ void PreferPerformanceCores() noexcept {
 #ifdef _WIN32
     PROCESS_POWER_THROTTLING_STATE throttling{};
     throttling.Version = PROCESS_POWER_THROTTLING_CURRENT_VERSION;
-    throttling.ControlMask = PROCESS_POWER_THROTTLING_EXECUTION_SPEED;
-    throttling.StateMask = 0; // never throttle execution speed
-    SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &throttling, sizeof(throttling));
+    throttling.StateMask = 0; // never throttle what ControlMask names
+    // Windows 10 knows only the first and refuses the pair, so it is asked for that one before.
+    for (const ULONG what : {PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
+             PROCESS_POWER_THROTTLING_EXECUTION_SPEED | PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION}) {
+        throttling.ControlMask = what;
+        SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &throttling, sizeof(throttling));
+    }
 
     // Hybrid CPUs report several efficiency classes; the highest one is the performance cores.
     ULONG length = 0;

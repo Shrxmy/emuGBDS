@@ -1899,6 +1899,25 @@ void Stalls(const fs::path& rom) {
     Expect(stall(false, 100) == 0u, "and fast-forward is left alone");
     app.fast_forward_toggle_ = false;
     SDL_SetWindowsMessageHook(nullptr, nullptr);
+
+    // Windows once took a quarter of a second to say which theme it has. The game must be free to go on meanwhile.
+    std::atomic<bool> done = false;
+    std::atomic<bool> free = false;
+    std::thread other([&] {
+        while (!done && !free) {
+            if (app.game_mutex_.try_lock()) {
+                free = app.away_since_ != 0;
+                app.game_mutex_.unlock();
+            }
+        }
+    });
+    const Clock::time_point begin = Clock::now();
+    while (!free && Clock::now() - begin < std::chrono::seconds(2)) {
+        app.CheckLook();
+    }
+    done = true;
+    other.join();
+    Expect(free, "the look is checked without holding the game");
 }
 
 // After a delay the queue fills up again at once, not over the next ten seconds.
