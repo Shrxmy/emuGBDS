@@ -1,6 +1,30 @@
 # Development Roadmap
 
-This is the practical sequence to keep momentum while improving correctness.
+## Release plans
+
+Finish 0.6.0 stabilization before starting the next core.
+
+### 0.7.0 — Game Boy and Game Boy Color
+
+- Build one core with separate original Game Boy and Color modes. Start with CPU,
+  interrupts, timers, graphics and sound. Add Color palettes, memory banks and double speed.
+- Support plain ROMs and MBC1, MBC2, MBC3 with a clock, and MBC5 cartridges.
+  Allow optional user-supplied boot ROMs for each model.
+- Open `.gb` and `.gbc` games in the existing frontend. Extend Save Vault and
+  collision checks to protect games with the same filename across systems.
+- Verify both modes with hardware test ROMs and gameplay replays. Check save
+  reloads, clock persistence, switching systems and GBA and DS regressions.
+
+### After 0.7.0 — DSi feasibility
+
+Target the next patch for a boot experiment. Check the BIOS pair, firmware and
+NAND for consistency. Use a disposable NAND copy and verify the original stays
+unchanged. Test regular DS mode separately. Decide the scope of playable DSi
+support after measuring what boots and which hardware features are missing.
+
+Keep all user-supplied system files out of source control and release packages.
+
+## GBA and DS development history and open issues
 
 ## Phase 1: Stabilize In-House GBA Core
 
