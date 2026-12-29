@@ -9,10 +9,6 @@
 namespace emugbds::frontend {
 
 bool App::Run(uint64_t& executed_frames, std::string& error) {
-    const update::Start start = update::BeginStart(update_source_, InstallFolder(), options_.after_update, update_lock_);
-    if (start.leave) {
-        return true;
-    }
     if (!InitSdl(error)) {
         ShutdownSdl();
         return false;
@@ -26,11 +22,6 @@ bool App::Run(uint64_t& executed_frames, std::string& error) {
         SDL_ShowWindow(window_);
     }
     awake_until_ = Clock::now() + kAwakeTime;
-    if (!start.notice.empty()) {
-        ShowNotice(start.notice);
-        settings_.update_skip = start.failed_version.empty() ? settings_.update_skip : start.failed_version;
-    }
-    bool new_version = start.first;
     if (options_.has_rom) {
         runtime::BootConfig config = options_.boot;
         const std::vector<std::string> problems = ResolvePaths(config);
@@ -42,14 +33,9 @@ bool App::Run(uint64_t& executed_frames, std::string& error) {
         while (!quit_) {
             WaitWhileIdle();
             Frame();
-            if (new_version && update::FinishStart(InstallFolder(), update_lock_)) { // it draws, so it stays
-                new_version = false;
-                ShowStatus(std::string("Updated to ") + kTitle);
-            }
         }
     } while (!MayQuit());
 
-    StopUpdateWork();
     executed_frames = executed_frames_;
     if (!fullscreen_ && (SDL_GetWindowFlags(window_) & (SDL_WINDOW_MINIMIZED | SDL_WINDOW_MAXIMIZED)) == 0u) {
         SDL_GetWindowPosition(window_, &windowed_.x, &windowed_.y);
@@ -139,7 +125,6 @@ void App::Frame() {
         CheckLook();
         parts_.look = std::chrono::duration<double, std::milli>(Clock::now() - look_begin).count();
     }
-    TickUpdates();
     const bool hidden = Hidden();
     if (!hidden) {
         ImGui_ImplOpenGL3_NewFrame();
@@ -261,7 +246,6 @@ void App::WaitWhileIdle() {
         wake_at(status_.empty() ? 0.0 : kStatusSeconds - SecondsSince(status_time_));
         wake_at(fullscreen_ ? kPointerSeconds - SecondsSince(mouse_time_) : 0.0);
         wake_at(ImGui::GetIO().WantTextInput ? 0.1 : 0.0); // the text cursor blinks
-        wake_at(update_work_ ? 0.1 : 0.0); // its progress
     }
     if (SDL_NumJoysticks() == 0) {
         SDL_WaitEventTimeout(nullptr, static_cast<int>(seconds * 1000.0));

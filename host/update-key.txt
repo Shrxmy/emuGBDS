@@ -1,4 +1,0 @@
-# The three public keys that emuGBDS updates are checked with; two of them must sign. ECDSA P-256, X then Y, 128 hex digits a line.
-# tools/new-update-key.ps1 makes them. The private halves never go into this repository. See docs/RELEASING.md.
-# While there are not exactly three here, the program is built without updates and nothing can be signed.
-808a0dad03e140a167fe45c002f8303244d22cdf959f8840f4dd1441a22c28ab573905fc339eb0cdd249be0262633f2d2c66072f5902bc4887e167faeafd13f1

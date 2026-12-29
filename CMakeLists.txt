@@ -2,41 +2,11 @@ cmake_minimum_required(VERSION 3.20)
 
 # The one place the version lives: shown by --version, the window title, and Help > About.
 project(emuGBDS VERSION 0.6.0 LANGUAGES C CXX)
-set(EMUGBDS_PRERELEASE "" CACHE STRING "beta.1 makes 0.7.0-beta.1, which only those who asked for prereleases are offered; empty: a stable release")
+set(EMUGBDS_PRERELEASE "" CACHE STRING "beta.1 makes 0.7.0-beta.1; empty: a stable release")
 set(EMUGBDS_FULL_VERSION "${PROJECT_VERSION}")
 if(EMUGBDS_PRERELEASE)
     string(APPEND EMUGBDS_FULL_VERSION "-${EMUGBDS_PRERELEASE}")
 endif()
-
-# Updates (docs/RELEASING.md): the public keys releases are checked with. Without one the program never updates itself.
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS host/update-key.txt)
-file(STRINGS host/update-key.txt EMUGBDS_UPDATE_KEYS REGEX "^[^#]")
-# tools/update-test.py only: other keys, a server on this PC and a made-up version. Such a build says so everywhere.
-option(EMUGBDS_UPDATE_TEST "Trust the disposable key and server of an updater test" OFF)
-set(EMUGBDS_UPDATE_DEFINITIONS EMUGBDS_UPDATE_TEST_MARK="")
-if(EMUGBDS_UPDATE_TEST)
-    set(EMUGBDS_UPDATE_KEYS "${EMUGBDS_UPDATE_TEST_KEYS}")
-    set(EMUGBDS_FULL_VERSION "${EMUGBDS_UPDATE_TEST_VERSION}")
-    set(EMUGBDS_UPDATE_DEFINITIONS EMUGBDS_UPDATE_TEST_MARK=" UPDATE TEST" EMUGBDS_UPDATE_TEST_URL="${EMUGBDS_UPDATE_TEST_URL}")
-    if(NOT EMUGBDS_UPDATE_TEST_URL MATCHES "^http://127\\.0\\.0\\.1:[0-9]+$")
-        message(FATAL_ERROR "An updater test only talks to this PC.")
-    endif()
-endif()
-foreach(key IN LISTS EMUGBDS_UPDATE_KEYS)
-    string(LENGTH "${key}" key_length)
-    if(NOT (key MATCHES "^[0-9a-f]+$" AND key_length EQUAL 128))
-        message(FATAL_ERROR "host/update-key.txt: expected lines of 128 hex digits")
-    endif()
-endforeach()
-list(LENGTH EMUGBDS_UPDATE_KEYS key_count)
-list(REMOVE_DUPLICATES EMUGBDS_UPDATE_KEYS)
-list(LENGTH EMUGBDS_UPDATE_KEYS distinct_keys)
-if(NOT key_count EQUAL 3 OR NOT distinct_keys EQUAL 3)
-    message(STATUS "Automatic updates disabled: three distinct public keys required")
-    set(EMUGBDS_UPDATE_KEYS "")
-endif()
-list(JOIN EMUGBDS_UPDATE_KEYS " " EMUGBDS_UPDATE_KEYS)
-list(APPEND EMUGBDS_UPDATE_DEFINITIONS EMUGBDS_VERSION="${EMUGBDS_FULL_VERSION}" EMUGBDS_UPDATE_KEYS="${EMUGBDS_UPDATE_KEYS}")
 
 # Link the C runtime statically so the released exe runs without the VC++ redistributable.
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
@@ -156,7 +126,6 @@ set(EMUGBDS_WINDOW_SOURCES
     host/src/frontend/AppSession.cpp
     host/src/frontend/AppSettings.cpp
     host/src/frontend/AppStart.cpp
-    host/src/frontend/AppUpdate.cpp
     host/src/frontend/AppThreads.cpp
     host/src/frontend/AppUi.cpp
     host/src/frontend/AppVault.cpp
@@ -188,9 +157,6 @@ add_library(emugbds_core OBJECT
     ${EMUGBDS_CORE_COMMON_SOURCES}
     host/src/gba/GbaCartridgeHeader.cpp
     host/src/nds/NdsCartridgeHeader.cpp
-    host/src/update/Download.cpp
-    host/src/update/Install.cpp
-    host/src/update/Manifest.cpp
     host/src/cores/InHouseDsCoreAdapter.cpp
     host/src/cores/InHouseGbaCoreAdapter.cpp
 )
@@ -198,12 +164,11 @@ target_include_directories(emugbds_core PUBLIC host/include)
 if(WIN32)
     target_compile_definitions(emugbds_core PUBLIC _CRT_SECURE_NO_WARNINGS)
     target_link_libraries(emugbds_core PUBLIC ws2_32) # local wireless between windows
-    target_link_libraries(emugbds_core PUBLIC bcrypt winhttp) # updates
 endif()
 
 add_executable(emugbds host/src/main.cpp host/src/core/HostPerformance.cpp)
 target_link_libraries(emugbds PRIVATE emugbds_core)
-target_compile_definitions(emugbds PRIVATE ${EMUGBDS_UPDATE_DEFINITIONS})
+target_compile_definitions(emugbds PRIVATE EMUGBDS_VERSION="${EMUGBDS_FULL_VERSION}")
 # Profile-guided optimization for release builds: tools/build-release.ps1 sets these.
 set(EMUGBDS_PGO "" CACHE STRING "gen = instrument, use = optimize with the profile, empty = off")
 set(EMUGBDS_PGD "" CACHE FILEPATH "The profile database for EMUGBDS_PGO")
@@ -263,11 +228,10 @@ if(BUILD_TESTING)
         tests/GbaTests.cpp
         tests/GbaVideoTests.cpp
         tests/RuntimeTests.cpp
-        tests/UpdateTests.cpp
         host/src/core/HostPerformance.cpp
     )
     target_link_libraries(emugbds_tests PRIVATE emugbds_core)
-    foreach(suite arm gba-cpu gba gba-video ds ds-video ds-devices runtime frontend update)
+    foreach(suite arm gba-cpu gba gba-video ds ds-video ds-devices runtime frontend)
         add_test(NAME unit_${suite} COMMAND emugbds_tests ${suite})
     endforeach()
 
@@ -288,7 +252,7 @@ if(BUILD_TESTING)
         target_include_directories(emugbds_ui_tests PRIVATE host/src/frontend
             "${EMUGBDS_IMGUI_DIR}" "${EMUGBDS_IMGUI_DIR}/backends")
         target_compile_definitions(emugbds_ui_tests PRIVATE IMGUI_ENABLE_TEST_ENGINE EMUGBDS_UI_TESTS
-            ${EMUGBDS_UPDATE_DEFINITIONS})
+            EMUGBDS_VERSION="${EMUGBDS_FULL_VERSION}")
         target_link_libraries(emugbds_ui_tests PRIVATE emugbds_core ${EMUGBDS_SDL2_TARGET})
         if(WIN32)
             target_sources(emugbds_ui_tests PRIVATE host/src/app.rc) # the start page shows the icon
@@ -327,15 +291,13 @@ if(BUILD_TESTING)
             add_test(NAME long_endurance COMMAND Python3::Interpreter
                 "${CMAKE_CURRENT_SOURCE_DIR}/tools/endurance-test.py" --exe $<TARGET_FILE:emugbds> --minutes 45)
             set_tests_properties(long_endurance PROPERTIES TIMEOUT 3600 LABELS long RUN_SERIAL ON)
-            add_test(NAME long_update COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/tools/update-test.py")
-            set_tests_properties(long_update PROPERTIES TIMEOUT 1200 LABELS long RUN_SERIAL ON)
         endif()
     endif()
 
-    # Signing a release with keys made for the test (docs/RELEASING.md).
+    # What a release zip may contain (docs/RELEASING.md), on made-up packages.
     find_program(EMUGBDS_PWSH pwsh)
     if(WIN32 AND EMUGBDS_PWSH)
-        add_test(NAME tool_signing COMMAND "${EMUGBDS_PWSH}" -NoProfile -File "${CMAKE_CURRENT_SOURCE_DIR}/tests/SigningTest.ps1")
+        add_test(NAME tool_package COMMAND "${EMUGBDS_PWSH}" -NoProfile -File "${CMAKE_CURRENT_SOURCE_DIR}/tests/PackageTest.ps1")
     endif()
 
     add_test(NAME cli_version COMMAND emugbds --version)
@@ -380,7 +342,7 @@ if(BUILD_TESTING)
         PASS_REGULAR_EXPRESSION "Completed 3 frame\\(s\\) in mode GBA\\.")
 endif()
 
-# Local unsigned ZIP only. For a release use tools/build-release.ps1 and docs/RELEASING.md.
+# Local ZIP only. For a release use tools/build-release.ps1 and docs/RELEASING.md.
 install(TARGETS emugbds RUNTIME DESTINATION .)
 install(FILES README.md PRIVACY.md LICENSE THIRD_PARTY_NOTICES.md CHANGELOG.md DESTINATION .)
 install(FILES host/third_party/imgui/LICENSE.txt DESTINATION licenses RENAME imgui-LICENSE.txt)

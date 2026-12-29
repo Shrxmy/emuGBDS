@@ -15,16 +15,16 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 MAY = {  # what: (how it is spelled, the files allowed to)
-    "the internet": (r"(?i:winhttp|wininet|urlmon|msxml|DnsQuery)|URLDownload|libcurl", {"update/Download.cpp"}),
+    "the internet": (r"(?i:winhttp|wininet|urlmon|msxml|DnsQuery)|URLDownload|libcurl", set()),
     "sockets": (r"(?i:winsock|ws2tcpip|ws2_32|wsock32)|WSAStartup|WSASocket|::socket\(", {"inds/UdpWifiLink.cpp"}),
-    "other programs": (r"CreateProcess|ShellExecute|SHOpenFolder|WinExec|SDL_OpenURL|SDL_CreateProcess|(?m:^\s*|[;{(=!:]\s*)system\(|\b_w?(system|popen|spawn|exec)[a-z]*\(", {"update/Install.cpp", "frontend/WindowsShell.cpp"}),
+    "other programs": (r"CreateProcess|ShellExecute|SHOpenFolder|WinExec|SDL_OpenURL|SDL_CreateProcess|(?m:^\s*|[;{(=!:]\s*)system\(|\b_w?(system|popen|spawn|exec)[a-z]*\(", {"frontend/WindowsShell.cpp"}),
     "the PC microphone": (r"SDL_OpenAudioDevice\(\s*[^,]+,\s*1\s*,", {"frontend/AppInput.cpp"}),
     "libraries by name, which the check of the program cannot see": (r"LoadLibrary|LoadPackagedLibrary|LdrLoadDll|SDL_LoadObject|\bGetProcAddress", set()),
     "a service or start-up entry": (r"CreateService|CurrentVersion\\\\Run|schtasks|RegSet|RegCreate", set()),
 }
-ADDRESSES = ("https://github.com/Shrxmy/emuGBDS/", "https://api.github.com/repos/Shrxmy/emuGBDS/", "http://127.0.0.1")
+ADDRESSES = {"https://github.com/Shrxmy/emuGBDS/releases"}  # the button in About opens it in the browser
 EXE_LIBRARIES = {"sdl2.dll", "kernel32.dll", "user32.dll", "gdi32.dll", "advapi32.dll", "shell32.dll", "ole32.dll", "dwmapi.dll", "imm32.dll",
-                 "opengl32.dll", "bcrypt.dll", "ws2_32.dll", "winhttp.dll"}
+                 "opengl32.dll", "ws2_32.dll"}
 NETWORK_LIBRARIES = {"ws2_32.dll", "wsock32.dll", "winhttp.dll", "wininet.dll", "urlmon.dll"}
 
 
@@ -37,7 +37,7 @@ def source_problems(root: Path) -> list[str]:
             if re.search(pattern, text) and not any(name.endswith(file) for file in files):
                 found.append(f"{name} uses {what}")
         code = re.sub(r"^\s*//.*$", "", text, flags=re.MULTILINE)
-        found += [f"{name} has the address {url}" for url in re.findall(r'"(https?://[^"]*)"', code) if not url.startswith(ADDRESSES)]
+        found += [f"{name} has the address {url}" for url in re.findall(r'"(https?://[^"]*)"', code) if url not in ADDRESSES]
     return found
 
 
@@ -71,11 +71,19 @@ def test_itself() -> None:
         source = Path(folder) / "src" / "new.cpp"
         source.parent.mkdir()
         for line in ('#include <WinHttp.h>', 'WSASocketW(2, 1, 6);', '_wsystem(L"x");', 'system("x");', 'LoadLibraryW(L"x.dll");',
-                     'GetProcAddress(library, "send");', 'RegSetValueExW(key);', 'SDL_OpenAudioDevice(name, 1, &a, &b, 0);', 'auto url = "https://example.com/";'):
+                     'GetProcAddress(library, "send");', 'RegSetValueExW(key);', 'SDL_OpenAudioDevice(name, 1, &a, &b, 0);', 'auto url = "https://example.com/";',
+                     'auto url = "https://github.com/Shrxmy/emuGBDS/releases/latest/download/x.txt";', 'auto url = "http://127.0.0.1:8000/";'):
             source.write_text(line, encoding="utf-8")
             assert len(source_problems(Path(folder))) == 1, f"not found, or twice: {line}"
         source.write_text('SDL_GL_GetProcAddress("glFenceSync"); // https://example.com/', encoding="utf-8")
         assert not source_problems(Path(folder)), "graphics functions are fine"
+        # Files that may do one thing may not do another.
+        socket = Path(folder) / "src" / "inds" / "UdpWifiLink.cpp"
+        socket.parent.mkdir()
+        socket.write_text("WSAStartup(1, &data);", encoding="utf-8")
+        assert not source_problems(Path(folder)), "local wireless is fine"
+        socket.write_text("WinHttpOpen(L\"x\");", encoding="utf-8")
+        assert len(source_problems(Path(folder))) == 1, "a web request is not, anywhere"
 
 
 def main() -> int:

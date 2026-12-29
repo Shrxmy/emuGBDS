@@ -22,7 +22,6 @@ int Run(const std::vector<std::string_view>& wanted) {
         {"ds-devices", DsDevicesTests()},
         {"runtime", RuntimeTests()},
         {"frontend", FrontendTests()},
-        {"update", UpdateTests()},
     };
     int run = 0;
     int failures = 0;

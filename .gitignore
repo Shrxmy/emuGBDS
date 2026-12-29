@@ -42,7 +42,7 @@ CMakeUserPresets.json
 *.rtc
 __pycache__/
 
-# Private keys never belong here (docs/RELEASING.md)
+# Private keys never belong here
 *.pem
 *.pfx
 

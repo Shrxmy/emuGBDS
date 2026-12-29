@@ -1,7 +1,0 @@
-# Which update keys copies of emuGBDS in use may trust. tools/sign-release.ps1 only lets a release out that all of them accept,
-# and stops if the last line is not what host/update-key.txt has. Lines are added when a key changes (docs/RELEASING.md):
-#
-#   trusted <first version with these keys> <key> <key> <key>
-#   retired <key>      no longer in host/update-key.txt: it can never come back
-#
-# Removing a "trusted" line gives up on the copies that have only those keys: they need a new download by hand.

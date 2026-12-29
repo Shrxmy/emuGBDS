@@ -626,6 +626,8 @@ void PropertiesAndReport(const fs::path& gba, const fs::path& nds) {
     app.show_report_ = false;
     ui.Click("##MainMenuBar", "Tools");
     ui.Click("##Menu", "About emuGBDS");
+    Expect(ui.Find("About emuGBDS", "Release page") != nullptr, "About says where new versions are");
+    ui.Shot("about");
     ui.Click("About emuGBDS", "Diagnostic report...");
     Expect(app.show_report_ && ui.Find("About emuGBDS", "Close") == nullptr, "About leads to it");
     app.settings_ = {};
@@ -1064,159 +1066,6 @@ void SettingsPages(const fs::path& gba) {
     Expect(ui.Find("##MainMenuBar", "File") != nullptr, "and stays while a menu is open");
     Expect(ui.Find("##Menu", "Screenshot") != nullptr && ui.Find("##Menu", "Sunlight") == nullptr, "a game without the sensor has no light to set");
     ui.app.fullscreen_ = false;
-}
-
-// The notification and the settings, with nobody at the other end. tools/update-test.py has a server and installs.
-void Updates(const fs::path& gba) {
-    fs::remove(g_home / "emugbds.ini");
-    const auto wait = [](Ui& ui) {
-        for (int i = 0; i < 1000 && ui.app.update_work_; ++i) {
-            ui.Frames(1);
-            std::this_thread::sleep_for(std::chrono::milliseconds(10));
-        }
-        ui.Frames(2);
-        Expect(!ui.app.update_work_, "the work under way ends");
-    };
-    const auto offer = [](Ui& ui, const std::string& notes) {
-        ui.app.update_ = {};
-        ui.app.update_.found = update::Found::Update;
-        ui.app.update_.manifest.version = "0.6.1";
-        ui.app.update_.manifest.size = 1500000u;
-        ui.app.update_.manifest.notes = notes;
-        ui.app.update_stage_ = App::UpdateStage::Available;
-        ui.app.update_card_ = true;
-        ui.Frames(3);
-    };
-    {
-        Ui ui;
-        ui.app.update_source_.public_keys.clear();
-        ui.Settings("General");
-        Expect(ui.Find("/##page_", "Check Now###look") == nullptr && ui.Find("/##page_", "Include prereleases") == nullptr, "a build without a key offers no updates");
-        ui.Shot("updates-no-key");
-    }
-    Ui ui;
-    ui.app.update_source_ = {"0.6.0", std::string(128u, '1'), "http://127.0.0.1:9/releases", "http://127.0.0.1:9/api"}; // nobody there
-    ui.Frames(3);
-    Expect(!ui.app.update_looked_, "a hidden window does not go online by itself");
-    ui.app.options_.hidden = false;
-    ui.Frames(1);
-    Expect(ui.app.update_stage_ == App::UpdateStage::Checking, "a first start looks for an update");
-    wait(ui);
-    Expect(ui.app.update_message_.empty() && !ui.app.update_card_ && ui.app.notices_.empty() && !ui.app.error_popup_ && ui.app.settings_.update_checked == 0,
-        "offline: not a word, and the next start tries again");
-    ui.Settings("General");
-    ui.Click("/##page_", "Check Now###look");
-    wait(ui);
-    Expect(ui.app.update_message_.find("cannot be reached") != std::string::npos, "asked by hand, it says why");
-    ui.Shot("updates-settings");
-    ui.Click("/##page_", "Include prereleases");
-    ui.Click("/##page_", "Download updates automatically (installing always asks)");
-    Expect(ui.app.settings_.update_prereleases && ui.app.settings_.update_download && ui.app.update_message_.empty(), "both can be chosen");
-    const auto automatic = std::make_shared<App::UpdateWork>();
-    ui.app.update_work_ = automatic;
-    ui.app.update_by_hand_ = false;
-    ui.app.update_stage_ = App::UpdateStage::Downloading;
-    ui.app.update_.manifest.size = 1000u;
-    ui.Click("/##page_", "Check for updates");
-    Expect(!ui.app.settings_.update_check && automatic->progress.cancel && !ui.app.update_work_ &&
-        ui.app.update_stage_ == App::UpdateStage::Idle, "turning off automatic checks cancels an automatic download");
-    ui.Press(SDL_SCANCODE_ESCAPE);
-
-    // When it is due.
-    const auto now = static_cast<int64_t>(std::time(nullptr));
-    const auto looks = [&](bool on, int days, int64_t last) {
-        ui.app.settings_.update_check = on;
-        ui.app.settings_.update_days = days;
-        ui.app.settings_.update_checked = last;
-        ui.app.update_looked_ = false;
-        ui.app.update_stage_ = App::UpdateStage::Idle;
-        ui.Frames(1);
-        const bool looked = ui.app.update_looked_;
-        wait(ui);
-        return looked;
-    };
-    Expect(!looks(false, 1, 0), "turned off, it never looks");
-    Expect(!looks(true, 1, now - 23 * 3600) && looks(true, 1, now - 25 * 3600), "once a day");
-    Expect(!looks(true, 7, now - 6 * 86400) && looks(true, 7, now - 8 * 86400), "or a week");
-    Expect(looks(true, 30, now + 86400), "a clock that was set back does not stop it");
-    ui.app.settings_.update_checked = 0;
-    ui.app.update_looked_ = false;
-    ui.app.options_.hidden = true; // until the game is there
-    ui.Drop(gba);
-    ui.app.options_.hidden = false;
-    ui.Frames(5);
-    Expect(!ui.app.update_looked_ && !ui.app.update_work_, "never during a game");
-    offer(ui, "New");
-    Expect(ui.Find("##update", "Skip Version") == nullptr, "nor is anything shown");
-    ui.app.update_stage_ = App::UpdateStage::Ready;
-    ui.app.update_restart_ = true;
-    ui.Frames(3);
-    Expect(!ui.app.quit_ && !ui.app.update_restart_, "nor restarted, although a download is ready");
-    ui.app.settings_.update_check = false;
-    ui.app.CloseGame();
-    ui.Frames(3);
-    Expect(ui.Find("##update", "Install & Restart") != nullptr, "it is offered once the game is closed");
-    ui.app.options_.hidden = true;
-
-    offer(ui, "DS accuracy\n- Something is better than it was, and this line is long enough to need a second one.\n- And more\n- And more\n- And more\n- And more\n- The end\n");
-    ui.Shot("updates-card");
-    SDL_SetWindowSize(ui.app.window_, 720, 510);
-    ui.Frames(2);
-    const Item* open = ui.Find("##start", "Open ROM...");
-    const Item* card = ui.Find("##update", "Download & Restart");
-    Expect(open != nullptr && card != nullptr && open->box.Max.y < ImGui::FindWindowByName("##update")->Pos.y, "the notification leaves the start page's button free");
-    ui.Shot("updates-card-small-window");
-    ui.Click("##update", "Remind Me Later");
-    Expect(!ui.app.update_card_ && ui.app.settings_.update_skip.empty(), "later: it goes away, for now");
-    offer(ui, "");
-    ui.Click("##update", "Skip Version");
-    Expect(!ui.app.update_card_, "skipped: it goes away");
-    {
-        Settings saved;
-        std::string error;
-        Expect(saved.Load(g_home / "emugbds.ini", error) && saved.update_skip == "0.6.1", "and that is remembered");
-    }
-    // What a finished look leads to.
-    const auto found = [&](bool by_hand) {
-        ui.app.update_card_ = false;
-        ui.app.update_stage_ = App::UpdateStage::Checking;
-        ui.app.update_by_hand_ = by_hand;
-        ui.app.update_work_ = std::make_shared<App::UpdateWork>();
-        ui.app.update_work_->check = ui.app.update_;
-        ui.app.update_work_->finished = true;
-        ui.Frames(2);
-        return ui.app.update_card_;
-    };
-    ui.app.settings_.update_download = false;
-    Expect(!found(false) && found(true), "a skipped version is only offered to a player who asks");
-    ui.app.update_.manifest.version = "0.6.2";
-    ui.app.update_.seen = 1234567890;
-    Expect(found(false), "the next one is offered again");
-    ui.app.update_.seen = 0;
-    Expect(found(false) && ui.app.settings_.update_seen == 1234567890, "the newest update information seen is remembered");
-    ui.Click("##update", "Download & Restart");
-    wait(ui);
-    Expect(ui.app.update_stage_ == App::UpdateStage::Available && ui.app.update_failed_ && !ui.app.quit_ && ui.app.update_card_, "a failed download says so and changes nothing");
-    ui.Shot("updates-card-failed");
-    ui.app.settings_.theme = Theme::Light;
-    ui.app.ApplyLook();
-    ui.app.update_stage_ = App::UpdateStage::Downloading;
-    ui.app.update_work_ = std::make_shared<App::UpdateWork>();
-    ui.app.update_work_->progress.done = 700000u;
-    ui.Frames(2);
-    ui.Shot("updates-card-downloading-light");
-    ui.Click("##update", "Cancel");
-    Expect(ui.app.update_stage_ == App::UpdateStage::Available && !ui.app.update_work_, "a download can be cancelled");
-    ui.app.update_failed_ = false;
-    ui.app.update_card_ = true;
-    ui.app.update_stage_ = App::UpdateStage::Ready;
-    ui.Frames(2);
-    ui.Click("##update", "Install & Restart"); // there is no program in this folder to start
-    Expect(!ui.app.quit_ && ui.Find("Error", "OK") != nullptr, "if the updater cannot start, the window stays open and says so");
-    ui.Click("Error", "OK");
-    ui.app.settings_ = {};
-    std::error_code error;
-    fs::remove_all(g_home / "emugbds-update", error);
 }
 
 void DsAndMenus(const fs::path& nds) {
@@ -2244,7 +2093,6 @@ int main(int argc, char** argv) {
             {"memory_viewer", [&] { MemoryViewer(roms / "ui.gba", roms / "ds.nds"); }},
             {"properties_and_report", [&] { PropertiesAndReport(roms / "ui.gba", roms / "ds.nds"); }},
             {"settings_pages", [&] { SettingsPages(roms / "ui.gba"); }},
-            {"updates", [&] { Updates(roms / "ui.gba"); }},
             {"ds_and_menus", [&] { DsAndMenus(roms / "ds.nds"); }},
             {"vault", [&] { Vault(roms / "ui.gba"); }},
             {"safe_switching", [&] { SafeSwitching(roms / "ui.gba", roms / "ds.nds"); }},

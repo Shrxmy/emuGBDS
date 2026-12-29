@@ -26,9 +26,9 @@ A Game Boy Advance and Nintendo DS emulator for Windows x64, written from scratc
 You can start most games directly. Some games need a BIOS dump, and the original DS menu
 requires DS BIOS and firmware dumps. Use your own games and system files. None are included.
 
-Starting with v0.6.0, builds with all three trusted public keys can show available updates on the start page.
-Updates install only with your approval. To turn off automatic checks, clear **Settings → General → Check for updates**.
-Builds without the full key set cannot check for updates.
+emuGBDS does not look for new versions. To update, close it, extract the new ZIP and copy the files
+inside its folder over the old ones: your settings, saves and states stay. Each release has a `.sha256` file to compare the download with:
+`Get-FileHash emuGBDS-0.6.0-windows-x64.zip`.
 
 Press `Ctrl+,` to open **Settings**. Choose **This game** to give a game its own controls,
 sound, window size or DS screen layout.

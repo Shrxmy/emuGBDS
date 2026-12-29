@@ -449,6 +449,5 @@ std::vector<NamedTest> DsVideoTests();
 std::vector<NamedTest> DsDevicesTests();
 std::vector<NamedTest> RuntimeTests();
 std::vector<NamedTest> FrontendTests();
-std::vector<NamedTest> UpdateTests();
 
 } // namespace emugbds::tests

@@ -548,22 +548,13 @@ void TestFrontendSettings(TestContext& t) {
     t.Expect(hand_edited.keys[1] == "Q", "a CRLF line still sets its key");
     t.Expect(hand_edited.games.empty(), "malformed settings of one game are ignored");
 
-    // Updates: what a file from before has nothing about, what comes back, and what is not believed.
-    Settings updates;
-    t.Expect(updates.update_check && !updates.update_prereleases && !updates.update_download && updates.update_days == 1 && updates.update_checked == 0 && updates.update_seen == 0,
-        "updates: looked for daily, stable ones only, and never fetched unasked");
-    updates.update_check = false;
-    updates.update_prereleases = updates.update_download = true;
-    updates.update_days = 7;
-    updates.update_checked = 1234567890;
-    updates.update_skip = "0.6.1";
-    updates.update_seen = 1234567891;
-    Settings updates_back;
-    t.Expect(updates.Save(path, error) && updates_back.Load(path, error) && !updates_back.update_check && updates_back.update_prereleases && updates_back.update_download &&
-        updates_back.update_days == 7 && updates_back.update_checked == 1234567890 && updates_back.update_skip == "0.6.1" && updates_back.update_seen == 1234567891, "the update settings come back");
-    WriteFile(path, {'u', 'p', 'd', 'a', 't', 'e', '_', 'd', 'a', 'y', 's', '=', '0', '\n'});
-    updates_back = {};
-    t.Expect(updates_back.Load(path, error) && updates_back.update_days == 1, "an interval that is not offered is ignored");
+    // Development builds of 0.6.0 could update themselves. Their settings are dropped, the rest of the file is kept.
+    std::ofstream(path) << "update_check=1\nupdate_download=1\nupdate_days=7\nupdate_checked=1234567890\nupdate_seen=1\nupdate_skip=0.6.1\nvolume=40\n";
+    Settings from_updater;
+    t.Expect(from_updater.Load(path, error) && from_updater.volume == 40 && from_updater.Save(path, error), "a file with updater settings loads");
+    std::ostringstream rewritten;
+    rewritten << std::ifstream(path).rdbuf();
+    t.Expect(rewritten.str().find("volume=40") != std::string::npos && rewritten.str().find("update_") == std::string::npos, "and they are gone once it is saved");
 
     // Pinned games are never pushed out of the list, and a list of only pinned games still takes a new one.
     Settings pins;

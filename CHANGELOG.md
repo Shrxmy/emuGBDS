@@ -75,7 +75,8 @@ DS accuracy
 - The console's clock can be set, in the DS menu or by a game. It is kept in a small `.rtc` file beside the firmware.
 - The cartridge's save chip shows that it is busy for as long as a write takes, and ignores other commands until then.
 - The clock's alarms work, as do its interrupts every minute or up to 32,768 times a second. An alarm wakes a sleeping console.
-  A console reset keeps them, as the clock's battery does.
+  A console reset keeps them, as the clock's battery does. Closing the game still forgets them, and no game has been
+  checked with them yet, only test programs.
 - Waiting for the cartridge costs the PC much less: about 40% less work while The World Ends with You loads.
 - DMA at the start of the display, windows that reach into V-Blank, VRAM banks mapped over each other, touch pressure and the
   microphone's gain follow the hardware.
@@ -95,19 +96,13 @@ App
   disconnects, and goes on when it is back or you press a button on another.
 - View > Frame times and sound gaps adds the average and longest frame of the last second, and the gaps in the
   sound, to the speed display. The speed is no longer hidden behind the picture in fullscreen.
-- Updates: once a day, on the start page, emuGBDS asks GitHub whether there is a new version. A small notification
-  offers Download & Restart, Remind Me Later or Skip Version. Settings > General has the interval, prereleases,
-  automatic download (off) and a switch to turn it all off. Installation requires approval and waits until the game closes.
-  GitHub sees your IP address when checking for updates. The app sends no gameplay or diagnostic reports.
+- emuGBDS never goes online. Tools > About has a button that opens the release page in your browser. Releases come with a SHA-256
+  checksum of the zip.
 - When Windows wakes the emulator late between two frames, the game and its sound go on. That used to leave a gap in the sound.
   They also go on while Windows is slow to answer the look-up of its theme and scale, once a second.
 - On Windows 11, a minimized or covered game with no sound device keeps its full speed. It ran at about 54 frames a second.
 - F1 opens the CPU / IO panel, where the optional performance monitor shows CPU, memory and battery readings.
   Tools > Memory viewer lets you inspect GBA and DS memory without changing it.
-- An update is signed by the project and checked before it replaces only the program's own files. If that is interrupted or
-  the new version does not start, the old one comes back. Versions before 0.6.0 have to be updated by hand once more.
-- Update information expires, and older information than your PC has already seen is refused, so nobody can hide a new version from
-  you for long. Downloads that never end, are too large for the drive or too slow are given up.
 - Files that are far too large to be a ROM, BIOS file, save or state are refused before they are read.
 - `--script-out` creates the folder if it is missing.
 

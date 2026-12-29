@@ -12,7 +12,6 @@
 //   AppInfo.cpp      game properties, the diagnostic report
 //   AppStart.cpp     the start page
 //   AppSettings.cpp  the Settings window
-//   AppUpdate.cpp    looking for a new version, the notification about it
 //   AppDebug.cpp     performance monitor, memory viewer
 //   AppUi.cpp        menus, status bar, debug panel, dialogs, messages
 
@@ -21,7 +20,6 @@
 #include "FileBrowser.h"
 #include "Theme.h"
 #include "WindowsShell.h"
-#include "../update/BuiltIn.h"
 #include "emugbds/core/SaveFile.h"
 #include "emugbds/core/SaveVault.h"
 #include "emugbds/frontend/FrameStats.h"
@@ -30,7 +28,6 @@
 #include "emugbds/frontend/Settings.h"
 #include "emugbds/frontend/Text.h"
 #include "emugbds/ingba/Backup.h"
-#include "emugbds/update/Update.h"
 
 #include "imgui.h"
 #include "imgui_impl_opengl3.h"
@@ -79,7 +76,7 @@ constexpr auto kFrameLate = std::chrono::milliseconds(25); // longer than any fr
 constexpr int kMostCovered = 20; // frames the game plays on, about a third of a second, while the window is stuck
 constexpr int kLogoPixels = 128;
 constexpr const char* kTimeFormat = "%Y-%m-%d %H:%M";
-constexpr const char* kTitle = "emuGBDS " EMUGBDS_VERSION EMUGBDS_UPDATE_TEST_MARK;
+constexpr const char* kTitle = "emuGBDS " EMUGBDS_VERSION;
 
 struct MemoryRegion {
     const char* name;
@@ -144,14 +141,6 @@ private:
     enum class Browse { Rom, GbaBios, Bios7, Bios9, Firmware, Slot1, Slot2 };
     enum class Page { General, Video, Sound, Controls, Saves, Ds, Bios, Game }; // of the Settings window
     enum class SlotAction { Overwrite, Rename, Delete, LoadLegacy };                 // that a dialog asks about
-    enum class UpdateStage { Idle, Checking, Available, Downloading, Ready, Installing };
-    struct UpdateWork { // shared with the thread that does it
-        update::Progress progress;
-        update::CheckResult check;
-        bool downloaded = false;
-        std::string error;
-        std::atomic<bool> finished = false; // the last thing the thread sets
-    };
     enum class ErrorAction { None, BiosSettings, SaveBackups };           // a button besides OK
     struct Chord { // a keyboard shortcut
         SDL_Scancode key = SDL_SCANCODE_UNKNOWN;
@@ -388,18 +377,6 @@ private:
     void DrawDsPage();
     void DrawBiosPage();
     void DrawGamePage();
-    // Updates. The network and the unpacking happen on a thread that shares nothing but an UpdateWork, and is
-    // left behind when the window closes.
-    std::filesystem::path InstallFolder() const;
-    void TickUpdates();
-    void CheckForUpdates(bool by_hand);
-    void DownloadUpdate(bool by_hand);
-    void FinishUpdateWork();
-    void StopUpdateWork();
-    void InstallUpdate();
-    void DrawUpdateButtons(bool card);
-    void DrawUpdateCard();
-    void DrawUpdateSettings();
     void DrawBindings(Bindings& keys, Bindings& pad, bool for_game);
     // Save Vault: the previous versions of one game's battery save.
     void OpenVault(const std::filesystem::path& rom);
@@ -529,18 +506,6 @@ private:
     bool previous_touch_ = false;
     uint32_t previous_touch_x_ = 0u;
     uint32_t previous_touch_y_ = 0u;
-
-    update::Source update_source_ = update::BuiltInSource();
-    UpdateStage update_stage_ = UpdateStage::Idle;
-    std::shared_ptr<UpdateWork> update_work_; // null: nothing under way
-    update::CheckResult update_;              // the version found
-    std::string update_message_;              // how the last look or download went, for the Settings window
-    bool update_failed_ = false;              // what it says is a problem
-    bool update_by_hand_ = false;             // the player asked for what is under way
-    bool update_looked_ = false;              // by itself, since the start
-    bool update_card_ = false;                // the notification is up
-    bool update_restart_ = false;             // install as soon as it is downloaded
-    core::FileLock update_lock_;              // held while a new version starts for the first time
 
     bool show_settings_ = false;
     Page settings_page_ = Page::General;

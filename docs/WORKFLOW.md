@@ -89,13 +89,7 @@ python tools/cpu-sampler.py
 Restoring a real save, on a copy: `emugbds_ui_tests --recover roms\Game.nds`. Memory after opening
 two games in turn many times: `emugbds_ui_tests --switch 200 roms\A.gba roms\B.nds`.
 
-The updater from end to end, two builds and about a minute of real windows, all in a temporary folder:
-
-```powershell
-python tools/update-test.py
-```
-
-`tools\build-release.ps1` makes the release zip. Signing and publishing it: [RELEASING.md](RELEASING.md).
+`tools\build-release.ps1` makes the release zip and checks it with `tools\check-package.ps1`. Publishing it: [RELEASING.md](RELEASING.md).
 
 ## Common Run Commands
 

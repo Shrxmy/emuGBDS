@@ -2,7 +2,6 @@
 #include "emugbds/core/HostPerformance.h"
 #include "emugbds/core/StateStream.h"
 #include "emugbds/frontend/InputScript.h"
-#include "emugbds/frontend/LogFile.h"
 #include "emugbds/frontend/SaveSlots.h"
 #include "emugbds/frontend/Session.h"
 
@@ -19,8 +18,6 @@
 #include <string>
 #include <utility>
 #include <vector>
-
-#include "update/BuiltIn.h"
 
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -54,7 +51,6 @@ struct CliOptions {
     bool uncapped = false;
     bool debug_stats = false;
     bool no_gba_bios = false;
-    bool after_update = false;
 };
 
 void PrintUsage() {
@@ -119,12 +115,8 @@ bool ParseArgs(const std::vector<std::string>& argv, CliOptions& options, std::s
             return false;
         }
         if (arg == "--version") {
-            std::cout << "emuGBDS " EMUGBDS_VERSION EMUGBDS_UPDATE_TEST_MARK "\n";
+            std::cout << "emuGBDS " EMUGBDS_VERSION "\n";
             return false;
-        }
-        if (arg == "--after-update") { // from the updater, when it opens the program again
-            options.after_update = true;
-            continue;
         }
         if (arg == "--mode") {
             if (i + 1 >= argc) {
@@ -345,29 +337,9 @@ void PrintDsBringUpReport(const emugbds::inds::Core& core) {
     std::cout << "  ARM7 halted (HALTCNT): " << (core.arm7_halted() ? "yes" : "no") << "\n";
 }
 
-// The copy of the program that replaces the installed files, see Update.h.
-int UpdateHelper(const std::string& process) {
-    unsigned long wait_for = 0u;
-    std::from_chars(process.data(), process.data() + process.size(), wait_for);
-#ifdef EMUGBDS_UPDATE_TEST_URL
-    if (const char* stop = std::getenv("EMUGBDS_UPDATE_TEST_STOP")) { // as if the power went after that many files
-        return emugbds::update::RunHelper(emugbds::update::BuiltInSource(), wait_for, [stop](int count) {
-            if (count == std::atoi(stop)) {
-                std::_Exit(99);
-            }
-        });
-    }
-#endif
-    return emugbds::update::RunHelper(emugbds::update::BuiltInSource(), wait_for);
-}
-
 } // namespace
 
 static int Main(const std::vector<std::string>& argv) {
-    if (argv.size() == 3u && argv[1] == "--update-helper") {
-        const emugbds::frontend::LogFile log(std::filesystem::u8path(argv[0]).parent_path().parent_path().parent_path() / "emugbds.log");
-        return UpdateHelper(argv[2]);
-    }
     emugbds::core::PreferPerformanceCores(); // emulation runs on this thread
     CliOptions options;
     std::string error;
@@ -408,10 +380,6 @@ static int Main(const std::vector<std::string>& argv) {
         app.frame_limit = options.frames_explicit ? options.frames : 0u;
         app.uncapped = options.uncapped;
         app.frame_stats = options.frame_stats;
-        app.after_update = options.after_update;
-#ifdef EMUGBDS_UPDATE_TEST_URL
-        app.accept_update = std::getenv("EMUGBDS_UPDATE_TEST_ACCEPT") != nullptr;
-#endif
         if (!emugbds::frontend::RunApp(app, session, executed_frames, error)) {
             std::cerr << "Interactive execution failed: " << error << '\n';
             return 1;

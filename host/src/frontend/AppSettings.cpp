@@ -107,7 +107,6 @@ void App::DrawGeneralPage() {
         SaveSettings();
     }
     ImGui::TextDisabled("Otherwise it runs fast while the key is held. The right trigger is always held.");
-    DrawUpdateSettings();
 }
 
 

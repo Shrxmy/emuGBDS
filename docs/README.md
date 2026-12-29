@@ -7,7 +7,7 @@ If you are new to this codebase, read in this order:
 3. `docs/WORKFLOW.md`
 4. `docs/TESTING.md` (scripted play, states across builds, long runs) and `docs/COMPATIBILITY.md`
 5. `docs/DUAL_SLOT.md` (DS card and GBA cartridge together, DS Download Play)
-6. `docs/RELEASING.md` (making a release, signing it for the updater) and `docs/UPDATE_SECURITY.md` (what the updater protects from)
+6. `docs/RELEASING.md` (making and checking a release)
 7. `docs/ROADMAP.md`
 
 ## Quick Start

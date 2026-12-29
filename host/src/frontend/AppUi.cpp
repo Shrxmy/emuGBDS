@@ -58,7 +58,6 @@ void App::DrawUi() {
     DrawDebugWindow();
     DrawMemoryWindow();
     DrawNotices();
-    DrawUpdateCard();
     DrawPopups();
     popup_open_ = ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel);
 }
@@ -614,7 +613,7 @@ void App::DrawAbout() {
     ImGui::TextDisabled("Game Boy Advance and Nintendo DS");
     ImGui::EndGroup();
     ImGui::Spacing();
-    ImGui::TextWrapped("Written from hardware documentation alone. No accounts, no ads, no telemetry. It goes online only for updates from GitHub, which sees your IP address as any website does. Settings > General turns the checks off.");
+    ImGui::TextWrapped("Written from hardware documentation alone. No accounts, no ads, no telemetry. It never goes online and does not update itself: new versions are on its release page.");
     ImGui::SeparatorText("Thanks to");
     SDL_version sdl{};
     SDL_GetVersion(&sdl);
@@ -623,6 +622,10 @@ void App::DrawAbout() {
     ImGui::BulletText("Omar Cornut and contributors, for Dear ImGui %s", IMGUI_VERSION);
     ImGui::BulletText("The authors of the public test ROMs");
     ImGui::Spacing();
+    if (ImGui::Button("Release page") && !OpenWebPage("https://github.com/Shrxmy/emuGBDS/releases")) {
+        ShowError("The browser could not be opened.");
+    }
+    ImGui::SameLine();
     if (ImGui::Button("Diagnostic report...")) {
         ImGui::CloseCurrentPopup();
         OpenReport();

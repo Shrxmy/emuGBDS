@@ -33,10 +33,6 @@ main.cpp
 - `host/third_party/imgui/`: vendored Dear ImGui (see `VERSION.txt`).
 - `host/src/core/`: what both cores share: `SaveFile` (replacing a file in one step, battery
   saves, locks between windows), `SaveVault` (previous saves), `RomImage`.
-- `host/src/update/`: updates from GitHub releases. `Manifest.cpp` checks versions, signatures and paths,
-  `Download.cpp` fetches (WinHTTP) and unpacks (Windows' `tar.exe`), `Install.cpp` replaces the files from a
-  copy of the program, with a journal and a backup, and undoes it when that was cut short. `BuiltIn.h` holds the
-  addresses and the keys, two of which have to sign. `AppUpdate.cpp` decides when to look and draws the notification. See [RELEASING.md](RELEASING.md) and [UPDATE_SECURITY.md](UPDATE_SECURITY.md).
 - `host/src/runtime/`: frame loop, input forwarding, and output polling.
 - `host/src/cores/`: adapters implementing the common core interface.
 - `host/src/arm/`: shared ARM CPU interpreter, used by the GBA core and the
@@ -159,3 +155,13 @@ The following are intentionally local and ignored:
 Only project-owned source, headers, tests, documentation, and build metadata
 belong in version control. Empty placeholder directories are not retained;
 create a directory when it has an owning module or a real file to put there.
+
+## Files the Emulator Opens
+
+ROMs, BIOS files, saves and states may come from anywhere. Sizes are checked before anything is read, and a state's checksum, tags and
+ranges while it loads; a refused one leaves the game as it was. None of this runs during a frame. The checksum only finds
+accidents: anyone can compute it. Treat states from strangers like any other file from strangers.
+
+The program is built with Control Flow Guard, CET shadow stacks, ASLR and DEP, and finds the DLLs it is linked to only in its own folder and in
+System32. It does not forbid code made at run time or DLLs from other vendors, because graphics drivers, overlays and input methods need both.
+`SDL2.dll` is the SDL project's own build. Nothing is signed with Authenticode, so Windows may warn about a downloaded zip.

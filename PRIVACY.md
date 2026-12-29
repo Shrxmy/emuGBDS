@@ -1,31 +1,17 @@
 # Privacy
 
 emuGBDS runs on your PC. It has no accounts, no ads and no telemetry, and it installs no background service. Nobody
-gets usage statistics, crash reports or a list of your games. Playing never needs the internet.
+gets usage statistics, crash reports or a list of your games.
 
 This page describes version 0.6.0.
 
-## When it goes online
+## It does not go online
 
-Only for updates, and only to GitHub:
+emuGBDS never connects to the internet. It does not look for new versions, and nothing is downloaded or sent.
 
-| When | What happens |
-| --- | --- |
-| On the start page, once a day unless you choose otherwise | It asks GitHub whether there is a new version. |
-| You choose **Check Now** | The same, right away. |
-| You choose **Download & Restart**, or turned on automatic downloads (off at first) | It downloads the new version. |
-| You choose **Release Notes** | Your browser opens the page on GitHub. The browser's own rules apply from there. |
-
-It never starts a check during a game. Builds without update keys cannot check at all.
-
-GitHub can see your **IP address**, the time and which file was requested over HTTPS. The request names the program ("emuGBDS"). It carries no cookies, no account, no ID, and nothing about your
-games, settings or PC. While connecting, Windows may look up GitHub's address, use your proxy and check
-certificates. GitHub handles its side under the
-[GitHub Privacy Statement](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement).
-
-To stay offline, turn off **Settings → General → Check for updates** and avoid the manual update buttons.
-Turning off checks requests cancellation of an automatic check or download in progress. A request already sent
-can still finish. If you started a download yourself, use **Cancel** to stop it. Games work offline.
+**Release page** in **Tools → About emuGBDS** opens the project's page on GitHub in your browser, and only when you press it. From there the
+browser's own rules and the
+[GitHub Privacy Statement](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement) apply.
 
 ## Local wireless
 
@@ -50,7 +36,6 @@ These files are not encrypted, and emuGBDS sends none of them. Beside `emugbds.e
 | `states` | Save states: the console's memory, a small picture and the playing time. |
 | `screenshots`, `dumps`, `reports` | Only what you make yourself. |
 | `rescued-saves` | Copies of saves that could not be written to their place. |
-| `emugbds-update` | A downloaded update, and the previous version until the new one has started. |
 
 Beside each game: its save (`.sav`), up to 20 earlier versions in `.sav.vault` (five at first), and a `.sav.lock` while it
 is in use. Beside a DS firmware file: a `.sav` with what the DS menu saves, such as the user name and birthday set there.
@@ -72,5 +57,5 @@ If the folder is synchronized or backed up by another program, such as OneDrive,
 
 ## Checking this
 
-The source is open. `python tools/privacy-check.py --exe emugbds.exe` checks which files use the network, which addresses are
-built in and which libraries the program loads. It runs with the other tests.
+The source is open. `python tools/privacy-check.py --exe emugbds.exe` checks that nothing but local wireless uses the network,
+which addresses are built in and which libraries the program loads. It runs with the other tests.
