@@ -2,6 +2,7 @@
 
 #include "emugbds/ingb/Cartridge.h"
 #include "emugbds/ingb/Timers.h"
+#include "emugbds/ingb/Ppu.h"
 #include <array>
 #include <functional>
 
@@ -25,6 +26,8 @@ public:
     bool dma_active() const noexcept { return dma_index_ < 160; }
     bool boot_mapped() const noexcept { return boot_mapped_; }
     Cartridge& cartridge() noexcept { return cartridge_; }
+    Ppu& ppu() noexcept { return ppu_; }
+    const Ppu& ppu() const noexcept { return ppu_; }
     Timers& timers() noexcept { return timers_; }
     void SyncState(core::StateStream& s);
 
@@ -32,6 +35,7 @@ private:
     uint8_t Joypad() const noexcept;
     Cartridge cartridge_;
     Timers timers_;
+    Ppu ppu_;
     std::array<uint8_t, 0x2000> vram_{}, wram_{};
     std::array<uint8_t, 160> oam_{};
     std::array<uint8_t, 127> hram_{};

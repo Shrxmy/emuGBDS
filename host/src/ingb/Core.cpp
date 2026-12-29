@@ -1,0 +1,78 @@
+#include "emugbds/ingb/Core.h"
+#include "emugbds/core/StateStream.h"
+
+namespace emugbds::ingb {
+
+bool Core::LoadRom(const std::filesystem::path& path, std::string& error) {
+    if (!bus_.cartridge().Load(path, error)) { return false; }
+    loaded_ = true; Reset(); return true;
+}
+
+bool Core::LoadRom(const std::vector<uint8_t>& bytes, std::string& error) {
+    if (!bus_.cartridge().Load(bytes, error)) { return false; }
+    loaded_ = true; Reset(); return true;
+}
+
+bool Core::LoadBootRom(const std::filesystem::path& path, std::string& error) {
+    std::vector<uint8_t> bytes;
+    return core::ReadWholeFile(path, bytes, error, 1, 2304) && bus_.LoadBootRom(bytes, error);
+}
+
+void Core::Reset() {
+    bus_.Reset(); cpu_.Reset(); frame_target_ = 0;
+    model_ = requested_model_ == GbModel::Auto ?
+        ((bus_.cartridge().header().cgb_flag & 0x80) != 0 ? GbModel::Cgb : GbModel::Dmg) : requested_model_;
+    if (bus_.boot_mapped()) { return; }
+    cpu_.pc = 0x100; cpu_.sp = 0xFFFE;
+    cpu_.a = model_ == GbModel::Mgb ? 0xFF : model_ == GbModel::Cgb ? 0x11 : 1;
+    cpu_.f = 0xB0; cpu_.b = 0; cpu_.c = 0x13; cpu_.d = 0; cpu_.e = 0xD8; cpu_.h = 1; cpu_.l = 0x4D;
+    // The divider has already run during the boot ROM, even when the host skips its animation.
+    for (unsigned i = 0; i < 0xABCC / 4; ++i) { bus_.timers().TickM(); }
+    bus_.Write8(0xFF00, 0x30); bus_.Write8(0xFF0F, 1);
+    bus_.Write8(0xFF40, 0x91); bus_.Write8(0xFF47, 0xFC);
+    bus_.Write8(0xFF48, 0xFF); bus_.Write8(0xFF49, 0xFF);
+    // These values let software inspect the usual powered-on sound registers before the APU arrives.
+    constexpr uint8_t sound[] = {0x80, 0xBF, 0xF3, 0xFF, 0xBF, 0xFF, 0x3F, 0, 0xFF, 0xBF,
+        0x7F, 0xFF, 0x9F, 0xFF, 0xBF, 0xFF, 0xFF, 0, 0, 0xBF, 0x77, 0xF3, 0xF1};
+    for (unsigned i = 0; i < sizeof(sound); ++i) { bus_.Write8(static_cast<uint16_t>(0xFF10 + i), sound[i]); }
+}
+
+bool Core::RunFrame(std::string& error) {
+    if (!loaded_) { error = "No GB cartridge loaded"; return false; }
+    frame_target_ += 17556;
+    while (bus_.m_cycles() < frame_target_) {
+        if (cpu_.Step(bus_) == 0) {
+            // STOP freezes the hardware clock, but the host must still return its last frame.
+            frame_target_ = bus_.m_cycles();
+            return true;
+        }
+        if (cpu_.locked()) { error = "GB CPU entered an invalid opcode lock"; frame_target_ = bus_.m_cycles(); return false; }
+    }
+    return true;
+}
+
+void Core::SyncState(core::StateStream& s) {
+    s.Tag("GBCO");
+    s.Value(requested_model_); s.Value(model_); s.Value(frame_target_); s.Value(loaded_);
+    s.Require(requested_model_ <= GbModel::Cgb && model_ >= GbModel::Dmg && model_ <= GbModel::Cgb && loaded_);
+    cpu_.SyncState(s); bus_.SyncState(s);
+    s.Require(frame_target_ <= bus_.m_cycles() && bus_.m_cycles() - frame_target_ < 6);
+}
+
+std::vector<uint8_t> Core::SaveState() {
+    std::vector<uint8_t> bytes;
+    core::StateStream::Save([&](core::StateStream& s) { SyncState(s); }, bytes);
+    return bytes;
+}
+
+bool Core::SaveState(std::vector<uint8_t>& bytes, std::string& error) {
+    if (!loaded_) { error = "No GB cartridge loaded"; return false; }
+    bytes = SaveState(); return true;
+}
+
+bool Core::LoadState(const std::vector<uint8_t>& bytes, std::string& error) {
+    if (!loaded_) { error = "No GB cartridge loaded"; return false; }
+    return core::StateStream::Load([&](core::StateStream& s) { SyncState(s); }, bytes, error);
+}
+
+} // namespace emugbds::ingb

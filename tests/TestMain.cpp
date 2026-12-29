@@ -15,6 +15,7 @@ int Run(const std::vector<std::string_view>& wanted) {
     const std::vector<Suite> suites = {
         {"arm", ArmTests()},
         {"gb-cpu", GbCpuTests()},
+        {"gb", GbTests()},
         {"gba-cpu", GbaCpuTests()},
         {"gba", GbaTests()},
         {"gba-video", GbaVideoTests()},

@@ -443,6 +443,7 @@ struct NamedTest {
 std::vector<NamedTest> ArmTests();
 std::vector<NamedTest> GbaCpuTests();
 std::vector<NamedTest> GbCpuTests();
+std::vector<NamedTest> GbTests();
 std::vector<NamedTest> GbaTests();
 std::vector<NamedTest> GbaVideoTests();
 std::vector<NamedTest> DsTests();

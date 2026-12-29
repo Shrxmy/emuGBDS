@@ -4,7 +4,7 @@
 namespace emugbds::ingb {
 
 void MemoryBus::Reset() {
-    cartridge_.Reset(); timers_.Reset();
+    cartridge_.Reset(); timers_.Reset(); ppu_.Reset();
     vram_.fill(0); wram_.fill(0); oam_.fill(0); hram_.fill(0); io_.fill(0xFF);
     io_[0] = 0x30; io_[1] = 0; io_[2] = 0;
     m_cycles_ = 0; dma_index_ = 160; dma_source_ = 0;
@@ -47,6 +47,7 @@ uint8_t MemoryBus::Read8(uint16_t address) const noexcept {
     if (address == 0xFFFF) { return interrupt_enable_; }
     if (address >= 0xFF80) { return hram_[address - 0xFF80]; }
     if (address >= 0xFF04 && address <= 0xFF07) { return timers_.Read8(address); }
+    if (address >= 0xFF40 && address <= 0xFF4B && address != 0xFF46) { return ppu_.Read8(address); }
     if (address == 0xFF00) { return Joypad(); }
     if (address == 0xFF02) { return io_[2] | 0x7E; }
     if (address == 0xFF0F) { return interrupt_flags_ | 0xE0; }
@@ -63,6 +64,7 @@ void MemoryBus::Write8(uint16_t address, uint8_t value) {
     if (address == 0xFFFF) { interrupt_enable_ = value; return; }
     if (address >= 0xFF80) { hram_[address - 0xFF80] = value; return; }
     if (address >= 0xFF04 && address <= 0xFF07) { timers_.Write8(address, value); return; }
+    if (address >= 0xFF40 && address <= 0xFF4B && address != 0xFF46) { interrupt_flags_ |= ppu_.Write8(address, value); return; }
     if (address == 0xFF0F) { interrupt_flags_ = value & 31; return; }
     if (address == 0xFF50) { if (value != 0) { boot_mapped_ = false; } return; }
     if (address == 0xFF00) {
@@ -105,7 +107,7 @@ void MemoryBus::TickM() {
             if (serial_capture_) { serial_capture_(serial_sent_); }
         }
     }
-    // PPU and APU clocks join here without changing the CPU's bus contract.
+    interrupt_flags_ |= ppu_.TickM(vram_, oam_);
 }
 
 void MemoryBus::SyncState(core::StateStream& s) {
@@ -118,7 +120,7 @@ void MemoryBus::SyncState(core::StateStream& s) {
     s.Value(interrupt_flags_); s.Value(interrupt_enable_); s.Value(buttons_); s.Value(boot_mapped_);
     s.Require(dma_index_ <= 160 && serial_clock_ < 128 && serial_bits_ <= 8);
     s.Require(!boot_mapped_ || !boot_rom_.empty());
-    timers_.SyncState(s); cartridge_.SyncState(s);
+    timers_.SyncState(s); ppu_.SyncState(s); cartridge_.SyncState(s);
 }
 
 } // namespace emugbds::ingb
