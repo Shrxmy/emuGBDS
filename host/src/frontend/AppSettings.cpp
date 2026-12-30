@@ -408,10 +408,16 @@ void App::DrawBiosPage() {
         }
         ImGui::SameLine();
         if (ImGui::Button("Browse...")) {
-            browse_ = static_cast<Browse>(static_cast<int>(Browse::GbaBios) + i);
             const std::filesystem::path current = std::filesystem::u8path(*PathSetting(i));
-            browser_.Open(kBiosNames[static_cast<size_t>(i)],
-                current.empty() ? std::filesystem::path("bios") : current.parent_path(), {});
+            OpenFilePicker(
+                static_cast<Browse>(static_cast<int>(Browse::GbaBios) + i),
+                kBiosNames[static_cast<size_t>(i)],
+                current.empty() ? std::filesystem::path{} : current.parent_path(),
+                {
+                    {"BIOS and firmware images", "*.bin;*.rom"},
+                    {"All files", "*.*"},
+                },
+                {});
         }
         const BiosView& view = bios_[static_cast<size_t>(i)];
         ImGui::PushStyleColor(ImGuiCol_Text, view.bad ? ErrorColor() : ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));

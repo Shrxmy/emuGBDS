@@ -202,6 +202,8 @@ bool Settings::Load(const std::filesystem::path& path, std::string& error, bool*
             nds_firmware = value;
         } else if (key == "last_directory") {
             last_directory = value;
+        } else if (key == "last_bios_directory") {
+            last_bios_directory = value;
         } else if (key == "recent") {
             if (!value.empty() && recent.size() < kMaxListed) {
                 recent.push_back(value);
@@ -293,7 +295,8 @@ bool Settings::Save(const std::filesystem::path& path, std::string& error) const
            << "nds_bios7=" << nds_bios7 << "\n"
            << "nds_bios9=" << nds_bios9 << "\n"
            << "nds_firmware=" << nds_firmware << "\n"
-           << "last_directory=" << last_directory << "\n";
+           << "last_directory=" << last_directory << "\n"
+           << "last_bios_directory=" << last_bios_directory << "\n";
     for (const std::string& rom : recent_roms) {
         output << "recent=" << rom << "\n";
     }

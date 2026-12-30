@@ -368,6 +368,9 @@ private:
     void DrawSparkles(const ImVec2& middle, float size);
     void RefreshRecents();
     void BrowseForRom();
+    void OpenFilePicker(Browse kind, const std::string& title, const std::filesystem::path& initial_dir,
+                        const std::vector<FileFilter>& filters, std::vector<std::string> fallback_extensions);
+    void ApplyPickedFile(Browse kind, const std::filesystem::path& chosen);
     void OpenSettings(Page page);
     void DrawSettingsWindow();
     void DrawGeneralPage();

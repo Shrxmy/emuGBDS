@@ -502,6 +502,7 @@ void TestFrontendSettings(TestContext& t) {
     settings.show_frame_times = true;
     t.Expect(!Settings{}.show_console, "debug console defaults to off");
     settings.show_console = true;
+    settings.last_bios_directory = "D:/firmware";
     emugbds::frontend::GameOverrides& quiet = settings.games["D:/roms/dp.nds"];
     quiet.volume = 0;
     quiet.muted = false; // false is a choice too: this game stays on when the rest is muted
@@ -525,7 +526,7 @@ void TestFrontendSettings(TestContext& t) {
         reloaded.slot2_carts == settings.slot2_carts && reloaded.theme == emugbds::frontend::Theme::Light && reloaded.pinned_roms == settings.pinned_roms &&
         reloaded.playtime == settings.playtime && reloaded.window_position == settings.window_position && reloaded.ds_gap == 90 &&
         reloaded.ds_swap && reloaded.integer_scaling && reloaded.vault_size == 12 && reloaded.hotkeys == settings.hotkeys && !reloaded.show_status_bar &&
-        reloaded.show_frame_times && !reloaded.show_fps && reloaded.show_console,
+        reloaded.show_frame_times && !reloaded.show_fps && reloaded.show_console && reloaded.last_bios_directory == "D:/firmware",
         "every setting survives a save and load");
     t.Expect(reloaded.games.size() == 2u, "only games with their own settings are kept");
     const auto& game = reloaded.games["D:/roms/dp.nds"];

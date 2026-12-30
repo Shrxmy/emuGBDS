@@ -83,6 +83,7 @@ struct Settings {
     std::string nds_bios9;
     std::string nds_firmware;
     std::string last_directory;
+    std::string last_bios_directory;
     std::vector<std::string> recent_roms; // most recent first
     std::set<std::string> pinned_roms;    // of recent_roms: shown first and never pushed out
     std::map<std::string, int64_t> playtime; // seconds, by the ROM's absolute path

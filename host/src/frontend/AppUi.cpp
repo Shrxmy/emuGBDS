@@ -33,17 +33,7 @@ void App::DrawUi() {
     }
     std::filesystem::path chosen;
     if (browser_.Draw(chosen)) {
-        if (browse_ == Browse::Rom) {
-            OpenRom(chosen);
-        } else if (browse_ == Browse::Slot1 || browse_ == Browse::Slot2) {
-            SetSlot(browse_ == Browse::Slot1 ? 1 : 2, chosen);
-        } else {
-            const int index = static_cast<int>(browse_) - static_cast<int>(Browse::GbaBios);
-            *PathSetting(index) = chosen.u8string();
-            bios_stale_ = true;
-            CopyToBuffer(*PathSetting(index), path_edit_[static_cast<size_t>(index)].data(), path_edit_[0].size());
-            SaveSettings();
-        }
+        ApplyPickedFile(browse_, chosen);
     }
     DrawStatusBar();
     if (!session_) {
@@ -63,9 +53,98 @@ void App::DrawUi() {
 }
 
 
+void App::ApplyPickedFile(Browse kind, const std::filesystem::path& chosen) {
+    if (kind == Browse::Rom) {
+        OpenRom(chosen);
+    } else if (kind == Browse::Slot1 || kind == Browse::Slot2) {
+        if (chosen.has_parent_path()) {
+            settings_.last_directory = chosen.parent_path().u8string();
+            SaveSettings();
+        }
+        SetSlot(kind == Browse::Slot1 ? 1 : 2, chosen);
+    } else {
+        const int index = static_cast<int>(kind) - static_cast<int>(Browse::GbaBios);
+        *PathSetting(index) = chosen.u8string();
+        if (chosen.has_parent_path()) {
+            settings_.last_bios_directory = chosen.parent_path().u8string();
+        }
+        bios_stale_ = true;
+        CopyToBuffer(*PathSetting(index), path_edit_[static_cast<size_t>(index)].data(), path_edit_[0].size());
+        SaveSettings();
+    }
+}
+
+
+void App::OpenFilePicker(Browse kind, const std::string& title, const std::filesystem::path& initial_dir,
+                         const std::vector<FileFilter>& filters, std::vector<std::string> fallback_extensions) {
+    browse_ = kind;
+    const bool is_bios = kind != Browse::Rom && kind != Browse::Slot1 && kind != Browse::Slot2;
+    std::error_code ec;
+    std::filesystem::path start = initial_dir;
+    if (start.empty() || !std::filesystem::is_directory(start, ec)) {
+        const std::string& remembered = is_bios ? settings_.last_bios_directory : settings_.last_directory;
+        if (!remembered.empty()) {
+            start = std::filesystem::u8path(remembered);
+        }
+    }
+    if (start.empty() || !std::filesystem::is_directory(start, ec)) {
+        const std::filesystem::path hint = is_bios ? std::filesystem::path("bios") : std::filesystem::path("roms");
+        if (std::filesystem::is_directory(hint, ec)) {
+            start = hint;
+        } else if (is_bios && !settings_.last_directory.empty() &&
+                   std::filesystem::is_directory(std::filesystem::u8path(settings_.last_directory), ec)) {
+            start = std::filesystem::u8path(settings_.last_directory);
+        } else {
+            start = std::filesystem::current_path(ec);
+        }
+    }
+
+    // Use the native OS file explorer for interactive runs; hidden UI tests keep the in-app picker.
+    if (!options_.hidden) {
+        FadeOutAudio();
+        if (audio_device_ != 0) {
+            SDL_PauseAudioDevice(audio_device_, 1);
+        }
+        std::filesystem::path chosen;
+        std::filesystem::path visited;
+        const FileDialogResult result = OpenNativeFileDialog(window_, title, start, filters, chosen, &visited);
+        if (audio_device_ != 0) {
+            SDL_PauseAudioDevice(audio_device_, 0);
+        }
+        // Reset frame pacing so time spent browsing in Explorer is not counted as a stall.
+        last_frame_ = Clock::time_point{};
+        next_frame_ = Clock::time_point{};
+        if (result != FileDialogResult::Unavailable) {
+            if (!visited.empty() && std::filesystem::is_directory(visited, ec)) {
+                std::string& slot = is_bios ? settings_.last_bios_directory : settings_.last_directory;
+                if (slot != visited.u8string()) {
+                    slot = visited.u8string();
+                    SaveSettings();
+                }
+            }
+            if (result == FileDialogResult::Picked) {
+                ApplyPickedFile(kind, chosen);
+            }
+            return;
+        }
+    }
+    browser_.Open(title, start, std::move(fallback_extensions));
+}
+
+
 void App::BrowseForRom() {
-    browse_ = Browse::Rom;
-    browser_.Open("Open ROM", std::filesystem::u8path(settings_.last_directory), {".gb", ".gbc", ".gba", ".nds"});
+    OpenFilePicker(
+        Browse::Rom,
+        "Open ROM",
+        std::filesystem::u8path(settings_.last_directory),
+        {
+            {"All supported ROMs", "*.gb;*.gbc;*.gba;*.nds"},
+            {"Game Boy / Game Boy Color", "*.gb;*.gbc"},
+            {"Game Boy Advance", "*.gba"},
+            {"Nintendo DS", "*.nds"},
+            {"All files", "*.*"},
+        },
+        {".gb", ".gbc", ".gba", ".nds"});
 }
 
 

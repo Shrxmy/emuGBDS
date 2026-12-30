@@ -12,6 +12,7 @@
 #include <ole2.h>
 #include <psapi.h>
 #include <shellapi.h>
+#include <shobjidl.h>
 
 #define SDL_MAIN_HANDLED
 #include <SDL.h>
@@ -331,6 +332,121 @@ void SetConsoleVisible(bool show) {
     }
 }
 
+
+namespace {
+std::wstring ToWide(const std::string& utf8) {
+    if (utf8.empty()) {
+        return {};
+    }
+    const int needed = MultiByteToWideChar(CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), nullptr, 0);
+    if (needed <= 0) {
+        return {};
+    }
+    std::wstring wide(static_cast<size_t>(needed), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), wide.data(), needed);
+    return wide;
+}
+
+bool ShellItemToPath(IShellItem* item, std::filesystem::path& out) {
+    if (item == nullptr) {
+        return false;
+    }
+    PWSTR raw = nullptr;
+    if (FAILED(item->GetDisplayName(SIGDN_FILESYSPATH, &raw)) || raw == nullptr) {
+        return false;
+    }
+    out = std::filesystem::path(raw);
+    CoTaskMemFree(raw);
+    return true;
+}
+} // namespace
+
+
+FileDialogResult OpenNativeFileDialog(
+    SDL_Window* window,
+    const std::string& title,
+    const std::filesystem::path& initial_dir,
+    const std::vector<FileFilter>& filters,
+    std::filesystem::path& chosen,
+    std::filesystem::path* last_folder) {
+    const HRESULT com = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    const bool uninit = SUCCEEDED(com);
+    if (FAILED(com) && com != RPC_E_CHANGED_MODE) {
+        return FileDialogResult::Unavailable;
+    }
+
+    IFileOpenDialog* dialog = nullptr;
+    HRESULT hr = CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dialog));
+    if (FAILED(hr) || dialog == nullptr) {
+        if (uninit) { CoUninitialize(); }
+        return FileDialogResult::Unavailable;
+    }
+
+    DWORD options = 0u;
+    if (SUCCEEDED(dialog->GetOptions(&options))) {
+        dialog->SetOptions(options | FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST | FOS_NOCHANGEDIR);
+    }
+    if (!title.empty()) {
+        dialog->SetTitle(ToWide(title).c_str());
+    }
+
+    // Keep the wide filter strings alive for the lifetime of the modal dialog.
+    std::vector<std::pair<std::wstring, std::wstring>> wide_filters;
+    std::vector<COMDLG_FILTERSPEC> specs;
+    wide_filters.reserve(filters.size());
+    specs.reserve(filters.size());
+    for (const FileFilter& f : filters) {
+        wide_filters.emplace_back(ToWide(f.name), ToWide(f.pattern));
+        specs.push_back({wide_filters.back().first.c_str(), wide_filters.back().second.c_str()});
+    }
+    if (!specs.empty()) {
+        dialog->SetFileTypes(static_cast<UINT>(specs.size()), specs.data());
+        dialog->SetFileTypeIndex(1u);
+    }
+
+    std::error_code ec;
+    if (!initial_dir.empty() && std::filesystem::is_directory(initial_dir, ec)) {
+        const std::filesystem::path full = std::filesystem::absolute(initial_dir, ec);
+        if (!ec) {
+            IShellItem* start = nullptr;
+            if (SUCCEEDED(SHCreateItemFromParsingName(full.c_str(), nullptr, IID_PPV_ARGS(&start))) && start != nullptr) {
+                dialog->SetFolder(start);
+                start->Release();
+            }
+        }
+    }
+
+    hr = dialog->Show(Handle(window));
+    FileDialogResult result = FileDialogResult::Cancelled;
+    if (SUCCEEDED(hr)) {
+        IShellItem* item = nullptr;
+        if (SUCCEEDED(dialog->GetResult(&item)) && item != nullptr) {
+            if (ShellItemToPath(item, chosen)) {
+                result = FileDialogResult::Picked;
+                if (last_folder != nullptr && chosen.has_parent_path()) {
+                    *last_folder = chosen.parent_path();
+                }
+            }
+            item->Release();
+        }
+    } else if (hr == HRESULT_FROM_WIN32(ERROR_CANCELLED)) {
+        if (last_folder != nullptr) {
+            IShellItem* folder = nullptr;
+            if (SUCCEEDED(dialog->GetFolder(&folder)) && folder != nullptr) {
+                ShellItemToPath(folder, *last_folder);
+                folder->Release();
+            }
+        }
+        result = FileDialogResult::Cancelled;
+    } else {
+        result = FileDialogResult::Unavailable;
+    }
+
+    dialog->Release();
+    if (uninit) { CoUninitialize(); }
+    return result;
+}
+
 } // namespace emugbds::frontend
 
 #else
@@ -354,6 +470,11 @@ void SetDarkTitleBar(SDL_Window*, bool) {}
 bool ShowInFolder(const std::filesystem::path&) { return false; }
 bool OpenWebPage(const std::string&) { return false; }
 void SetConsoleVisible(bool) {}
+FileDialogResult OpenNativeFileDialog(
+    SDL_Window*, const std::string&, const std::filesystem::path&, const std::vector<FileFilter>&,
+    std::filesystem::path&, std::filesystem::path*) {
+    return FileDialogResult::Unavailable;
+}
 
 } // namespace emugbds::frontend
 

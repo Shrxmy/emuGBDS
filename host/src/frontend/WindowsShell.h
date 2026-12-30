@@ -63,4 +63,19 @@ bool OpenWebPage(const std::string& url); // in the browser
 // Opens or closes the optional Windows debug console window (no-op on consoles we did not create).
 void SetConsoleVisible(bool show);
 
+struct FileFilter {
+    std::string name;    // e.g. "All supported ROMs"
+    std::string pattern; // e.g. "*.gb;*.gbc;*.gba;*.nds"
+};
+enum class FileDialogResult { Picked, Cancelled, Unavailable };
+// Opens the native OS file picker owned by `window`, starting in `initial_dir`.
+// Writes `last_folder` with the folder the dialog ended on (even on Cancel) so the next open starts there.
+FileDialogResult OpenNativeFileDialog(
+    SDL_Window* window,
+    const std::string& title,
+    const std::filesystem::path& initial_dir,
+    const std::vector<FileFilter>& filters,
+    std::filesystem::path& chosen,
+    std::filesystem::path* last_folder = nullptr);
+
 } // namespace emugbds::frontend

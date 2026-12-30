@@ -150,9 +150,16 @@ void App::DrawCart(int slot) {
         ImGui::SetItemTooltip("%s", rom->u8string().c_str());
     }
     if (ImGui::Button((std::string(rom ? "Change..." : "Insert...") + "###insert" + std::to_string(slot)).c_str())) {
-        browse_ = slot == 1 ? Browse::Slot1 : Browse::Slot2;
-        browser_.Open(slot == 1 ? "Insert DS card" : "Insert GBA cartridge",
-            rom ? rom->parent_path() : std::filesystem::u8path(settings_.last_directory), {slot == 1 ? ".nds" : ".gba"});
+        const bool ds_slot = slot == 1;
+        OpenFilePicker(
+            ds_slot ? Browse::Slot1 : Browse::Slot2,
+            ds_slot ? "Insert DS card" : "Insert GBA cartridge",
+            rom ? rom->parent_path() : std::filesystem::u8path(settings_.last_directory),
+            {
+                {ds_slot ? "Nintendo DS ROMs" : "Game Boy Advance ROMs", ds_slot ? "*.nds" : "*.gba"},
+                {"All files", "*.*"},
+            },
+            {ds_slot ? ".nds" : ".gba"});
     }
     ImGui::SameLine();
     ImGui::BeginDisabled(!rom);
