@@ -36,9 +36,17 @@ struct BootRequest {
     std::optional<std::filesystem::path> nds_bios7_path;
     std::optional<std::filesystem::path> nds_bios9_path;
     std::optional<std::filesystem::path> nds_firmware_path;
+    std::optional<std::filesystem::path> dsi_bios7_path;
+    std::optional<std::filesystem::path> dsi_bios9_path;
+    std::optional<std::filesystem::path> dsi_firmware_path;
+    std::optional<std::filesystem::path> dsi_nand_path;
     DsBootMode ds_boot_mode = DsBootMode::Auto;
     // Start the DS menu even with a Slot-1 card; the firmware then boots whichever cartridge is picked.
     bool ds_menu = false;
+    // Run the DS core in Nintendo DSi (TWL) hardware mode; original NAND is always read-only on disk.
+    bool dsi_mode = false;
+    // Direct-boot the DSi Launcher executable from TWLN NAND.
+    bool dsi_menu = false;
     // DS wifi talks to other emulator windows on this PC (UDP on 127.0.0.1).
     bool local_wireless = false;
     // Another window owns the save (Slot-1 card, firmware, or Slot-2 cartridge): load it, never write it.

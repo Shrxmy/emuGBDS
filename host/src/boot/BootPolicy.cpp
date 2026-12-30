@@ -5,6 +5,7 @@
 #include "emugbds/gba/GbaCartridgeHeader.h"
 #include "emugbds/ingba/Backup.h"
 #include "emugbds/ingb/Cartridge.h"
+#include "emugbds/inds/DsiNand.h"
 #include "emugbds/nds/NdsCartridgeHeader.h"
 
 #include <algorithm>
@@ -79,6 +80,26 @@ std::optional<std::filesystem::path> DetectDefaultNdsFirmware(const std::vector<
     return Find(std::filesystem::path("bios") / "nds-bios" / "dsfirmware.bin", extra_roots);
 }
 
+std::optional<std::filesystem::path> DetectDefaultDsiBios7(const std::vector<std::filesystem::path>& extra_roots) {
+    auto path = Find(std::filesystem::path("bios") / "dsi-bios" / "biosdsi7.bin", extra_roots);
+    return path ? path : Find(std::filesystem::path("bios") / "nds-bios" / "biosdsi7.bin", extra_roots);
+}
+
+std::optional<std::filesystem::path> DetectDefaultDsiBios9(const std::vector<std::filesystem::path>& extra_roots) {
+    auto path = Find(std::filesystem::path("bios") / "dsi-bios" / "biosdsi9.bin", extra_roots);
+    return path ? path : Find(std::filesystem::path("bios") / "nds-bios" / "biosdsi9.bin", extra_roots);
+}
+
+std::optional<std::filesystem::path> DetectDefaultDsiFirmware(const std::vector<std::filesystem::path>& extra_roots) {
+    auto path = Find(std::filesystem::path("bios") / "dsi-bios" / "dsifirmware.bin", extra_roots);
+    return path ? path : Find(std::filesystem::path("bios") / "nds-bios" / "dsifirmware.bin", extra_roots);
+}
+
+std::optional<std::filesystem::path> DetectDefaultDsiNand(const std::vector<std::filesystem::path>& extra_roots) {
+    auto path = Find(std::filesystem::path("bios") / "dsi-bios" / "dsinand.bin", extra_roots);
+    return path ? path : Find(std::filesystem::path("bios") / "nds-bios" / "dsinand.bin", extra_roots);
+}
+
 std::optional<std::filesystem::path> DetectDefaultGbBoot(const std::vector<std::filesystem::path>& roots) {
     auto path = Find(std::filesystem::path("bios") / "gb-bios" / "dmg_rom.bin", roots);
     return path ? path : Find(std::filesystem::path("bios") / "gb-bios" / "mgb_boot.bin", roots);
@@ -145,7 +166,7 @@ RomCheck CheckRom(const std::filesystem::path& rom, bool nds) {
             check.error = name + " is damaged or cut short: its programs end at byte " + std::to_string(needed) +
                 ", but the file has only " + std::to_string(size) + ". Copy it again from your own cartridge.";
         } else if (header.unit_code == 3u) { // GBATEK "DS Cartridge Header", 012h
-            check.warning = name + " is made for the Nintendo DSi only. emuGBDS is a DS, so it will most likely not start.";
+            check.warning = name + " is made for the Nintendo DSi only. Turn on Nintendo DSi mode in Settings > Nintendo DS (or pass --dsi) to run it.";
         } else if (header.used_size > size) {
             check.warning = name + " is shorter than its header says, so it may stop or misbehave later on.";
         }
@@ -163,6 +184,20 @@ RomCheck CheckRom(const std::filesystem::path& rom, bool nds) {
 
 
 RomCheck CheckSystemFile(const std::filesystem::path& file, SystemFile kind) {
+    if (kind == SystemFile::DsiNand) {
+        // Strictly read-only inspection (reads only the footer and MBR, never the whole 240 MiB image).
+        RomCheck check;
+        inds::DsiNand nand;
+        if (!nand.Open(file, check.error)) {
+            return check;
+        }
+        if (!nand.identity()) {
+            check.warning = file.filename().u8string() + " has no NO$GBA CID/ConsoleID footer; encrypted partitions cannot be unlocked.";
+        } else if (!nand.VerifyDecryptedMbr()) {
+            check.warning = file.filename().u8string() + " decrypted MBR signature is invalid; NAND footer or encryption may not match.";
+        }
+        return check;
+    }
     if (kind == SystemFile::GbBoot || kind == SystemFile::GbcBoot) {
         RomCheck check;
         const size_t expected = kind == SystemFile::GbBoot ? 256u : 2304u;
@@ -173,8 +208,20 @@ RomCheck CheckSystemFile(const std::filesystem::path& file, SystemFile kind) {
             check.error = file.filename().u8string() + " is blank.";
         return check;
     }
+    if (kind == SystemFile::DsiBios) {
+        RomCheck check;
+        std::vector<uint8_t> bytes;
+        if (!core::ReadWholeFile(file, bytes, check.error, 1, 0x10000u)) return check;
+        const std::string name = file.filename().u8string();
+        if (bytes.size() != 0x10000u) {
+            check.error = name + " must have 65536 bytes.";
+        } else if (std::all_of(bytes.begin(), bytes.end(), [&](uint8_t b) { return b == bytes[0]; })) {
+            check.error = name + " is blank.";
+        }
+        return check;
+    }
     const bool gba = kind == SystemFile::GbaBios;
-    const size_t limit = kind == SystemFile::DsFirmware ? core::kMaxFirmwareSize : core::kMaxBiosSize;
+    const size_t limit = (kind == SystemFile::DsFirmware || kind == SystemFile::DsiFirmware) ? core::kMaxFirmwareSize : core::kMaxBiosSize;
     // GBATEK, SWI 0Dh: the sum of all words of the BIOS, on a GBA and on a DS in GBA mode.
     constexpr uint32_t kGbaSum = 0xBAAE187Fu;
     RomCheck check;
@@ -267,6 +314,18 @@ void ResolveDefaultBootPaths(runtime::BootConfig& config, const std::vector<std:
     if (!config.nds_firmware_path.has_value()) {
         config.nds_firmware_path = DetectDefaultNdsFirmware(extra_roots);
     }
+    if (!config.dsi_bios7_path.has_value()) {
+        config.dsi_bios7_path = DetectDefaultDsiBios7(extra_roots);
+    }
+    if (!config.dsi_bios9_path.has_value()) {
+        config.dsi_bios9_path = DetectDefaultDsiBios9(extra_roots);
+    }
+    if (!config.dsi_firmware_path.has_value()) {
+        config.dsi_firmware_path = DetectDefaultDsiFirmware(extra_roots);
+    }
+    if (!config.dsi_nand_path.has_value()) {
+        config.dsi_nand_path = DetectDefaultDsiNand(extra_roots);
+    }
 
     if (problems != nullptr) {
         for (auto [path, kind, name] : {std::make_tuple(&config.gb_boot_rom_path, SystemFile::GbBoot, "GB boot ROM"),
@@ -281,6 +340,16 @@ void ResolveDefaultBootPaths(runtime::BootConfig& config, const std::vector<std:
         DropUnusable(config.nds_bios7_path, "DS ARM7 BIOS", 0x4000u, 0x4000u, *problems);
         DropUnusable(config.nds_bios9_path, "DS ARM9 BIOS", 0x1000u, 0x8000u, *problems);
         DropUnusable(config.nds_firmware_path, "DS firmware", 0x20000u, 0x80000u, *problems);
+        DropUnusable(config.dsi_bios7_path, "DSi ARM7 BIOS", 0x10000u, 0x10000u, *problems);
+        DropUnusable(config.dsi_bios9_path, "DSi ARM9 BIOS", 0x10000u, 0x10000u, *problems);
+        DropUnusable(config.dsi_firmware_path, "DSi firmware", 0x20000u, 0x80000u, *problems);
+        if (config.dsi_nand_path) {
+            const auto check = CheckSystemFile(*config.dsi_nand_path, SystemFile::DsiNand);
+            if (!check.error.empty()) {
+                problems->push_back("DSi NAND not used: " + check.error);
+                config.dsi_nand_path.reset();
+            }
+        }
     }
 
     if (config.ds_boot_mode != core::DsBootMode::Auto) {

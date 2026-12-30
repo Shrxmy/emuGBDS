@@ -59,9 +59,15 @@ private:
     std::optional<std::filesystem::path> nds_bios7_path_;
     std::optional<std::filesystem::path> nds_bios9_path_;
     std::optional<std::filesystem::path> nds_firmware_path_;
+    std::optional<std::filesystem::path> dsi_bios7_path_;
+    std::optional<std::filesystem::path> dsi_bios9_path_;
+    std::optional<std::filesystem::path> dsi_firmware_path_;
+    std::optional<std::filesystem::path> dsi_nand_path_;
     std::optional<std::filesystem::path> slot2_rom_path_;
     core::DsBootMode ds_boot_mode_ = core::DsBootMode::Auto;
     bool ds_menu_ = false;
+    bool dsi_mode_ = false;
+    bool dsi_menu_ = false;
     bool local_wireless_ = false;
     bool save_in_memory_ = false;
     bool firmware_save_in_memory_ = false;

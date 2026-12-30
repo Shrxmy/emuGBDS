@@ -32,12 +32,26 @@ bool InHouseDsCoreAdapter::Configure(const core::BootRequest& request, std::stri
     if (!validate_if_present(request.nds_firmware_path, "NDS firmware file")) {
         return false;
     }
+    if (request.dsi_mode) {
+        if (!validate_if_present(request.dsi_bios7_path, "DSi ARM7 BIOS file") ||
+            !validate_if_present(request.dsi_bios9_path, "DSi ARM9 BIOS file") ||
+            !validate_if_present(request.dsi_firmware_path, "DSi firmware file") ||
+            !validate_if_present(request.dsi_nand_path, "DSi NAND file")) {
+            return false;
+        }
+    }
 
     nds_bios7_path_ = request.nds_bios7_path;
     nds_bios9_path_ = request.nds_bios9_path;
     nds_firmware_path_ = request.nds_firmware_path;
+    dsi_bios7_path_ = request.dsi_bios7_path;
+    dsi_bios9_path_ = request.dsi_bios9_path;
+    dsi_firmware_path_ = request.dsi_firmware_path;
+    dsi_nand_path_ = request.dsi_nand_path;
     ds_boot_mode_ = request.ds_boot_mode;
     ds_menu_ = request.ds_menu;
+    dsi_mode_ = request.dsi_mode;
+    dsi_menu_ = request.dsi_menu;
     local_wireless_ = request.local_wireless;
     save_in_memory_ = request.save_in_memory;
     firmware_save_in_memory_ = request.firmware_save_in_memory;
@@ -57,25 +71,33 @@ bool InHouseDsCoreAdapter::Initialize(std::string& error) {
     }
 
     // Each session starts from a fresh core; allocating here keeps failures reportable.
-    core_ = std::make_unique<inds::Core>();
+    core_ = std::make_unique<inds::Core>(dsi_mode_ ? inds::ConsoleModel::Dsi : inds::ConsoleModel::Ds);
     core_->set_menu_boot(ds_menu_);
     core_->EnableLocalWireless(local_wireless_);
     core_->set_save_in_memory(save_in_memory_);
-    core_->set_firmware_save_in_memory(firmware_save_in_memory_);
+    // Protect user DSi firmware/NAND dumps on disk: DSi writes always stay in memory.
+    core_->set_firmware_save_in_memory(dsi_mode_ || firmware_save_in_memory_);
     core_->set_slot2_save_in_memory(slot2_save_in_memory_);
+    const auto& bios7 = dsi_mode_ ? dsi_bios7_path_ : nds_bios7_path_;
+    const auto& bios9 = dsi_mode_ ? dsi_bios9_path_ : nds_bios9_path_;
+    const auto& firmware = dsi_mode_ ? dsi_firmware_path_ : nds_firmware_path_;
+    const core::DsBootMode boot_mode = dsi_mode_ ? core::DsBootMode::Direct : ds_boot_mode_;
     if (!core_->Configure(
-            nds_bios7_path_,
-            nds_bios9_path_,
-            nds_firmware_path_,
-            ds_boot_mode_,
+            bios7,
+            bios9,
+            firmware,
+            boot_mode,
             trace_transition_,
             error)) {
         return false;
     }
-    if (!core_->Initialize(error)) {
+    if (dsi_mode_ && dsi_nand_path_.has_value() && !core_->LoadDsiNand(*dsi_nand_path_, error)) {
         return false;
     }
-    if (slot2_rom_path_.has_value() && !core_->LoadSlot2Rom(*slot2_rom_path_, error)) {
+    if (!dsi_mode_ && !core_->Initialize(error)) {
+        return false;
+    }
+    if (!dsi_mode_ && slot2_rom_path_.has_value() && !core_->LoadSlot2Rom(*slot2_rom_path_, error)) {
         return false;
     }
 
@@ -87,11 +109,18 @@ bool InHouseDsCoreAdapter::LoadPrimaryRom(const std::filesystem::path& rom_path,
     if (!initialized_ && !Initialize(error)) {
         return false;
     }
+    if (dsi_mode_ && dsi_menu_ && rom_path.empty()) {
+        if (!core_->LoadNandTitle({}, error)) {
+            return false;
+        }
+        primary_loaded_ = true;
+        return true;
+    }
     if (!rom_path.empty() && !std::filesystem::exists(rom_path)) {
         error = "NDS ROM does not exist: " + rom_path.u8string();
         return false;
     }
-    if (slot2_rom_path_.has_value() && !core_->LoadSlot2Rom(*slot2_rom_path_, error)) {
+    if (!dsi_mode_ && slot2_rom_path_.has_value() && !core_->LoadSlot2Rom(*slot2_rom_path_, error)) {
         return false;
     }
     if (!core_->LoadPrimaryRom(rom_path, error)) {
@@ -151,9 +180,15 @@ void InHouseDsCoreAdapter::Shutdown() noexcept {
     nds_bios7_path_.reset();
     nds_bios9_path_.reset();
     nds_firmware_path_.reset();
+    dsi_bios7_path_.reset();
+    dsi_bios9_path_.reset();
+    dsi_firmware_path_.reset();
+    dsi_nand_path_.reset();
     slot2_rom_path_.reset();
     ds_boot_mode_ = core::DsBootMode::Auto;
     ds_menu_ = false;
+    dsi_mode_ = false;
+    dsi_menu_ = false;
     save_in_memory_ = false;
     firmware_save_in_memory_ = false;
     slot2_save_in_memory_ = false;

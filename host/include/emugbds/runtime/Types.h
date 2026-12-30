@@ -38,8 +38,14 @@ struct BootConfig {
     std::optional<std::filesystem::path> nds_bios7_path;
     std::optional<std::filesystem::path> nds_bios9_path;
     std::optional<std::filesystem::path> nds_firmware_path;
+    std::optional<std::filesystem::path> dsi_bios7_path;
+    std::optional<std::filesystem::path> dsi_bios9_path;
+    std::optional<std::filesystem::path> dsi_firmware_path;
+    std::optional<std::filesystem::path> dsi_nand_path;
     core::DsBootMode ds_boot_mode = core::DsBootMode::Auto;
     bool ds_menu = false; // see core::BootRequest::ds_menu
+    bool dsi_mode = false; // see core::BootRequest::dsi_mode
+    bool dsi_menu = false; // see core::BootRequest::dsi_menu
     bool local_wireless = false; // see core::BootRequest::local_wireless
     bool save_in_memory = false; // see core::BootRequest::save_in_memory
     bool firmware_save_in_memory = false;

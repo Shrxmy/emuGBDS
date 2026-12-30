@@ -51,8 +51,8 @@ bool RuntimeKernel::Boot(const BootConfig& config, std::string& error) {
             state_ = RuntimeState::Error;
             return false;
         }
-        if (!config.nds_rom_path.has_value() && !slot2_rom_path_.has_value() && !config.ds_menu) {
-            error = "DS mode requires --nds <path> or --slot2 <path> for firmware Slot-2 boot";
+        if (!config.nds_rom_path.has_value() && !slot2_rom_path_.has_value() && !config.ds_menu && !config.dsi_menu) {
+            error = "DS mode requires --nds <path>, --slot2 <path>, --ds-menu, or --dsi-menu";
             state_ = RuntimeState::Error;
             return false;
         }
@@ -273,6 +273,9 @@ std::optional<core::EmuMode> RuntimeKernel::ResolveMode(const BootConfig& config
         break;
     }
 
+    if (config.dsi_menu) {
+        return core::EmuMode::DS;
+    }
     if (config.gb_rom_path.has_value()) return core::EmuMode::GB;
     if (config.nds_rom_path.has_value()) {
         return core::EmuMode::DS;
@@ -295,8 +298,14 @@ core::BootRequest RuntimeKernel::BuildCoreRequest(const BootConfig& config) cons
     request.nds_bios7_path = config.nds_bios7_path;
     request.nds_bios9_path = config.nds_bios9_path;
     request.nds_firmware_path = config.nds_firmware_path;
+    request.dsi_bios7_path = config.dsi_bios7_path;
+    request.dsi_bios9_path = config.dsi_bios9_path;
+    request.dsi_firmware_path = config.dsi_firmware_path;
+    request.dsi_nand_path = config.dsi_nand_path;
     request.ds_boot_mode = config.ds_boot_mode;
     request.ds_menu = config.ds_menu;
+    request.dsi_mode = config.dsi_mode;
+    request.dsi_menu = config.dsi_menu;
     request.local_wireless = config.local_wireless;
     request.save_in_memory = config.save_in_memory;
     request.firmware_save_in_memory = config.firmware_save_in_memory;

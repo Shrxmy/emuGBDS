@@ -17,6 +17,10 @@ std::optional<std::filesystem::path> DetectDefaultGbaBios(const std::vector<std:
 std::optional<std::filesystem::path> DetectDefaultNdsBios7(const std::vector<std::filesystem::path>& extra_roots = {});
 std::optional<std::filesystem::path> DetectDefaultNdsBios9(const std::vector<std::filesystem::path>& extra_roots = {});
 std::optional<std::filesystem::path> DetectDefaultNdsFirmware(const std::vector<std::filesystem::path>& extra_roots = {});
+std::optional<std::filesystem::path> DetectDefaultDsiBios7(const std::vector<std::filesystem::path>& extra_roots = {});
+std::optional<std::filesystem::path> DetectDefaultDsiBios9(const std::vector<std::filesystem::path>& extra_roots = {});
+std::optional<std::filesystem::path> DetectDefaultDsiFirmware(const std::vector<std::filesystem::path>& extra_roots = {});
+std::optional<std::filesystem::path> DetectDefaultDsiNand(const std::vector<std::filesystem::path>& extra_roots = {});
 // Fills the paths `config` leaves open and picks the DS boot mode. With `problems`, files that cannot be what
 // they should be are left out (the built-in replacements take over), each with a sentence for the player.
 void ResolveDefaultBootPaths(runtime::BootConfig& config, const std::vector<std::filesystem::path>& extra_roots = {},
@@ -30,8 +34,8 @@ struct RomCheck {
 RomCheck CheckGbRom(const std::filesystem::path& rom);
 RomCheck CheckRom(const std::filesystem::path& rom, bool nds);
 
-// The same for a BIOS or firmware file of the right size. `error`: a game cannot start with it.
-enum class SystemFile { GbaBios, DsBios, DsFirmware, GbBoot, GbcBoot };
+// The same for a BIOS, firmware or NAND file of the right size. `error`: a game cannot start with it.
+enum class SystemFile { GbaBios, DsBios, DsFirmware, GbBoot, GbcBoot, DsiBios, DsiFirmware, DsiNand };
 RomCheck CheckSystemFile(const std::filesystem::path& file, SystemFile kind);
 
 // Why the GBA cartridge `gba` cannot go into Slot-2 next to `nds`; empty when it can.

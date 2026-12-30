@@ -62,7 +62,7 @@ void PrintUsage() {
     std::cout
         << "emuGBDS " EMUGBDS_VERSION " - unified DS/GBA host prototype\n"
         << "Usage:\n"
-        << "  emugbds [--mode auto|ds|gba|gb] [--gba-core auto|internal] [--gb <rom.gb|rom.gbc>] [--gb-boot <boot.bin>] [--gbc-boot <boot.bin>] [--no-bios-gb] [--save-state <file>] [--dump-frame <file.ppm>] [--nds <rom.nds>] [--gba <rom.gba>] [--slot2 <rom.gba>] [--bios-gba <bios.bin>] [--no-bios-gba] [--bios-nds7 <biosnds7.bin>] [--bios-nds9 <biosnds9.bin>] [--firmware-nds <firmware.bin>] [--boot-mode auto|ds-firmware|direct] [--ds-menu] [--trace-transition] [--frames N] [--load-state <file>] [--script <input.txt>] [--script-out <folder>] [--script-from N] [--interactive] [--uncapped] [--debug-stats] [--frame-stats <out.json>] [--version] [rom.gb|rom.gbc|rom.gba|rom.nds]\n"
+        << "  emugbds [--mode auto|ds|gba|gb] [--gba-core auto|internal] [--gb <rom.gb|rom.gbc>] [--gb-boot <boot.bin>] [--gbc-boot <boot.bin>] [--no-bios-gb] [--save-state <file>] [--dump-frame <file.ppm>] [--nds <rom.nds>] [--gba <rom.gba>] [--slot2 <rom.gba>] [--bios-gba <bios.bin>] [--no-bios-gba] [--bios-nds7 <biosnds7.bin>] [--bios-nds9 <biosnds9.bin>] [--firmware-nds <firmware.bin>] [--dsi] [--dsi-menu] [--bios-dsi7 <biosdsi7.bin>] [--bios-dsi9 <biosdsi9.bin>] [--firmware-dsi <dsifirmware.bin>] [--nand-dsi <dsinand.bin>] [--boot-mode auto|ds-firmware|direct] [--ds-menu] [--trace-transition] [--frames N] [--load-state <file>] [--script <input.txt>] [--script-out <folder>] [--script-from N] [--interactive] [--uncapped] [--debug-stats] [--frame-stats <out.json>] [--version] [rom.gb|rom.gbc|rom.gba|rom.nds]\n"
         << "Without --frames the window opens (with --frames N it runs N frames headless, unless --interactive; --load-state starts a headless run from a state; --script plays recorded input headless, see docs/TESTING.md; --frame-stats writes how evenly the window's frames came).\n";
 }
 
@@ -224,6 +224,30 @@ bool ParseArgs(const std::vector<std::string>& argv, CliOptions& options, std::s
             options.boot.nds_firmware_path = std::filesystem::u8path(argv[static_cast<size_t>(++i)]);
             continue;
         }
+        if (arg == "--dsi") {
+            options.boot.dsi_mode = true;
+            continue;
+        }
+        if (arg == "--dsi-menu") {
+            options.boot.dsi_mode = true;
+            options.boot.dsi_menu = true;
+            if (options.boot.mode_hint == emugbds::core::ModeHint::Auto) {
+                options.boot.mode_hint = emugbds::core::ModeHint::DS;
+            }
+            continue;
+        }
+        if (arg == "--bios-dsi7" || arg == "--bios-dsi9" || arg == "--firmware-dsi" || arg == "--nand-dsi") {
+            if (i + 1 >= argc) {
+                error = "Missing value for " + arg;
+                return false;
+            }
+            const auto path = std::filesystem::u8path(argv[static_cast<size_t>(++i)]);
+            if (arg == "--bios-dsi7") options.boot.dsi_bios7_path = path;
+            else if (arg == "--bios-dsi9") options.boot.dsi_bios9_path = path;
+            else if (arg == "--firmware-dsi") options.boot.dsi_firmware_path = path;
+            else options.boot.dsi_nand_path = path;
+            continue;
+        }
         if (arg == "--boot-mode") {
             if (i + 1 >= argc) {
                 error = "Missing value for --boot-mode";
@@ -382,7 +406,7 @@ static int Main(const std::vector<std::string>& argv) {
     }
 
     const bool has_rom = options.boot.gb_rom_path.has_value() || options.boot.nds_rom_path.has_value() || options.boot.gba_rom_path.has_value() ||
-        options.boot.slot2_rom_path.has_value();
+        options.boot.slot2_rom_path.has_value() || options.boot.ds_menu || options.boot.dsi_menu;
 #if EMUGBDS_HAS_SDL2
     if (!options.frames_explicit && options.script.empty()) {
         options.interactive = true; // double-clicked or "Open with": headless runs always give --frames
@@ -434,7 +458,7 @@ static int Main(const std::vector<std::string>& argv) {
             return 1;
         }
         const auto& started = session->config();
-        if (started.save_in_memory || started.slot2_save_in_memory || started.firmware_save_in_memory) {
+        if (started.save_in_memory || started.slot2_save_in_memory || (started.firmware_save_in_memory && !started.dsi_mode)) {
             std::cerr << "A save is shared with another game or open in another window. Changes to it will stay in memory only.\n";
         }
         if (options.load_state.has_value()) {
