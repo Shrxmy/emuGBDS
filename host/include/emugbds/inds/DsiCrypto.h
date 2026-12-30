@@ -28,6 +28,7 @@ Block ScrambleKey(const Block& x, const Block& y) noexcept;
 struct NandKeys {
     Block key{};
     Block iv{};
+    Block key_x{}, key_y{}; // Boot-ROM keyslot state; guests may rewrite KeyY.
 };
 NandKeys DeriveNandKeys(const ConsoleId& console, const Block& cid);
 

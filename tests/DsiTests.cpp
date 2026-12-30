@@ -211,8 +211,8 @@ void TestSdMmc(TestContext& t) {
     t.Expect(command(1) & 0x80000000, "MMC OCR reports ready");
     command(2);
     bool matches = true;
-    for (unsigned j = 0; j < 15; ++j) matches &= cpu.Read8(0x0400480C + j) == cid[j + 1];
-    t.Expect(matches && cpu.Read8(0x0400481B) == 0, "TMIO returns actual CID as 120-bit response without CRC byte");
+    for (unsigned j = 0; j < 15; ++j) matches &= cpu.Read8(0x0400480C + j) == cid[j];
+    t.Expect(matches && cpu.Read8(0x0400481B) == 0, "TMIO preserves footer CID's existing 120-bit CRC-omitted representation");
     command(3, 0x10000); command(7, 0x10000); command(8);
     std::array<uint8_t, 512> ext{};
     for (unsigned j = 0; j < 256; ++j) {
@@ -277,6 +277,50 @@ void TestSdMmc(TestContext& t) {
     t.Expect(cpu.Read32(0x0400021C) & (1u << 8), "new DATA32 block ready edge raises IF2 even while status IRQs are masked");
     cpu.Write16(0x04004000, 0x400);
     t.Expect(cpu.Read32(0x04004D00) == 0 && cpu.Read32(0x04004D04) == 0, "SCFG_ROM bit10 disables ConsoleID reads");
+}
+
+void TestSdAesStreaming(TestContext& t) {
+    const auto path = MakeTempRoot() / "dsi" / "stream.bin";
+    std::vector<uint8_t> plain(3 * 512), encrypted(plain.size());
+    for (unsigned i = 0; i < plain.size(); ++i) plain[i] = static_cast<uint8_t>(i * 17 + i / 19);
+    DsiCrypto::CryptCtrDsi({}, {}, plain.data(), encrypted.data(), plain.size());
+    WriteFile(path, encrypted);
+    for (unsigned in = 0; in < 4; ++in) for (unsigned out = 0; out < 4; ++out) {
+        MemoryBus bus(ConsoleModel::Dsi); auto& cpu = bus.arm7(); std::string error;
+        t.Expect(bus.LoadDsiNand(path, error), "streaming test attaches synthetic encrypted NAND");
+        cpu.Write16(0x04004802, 1);
+        cpu.Write16(0x040048D8, 2); cpu.Write16(0x04004900, 0x802);
+        cpu.Write16(0x04004808, 0x100); cpu.Write16(0x0400480A, 3);
+        cpu.Write16(0x04004904, 512); cpu.Write16(0x04004908, 3);
+        cpu.Write16(0x04004800, 18); // FIFO ready before NDMA is armed.
+        cpu.Write32(0x0400021C, 1u << 8);
+        WriteAesBlock(cpu, 0x04004440, {}); WriteAesBlock(cpu, 0x04004420, {});
+        cpu.Write32(0x04004404, 96u << 16);
+        cpu.Write32(0x04004400, 0xE1000000 | (in << 12) | (out << 14));
+        const uint32_t input = 0x04004120, output = 0x0400413C;
+        cpu.Write32(input, 0x0400490C); cpu.Write32(input + 4, 0x04004408);
+        cpu.Write32(input + 8, 384); cpu.Write32(input + 12, 16 - in * 4);
+        // Exercise both the SD and AES input request paths and split CNT writes.
+        cpu.Write16(input + 24, 0x4810); // Reserved low bits read back zero.
+        t.Expect(cpu.Read32(input + 24) == 0x4800, "NDMA CNT low halfword masks reserved bits without enabling");
+        cpu.Write16(input + 26, (in & 1) ? 0xCA00 : 0xC800);
+        t.Expect(cpu.Read32(input + 24) >> 31, "late input NDMA starts then waits on AES backpressure");
+        const auto levels = cpu.Read32(0x04004400);
+        t.Expect((levels & 0x3E0) == 0x200 && (levels & 31) <= 16 && (levels & 31) >= 4,
+            "AES backpressure holds a full output FIFO and bounded input without dropping SD data");
+        cpu.Write32(output, 0x0400440C); cpu.Write32(output + 4, 0x02020000);
+        cpu.Write32(output + 8, 384); cpu.Write32(output + 12, (out + 1) * 4);
+        cpu.Write32(output + 24, 0xCB004000); // Output already ready before enable.
+        bool matches = true;
+        for (unsigned j = 0; j < plain.size(); ++j) matches &= cpu.Read8(0x02020000 + j) == plain[j];
+        t.Expect(matches, "SD to AES to RAM streams three complete sectors at every DMA threshold");
+        t.Expect(!(cpu.Read32(input + 24) >> 31) && !(cpu.Read32(output + 24) >> 31) &&
+            !(cpu.Read32(0x04004400) & 0x800003FF) && (cpu.Read32(0x0400481C) & 4),
+            "streaming drains both FIFOs and completes AES, SD, and both NDMA channels");
+        t.Expect(bus.io().dsi_sectors_read() == 3 && bus.io().dsi_aes_operations() == 1 &&
+            (bus.io().iflags(1) & 0x600) == 0x600 && (cpu.Read32(0x0400021C) & (1u << 12)),
+            "streaming counts real sector reads and delivers transfer completion IRQs");
+    }
 }
 
 void TestPeripheralState(TestContext& t) {
@@ -867,6 +911,12 @@ void TestNandFat16Title(TestContext& t) {
         t.Expect(bus.arm7().Read8(0x02FFD7BC) == id.cid[0] && bus.arm7().Read8(0x02000600) == normal[0x88] &&
             bus.arm7().Read8(0x02FFFD68) == serial[0x88] && bus.arm7().Read16(0x02FFFC40) == 3 &&
             bus.arm7().Read16(0x04004000) == 0x101, "documented CID, HWINFO, NAND boot indicator and BIOS locks");
+        bus.arm7().Write16(0x04004800, 9);
+        bool csd_matches = true;
+        for (unsigned j = 0; j < 16; ++j) csd_matches &= bus.arm7().Read8(0x02FFD7CC + j) == bus.arm7().Read8(0x0400480C + j);
+        t.Expect(csd_matches && (bus.arm7().Read8(0x02FFD7D5) & 15) == 9 &&
+            bus.arm7().Read32(0x02FFD7DC) == 0x80FF8080 && bus.arm7().Read32(0x02FFD7E0) == 0x400,
+            "eMMC boot handle matches controller CSD with 512-byte read blocks, ready OCR and four-bit SCR");
         t.Expect(bus.arm9().Read32(0x02010100) == 0 && bus.arm7().Read32(0x02020100) == 0xEAFFFFFD,
             "NAND executable loads TWL extensions, including a legitimate four-byte zero data region");
         bus.arm7().Write32(0x04004804, 0x10000); bus.arm7().Write16(0x04004800, 13);
@@ -879,6 +929,12 @@ void TestNandFat16Title(TestContext& t) {
         bus.arm7().Write32(0x04004400, 0xAD000000); // apply seeded slot3, CTR
         t.Expect(ReadAesBlock(bus.arm7()) == DsiCrypto::EncryptBlock(DsiCrypto::Reverse(keys.key), {}),
             "NAND direct boot seeds slot3 with the identity-derived normal NAND key");
+        bus.arm7().Write32(0x040044FC, 0xE1A00005);
+        bus.arm7().Write32(0x04004404, 1u << 16);
+        WriteAesBlock(bus.arm7(), 0x04004408, {}, true);
+        bus.arm7().Write32(0x04004400, 0xAD000000);
+        t.Expect(ReadAesBlock(bus.arm7()) == DsiCrypto::EncryptBlock(DsiCrypto::Reverse(keys.key), {}),
+            "rewriting boot KeyY word3 regenerates the NAND key from the preserved ConsoleID KeyX");
         t.Expect((bus.arm9().Read32(0x04004008) & 0xC000) == 0x8000 && bus.io().arm9_fast_clock() &&
             bus.arm7().Read32(0x02FFFDF0) == bus.arm7().Read32(0x04004008) &&
             bus.arm7().Read32(0x0380FFC4) == bus.arm7().Read32(0x04004008),
@@ -924,6 +980,7 @@ std::vector<NamedTest> DsiTests() {
         {"DSi peripheral partial-transfer state", TestPeripheralState},
         {"DSi Core real reset vectors and conditional state", TestCoreDsiBoot},
         {"DSi TMIO eMMC, ConsoleID and overlay state", TestSdMmc},
+        {"DSi SD/NDMA/AES streaming and late channel enable", TestSdAesStreaming},
         {"DSi SHA-1 and key scrambler known answers", TestSha1AndScrambler},
         {"DSi NAND footer, decryption and read-only overlay", TestNand},
         {"DSi main RAM, BIOS and SCFG locks", TestDsiRamAndBios},

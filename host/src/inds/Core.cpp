@@ -702,7 +702,10 @@ bool Core::DirectBootTwlTitle(std::string& error) {
     if (bus_.dsi_nand()->identity()) {
         const auto& identity = *bus_.dsi_nand()->identity();
         const auto keys = DsiCrypto::DeriveNandKeys(identity.console, identity.cid);
-        put(0x040044D0u, keys.key.data(), 16); // AES slot 3 normal NAND key
+        // Preserve the documented boot-ROM inputs too: the NAND driver
+        // rewrites the last KeyY word, which regenerates the normal key.
+        put(0x040044E0u, keys.key_x.data(), 16);
+        put(0x040044F0u, keys.key_y.data(), 16);
         put(0x02FFD7BCu, identity.cid.data(), 16);
     }
     // GBATEK DSi Main RAM handoff: HWINFO data belongs to these two
@@ -715,6 +718,11 @@ bool Core::DirectBootTwlTitle(std::string& error) {
     const auto& firmware = bus_.firmware_image();
     if (firmware.size() >= 0x3E) put(0x02FFFCF4u, firmware.data() + 0x36, 8);
     // Preserve the documented eMMC transfer state for software reusing the boot handle.
+    const auto csd = DsiSdMmc::CardSpecificData(bus_.dsi_nand()->sector_count());
+    put(0x02FFD7CCu, csd.data() + 1, 15);
+    cpu.Write8(0x02FFD7DBu, 0);
+    cpu.Write32(0x02FFD7DCu, 0x80FF8080u); // ready OCR, byte addressing
+    cpu.Write32(0x02FFD7E0u, 0x400u); // dummy MMC SCR: four-bit bus
     cpu.Write16(0x02FFD7E8u, 1); cpu.Write16(0x02FFD7EAu, 1); // RCA and MMC type
     cpu.Write32(0x02FFD7F4u, 0x900); // ready, transfer state
     cpu.Write16(0x02FFD7F8u, 0x100); cpu.Write16(0x02FFD7FAu, 0x40E0);

@@ -322,6 +322,9 @@ bool Io::WriteDsiWord(int cpu, uint32_t address, uint32_t value, uint32_t mask) 
                 if ((channel.regs[6] >> 24u) & 0x10u) {
                     RunNdma(cpu, index);
                 }
+                // Peripheral requests are levels: the FIFO may already be ready
+                // when software finally arms its channel.
+                ServiceDsi();
             }
         }
         return true;
@@ -361,6 +364,14 @@ void Io::TriggerNdma(int cpu, uint32_t mode) {
     for (unsigned index = 0; index < 4; ++index) {
         const auto control = dsi_->ndma[cpu][index].regs[6];
         if ((control & 0x80000000u) && ((control >> 24u) & 0x1Fu) == mode) {
+            const auto& channel = dsi_->ndma[cpu][index];
+            // A FIFO-to-FIFO transfer needs both endpoints ready. In
+            // particular SD may still have a sector while AES is backpressured.
+            if (cpu == 1) {
+                if (channel.source == 0x0400490Cu && !dsi_->sdmmc.DmaRequest()) continue;
+                if (channel.source == 0x0400440Cu && !dsi_->aes.OutputRequest()) continue;
+                if (channel.destination == 0x04004408u && !dsi_->aes.InputRequest()) continue;
+            }
             RunNdma(cpu, index);
         }
     }

@@ -6,6 +6,7 @@ namespace emugbds::inds {
 class DsiNand;
 class DsiSdMmc {
 public:
+    static std::array<uint8_t, 16> CardSpecificData(uint32_t sectors);
     void Reset();
     // Executable direct boot inherits an already selected eMMC in transfer state.
     void PrepareDirectBoot();

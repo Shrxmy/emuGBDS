@@ -8,6 +8,18 @@ namespace {
 constexpr uint32_t kIrqs = 0x8B7F031D;
 constexpr uint32_t kRead = 1u << 24, kWrite = 1u << 25;
 }
+std::array<uint8_t, 16> DsiSdMmc::CardSpecificData(uint32_t sectors) {
+    // MMC 4.x, 512-byte read/write blocks and a capacity derived from the image.
+    std::array<uint8_t, 16> csd{};
+    auto bits = [&](unsigned low, unsigned width, uint32_t value) {
+        for (unsigned i = 0; i < width; ++i) if (value & (1u << i)) csd[(low + i) / 8] |= 1u << ((low + i) & 7);
+    };
+    bits(126, 2, 1); bits(122, 4, 4); bits(112, 8, 0x26); bits(104, 8, 0x32);
+    bits(96, 8, 0x32); bits(84, 12, 0x5B5); bits(80, 4, 9);
+    bits(62, 12, std::min(4095u, sectors / 128 - (sectors >= 128 ? 1 : 0)));
+    bits(47, 3, 5); bits(22, 4, 9);
+    return csd;
+}
 void DsiSdMmc::Reset() {
     regs_ = {}; fifo_ = {}; ext_csd_ = {};
     regs_[2 / 2] = 0x200;
@@ -170,10 +182,14 @@ void DsiSdMmc::Command(DsiNand* nand) {
     case 1:
         sector_addressing_ = (arg & 0x40000000) != 0;
         Response(0x80FF8000 | (sector_addressing_ ? 0x40000000 : 0)); card_state_ = 1; break;
-    case 2: case 10:
-        if (nand->identity()) LongResponse(nand->identity()->cid);
-        else LongResponse({});
+    case 2: case 10: {
+        // The image footer already contains the 120-bit TMIO representation,
+        // padded at the high end, rather than a CID including the wire CRC.
+        std::array<uint8_t, 16> wire{};
+        if (nand->identity()) std::copy_n(nand->identity()->cid.begin(), 15, wire.begin() + 1);
+        LongResponse(wire);
         card_state_ = 2; break;
+    }
     case 3: rca_ = arg >> 16; card_state_ = 3; Response(CardStatus()); break;
     case 6: {
         const unsigned index = (arg >> 16) & 255, value = (arg >> 8) & 255;
@@ -191,15 +207,7 @@ void DsiSdMmc::Command(DsiNand* nand) {
         for (unsigned i = 0; i < 4; ++i) ext_csd_[212 + i] = static_cast<uint8_t>(nand->sector_count() >> (i * 8));
         fifo_ = ext_csd_; Response(CardStatus()); BeginData(nand, false, 1, false); length_ = 512; break;
     case 9: {
-        // MMC 4.x, 512-byte read/write blocks and a capacity derived from the image.
-        std::array<uint8_t, 16> csd{};
-        auto bits = [&](unsigned low, unsigned width, uint32_t value) {
-            for (unsigned i = 0; i < width; ++i) if (value & (1u << i)) csd[(low + i) / 8] |= 1u << ((low + i) & 7);
-        };
-        bits(126, 2, 1); bits(122, 4, 4); bits(112, 8, 0x26); bits(104, 8, 0x32);
-        bits(96, 8, 0x32); bits(84, 12, 0x5B5); bits(80, 4, 9);
-        bits(62, 12, std::min(4095u, nand->sector_count() / 128 - (nand->sector_count() >= 128 ? 1 : 0)));
-        bits(47, 3, 5); bits(22, 4, 9);
+        const auto csd = CardSpecificData(nand->sector_count());
         LongResponse(csd); break;
     }
     case 12: remaining_ = 0; flags_ &= ~(kRead | kWrite); flags_ |= 4; card_state_ = 4; Response(CardStatus()); break;
@@ -276,7 +284,11 @@ void DsiSdMmc::WriteWord(uint32_t offset, uint32_t value, uint32_t mask, DsiNand
     if (offset == 0 && (mask & 0xFFFF)) Command(nand);
     UpdateIrq();
 }
-bool DsiSdMmc::DmaRequest() const noexcept { return Data32() && remaining_ && position_ == 0; }
+bool DsiSdMmc::DmaRequest() const noexcept {
+    // DMA may consume a sector in smaller logical blocks (e.g. AES's 16
+    // words). RX32RDY reports a full FIFO edge, not the DMA data-available level.
+    return Data32() && (remaining_ ? position_ < length_ : prefilled_ < 512 && writing_);
+}
 bool DsiSdMmc::TakeIrq() noexcept { const bool irq = irq_; irq_ = false; return irq; }
 void DsiSdMmc::SyncState(core::StateStream& s) {
     s.Tag("DMMC"); s.Value(regs_); s.Value(fifo_); s.Value(ext_csd_);

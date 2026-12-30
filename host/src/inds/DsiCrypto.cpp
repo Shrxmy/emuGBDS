@@ -263,6 +263,8 @@ NandKeys DeriveNandKeys(const ConsoleId& console, const Block& cid) {
     PutLe32(y, 8, 0x202DDD1Du);
     PutLe32(y, 12, 0xE1A00005u);
     NandKeys result;
+    result.key_x = x;
+    result.key_y = y;
     result.key = ScrambleKey(x, y);
     const Digest digest = Sha1(cid.data(), cid.size());
     // BIOS copies the digest without swapping bytes into its little-endian IV.
