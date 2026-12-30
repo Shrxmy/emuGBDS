@@ -4,7 +4,7 @@
 
 Finish 0.6.0 stabilization before starting the next core.
 
-### 0.7.0 — Game Boy and Game Boy Color (Done)
+### 0.6.1 — Game Boy and Game Boy Color (Done)
 
 - Implemented the clean-room `ingb` core with separate Game Boy (DMG) and Game Boy Color (CGB) modes:
   SM83 CPU, timers, OAM DMA, 160x144 DMG/CGB PPU, CGB banking/GDMA/HDMA/double speed, and 4-channel 32,768 Hz stereo APU.
@@ -14,9 +14,9 @@ Finish 0.6.0 stabilization before starting the next core.
   alongside a hidden-by-default console setting and native Windows Explorer file dialogs.
 - Still open for follow-up polish: full Blargg / Acid2 conformance sweeps, Super Game Boy enhancements, and link cable.
 
-### After 0.7.0 — DSi feasibility
+### 0.7.0 — Nintendo DSi
 
-Target the next patch for a boot experiment. Check the BIOS pair, firmware and
+Target `0.7.0` for DSi bring-up and boot exploration. Check the BIOS pair, firmware and
 NAND for consistency. Use a disposable NAND copy and verify the original stays
 unchanged. Test regular DS mode separately. Decide the scope of playable DSi
 support after measuring what boots and which hardware features are missing.

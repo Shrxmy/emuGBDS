@@ -28,7 +28,7 @@ requires DS BIOS and firmware dumps. Use your own games and system files. None a
 
 emuGBDS does not look for new versions. To update, close it, extract the new ZIP and copy the files
 inside its folder over the old ones: your settings, saves and states stay. Each release has a `.sha256` file to compare the download with:
-`Get-FileHash emuGBDS-0.7.0-windows-x64.zip`.
+`Get-FileHash emuGBDS-0.6.1-windows-x64.zip`.
 
 Press `Ctrl+,` to open **Settings**. Choose **This game** to give a game its own controls,
 sound, window size or DS screen layout.

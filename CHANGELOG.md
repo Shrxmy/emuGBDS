@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.7.0
+## 0.6.1
 
 Game Boy and Game Boy Color
 - Added an in-house Game Boy and Game Boy Color core (`ingb`) with full SM83 CPU execution, cycle-accurate
