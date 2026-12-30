@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.7.0
+
+Game Boy and Game Boy Color
+- Added an in-house Game Boy and Game Boy Color core (`ingb`) with full SM83 CPU execution, cycle-accurate
+  timers, OAM DMA, DMG and CGB 160x144 PPU rendering (including CGB color palettes, DMG-on-CGB compatibility
+  palettes, VRAM/WRAM banking, GDMA/H-Blank HDMA, and double-speed mode), and a 4-channel 32,768 Hz stereo APU.
+- Added cartridge support for ROM-only, MBC1, MBC2, MBC3 with real-time clock, and MBC5 (including rumble flag).
+- Added native support for 44- and 48-byte MBC3 RTC trailers appended to `.sav` files (mGBA, SameBoy, VBA, BGB),
+  advancing offline elapsed clock time on load and preserving the footer format on save without creating an extra `.rtc` file.
+- Added optional user-supplied DMG/MGB and CGB boot ROM support in **Settings > BIOS files** (`--gb-boot`, `--gbc-boot`,
+  `--no-bios-gb`), with automatic model selection for `.gb` and `.gbc` files.
+- Integrated `.gb` and `.gbc` games across the start page, Save Vault, save states, per-game settings, memory viewer,
+  input scripts, and four-way same-name save collision checks (`.gb`, `.gbc`, `.gba`, `.nds`).
+- Not yet implemented: Super Game Boy enhancements, GB link cable, infrared/camera/printer accessories, and full
+  Blargg / Acid2 hardware test-suite certification.
+
+App
+- Windows builds now launch without an attached console window by default. Added **Show debug console** under
+  **Settings > General** and a `--console` CLI flag for debugging; command-line runs continue to attach to a parent console.
+- Replaced the built-in file picker on Windows with the native Windows Explorer file dialog for opening ROMs,
+  cartridge slots, and BIOS/firmware files, remembering the last visited ROM and BIOS folders across sessions.
+
 ## 0.6.0
 
 DS and GBA together

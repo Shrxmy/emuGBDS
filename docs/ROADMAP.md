@@ -4,16 +4,15 @@
 
 Finish 0.6.0 stabilization before starting the next core.
 
-### 0.7.0 — Game Boy and Game Boy Color
+### 0.7.0 — Game Boy and Game Boy Color (Done)
 
-- Build one core with separate original Game Boy and Color modes. Start with CPU,
-  interrupts, timers, graphics and sound. Add Color palettes, memory banks and double speed.
-- Support plain ROMs and MBC1, MBC2, MBC3 with a clock, and MBC5 cartridges.
-  Allow optional user-supplied boot ROMs for each model.
-- Open `.gb` and `.gbc` games in the existing frontend. Extend Save Vault and
-  collision checks to protect games with the same filename across systems.
-- Verify both modes with hardware test ROMs and gameplay replays. Check save
-  reloads, clock persistence, switching systems and GBA and DS regressions.
+- Implemented the clean-room `ingb` core with separate Game Boy (DMG) and Game Boy Color (CGB) modes:
+  SM83 CPU, timers, OAM DMA, 160x144 DMG/CGB PPU, CGB banking/GDMA/HDMA/double speed, and 4-channel 32,768 Hz stereo APU.
+- Implemented ROM-only, MBC1, MBC2, MBC3 with RTC (both `.rtc` sidecar and 44/48-byte mGBA/SameBoy/VBA `.sav` trailers),
+  and MBC5 (with rumble flag), plus optional DMG/MGB/CGB boot ROMs.
+- Integrated `.gb` and `.gbc` into the unified frontend, CLI, Save Vault, and four-way same-name save collision checks,
+  alongside a hidden-by-default console setting and native Windows Explorer file dialogs.
+- Still open for follow-up polish: full Blargg / Acid2 conformance sweeps, Super Game Boy enhancements, and link cable.
 
 ### After 0.7.0 — DSi feasibility
 

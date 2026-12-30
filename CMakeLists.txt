@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.20)
 
 # The one place the version lives: shown by --version, the window title, and Help > About.
-project(emuGBDS VERSION 0.6.0 LANGUAGES C CXX)
+project(emuGBDS VERSION 0.7.0 LANGUAGES C CXX)
 set(EMUGBDS_PRERELEASE "" CACHE STRING "beta.1 makes 0.7.0-beta.1; empty: a stable release")
 set(EMUGBDS_FULL_VERSION "${PROJECT_VERSION}")
 if(EMUGBDS_PRERELEASE)

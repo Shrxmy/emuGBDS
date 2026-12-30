@@ -4,9 +4,9 @@
 
 # emuGBDS
 
-*From one screen to two.*
+*Generations in one.*
 
-A Game Boy Advance and Nintendo DS emulator for Windows x64, written from scratch in C++17.
+A Game Boy, Game Boy Color, Game Boy Advance and Nintendo DS emulator for Windows x64, written from scratch in C++17.
 
 **[Download for Windows](https://github.com/Shrxmy/emuGBDS/releases/latest)** · [What's new](CHANGELOG.md) · [Documentation](docs/README.md)
 
@@ -21,14 +21,14 @@ A Game Boy Advance and Nintendo DS emulator for Windows x64, written from scratc
 ## Play a game
 
 1. Extract the Windows ZIP to a folder you can write to. Keep `SDL2.dll` beside `emugbds.exe`.
-2. Launch `emugbds.exe` and drop a `.gba` or `.nds` file onto the window, or press `Ctrl+O`.
+2. Launch `emugbds.exe` and drop a `.gb`, `.gbc`, `.gba` or `.nds` file onto the window, or press `Ctrl+O`.
 
-You can start most games directly. Some games need a BIOS dump, and the original DS menu
+You can start most games directly. Some games need a BIOS or boot ROM dump, and the original DS menu
 requires DS BIOS and firmware dumps. Use your own games and system files. None are included.
 
 emuGBDS does not look for new versions. To update, close it, extract the new ZIP and copy the files
 inside its folder over the old ones: your settings, saves and states stay. Each release has a `.sha256` file to compare the download with:
-`Get-FileHash emuGBDS-0.6.0-windows-x64.zip`.
+`Get-FileHash emuGBDS-0.7.0-windows-x64.zip`.
 
 Press `Ctrl+,` to open **Settings**. Choose **This game** to give a game its own controls,
 sound, window size or DS screen layout.
@@ -68,7 +68,8 @@ open **Settings → Nintendo DS**.
 In-game saves live beside the ROM. For example, `Game.nds` writes to `Game.sav`.
 The first time a game saves in each session, Save Vault backs up the previous file
 in `Game.sav.vault`. It keeps five copies by default.
-A GBA game that sets its cartridge clock gets a small `Game.rtc` too: keep it with the save.
+A GBA or GB/GBC game that sets its cartridge clock keeps it in `Game.rtc` beside the save, or
+preserves the standard 44/48-byte MBC3 RTC trailer when opening an existing mGBA/SameBoy/VBA `.sav`.
 The DS's own clock, if you set it, is kept the same way beside the firmware file.
 
 Open **Game → Save backups** to restore or export a copy. Restoring keeps the current
@@ -103,8 +104,9 @@ Give one of them a different name first, and keep a copy of the save.
 <details>
 <summary><strong>BIOS files and the DS menu</strong></summary>
 
-Select your dumps in **Settings → BIOS files**. For GBA, use `gba_bios.bin`. For the
-original DS menu, use `biosnds7.bin`, `biosnds9.bin` and `dsfirmware.bin`.
+Select your dumps in **Settings → BIOS files**. For GB/GBC boot animations, use `dmg_rom.bin`
+(or `mgb_boot.bin`) and `cgb_boot.bin`. For GBA, use `gba_bios.bin`. For the original DS menu,
+use `biosnds7.bin`, `biosnds9.bin` and `dsfirmware.bin`.
 
 Open **File → Cartridge slots** to put a DS card, a GBA cartridge or both into the DS. Play the
 DS game with the cartridge beside it, or select **Start DS menu** and pick there. The GBA cartridge
