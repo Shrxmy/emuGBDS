@@ -20,9 +20,11 @@ class Spi {
 public:
     // Saves or loads this part of a save state (see core/StateStream.h).
     void SyncState(core::StateStream& s, uint64_t now);
+    void SyncDsiState(core::StateStream& s);
     static constexpr uint32_t kIrq = 1u << 23;
 
     void Reset() noexcept;
+    void set_dsi_mode(bool enabled) noexcept { dsi_tsc_mode_ = enabled; }
     // Word 40001C0h: SPICNT in the low half, SPIDATA in the high half.
     uint32_t ReadWord(uint64_t now) const noexcept {
         return spicnt_ | (now < busy_until_ ? 0x80u : 0u) | (static_cast<uint32_t>(spidata_) << 16u);
@@ -59,7 +61,9 @@ private:
     uint8_t FirmwareTransfer(uint8_t out, uint64_t now, std::vector<uint8_t>& firmware);
     uint8_t PowerTransfer(uint8_t out);
     uint8_t TouchscreenTransfer(uint8_t out) noexcept;
+    uint8_t DsiTouchscreenTransfer(uint8_t out) noexcept;
     uint16_t Measure(uint32_t channel) noexcept;
+    void ResetDsiTscRegisters() noexcept;
     void Deselect(uint64_t now) noexcept;
 
     uint64_t firmware_revision_ = 0;
@@ -86,6 +90,15 @@ private:
     uint16_t sample_ = 0;      // Last conversion result
     uint32_t sample_phase_ = 0; // Result bytes still to shift out (2 = high, 1 = low)
     bool sample_8bit_ = false;  // the conversion was in 8-bit mode (control bit 3)
+    // DSi TSC2117-compatible paged codec/touchscreen registers (GBATEK "DSi Touchscreen/Sound Controller").
+    bool dsi_tsc_mode_ = false;
+    uint8_t tsc_page_ = 0;
+    uint8_t tsc_reg_ = 0;
+    bool tsc_read_ = false;
+    uint32_t tsc_buf_pos_ = 0;
+    std::array<uint8_t, 128> tsc_page0_{};
+    std::array<uint8_t, 128> tsc_page1_{};
+    std::array<uint8_t, 128> tsc_page3_{};
     // Microphone input. What comes from outside is not part of a state, like the buttons, but the noise's phase is.
     bool mic_blow_ = false;
     uint8_t mac_delta_ = 0;

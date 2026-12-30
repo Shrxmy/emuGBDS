@@ -1010,12 +1010,56 @@ void TestNandFat16Title(TestContext& t) {
     t.Expect(after == encrypted, "filesystem, direct boot and corrupt-chain tests never modify backing NAND");
 }
 
+void TestDsiTouchscreen(TestContext& t) {
+    MemoryBus bus(ConsoleModel::Dsi);
+    auto& cpu = bus.arm7();
+    const auto spi_tx = [&](uint8_t out, bool hold) -> uint8_t {
+        cpu.Write16(0x040001C0u, static_cast<uint16_t>(0x8200u | (hold ? 0x0800u : 0u))); // enable + TSC device 2
+        cpu.Write8(0x040001C2u, out);
+        return cpu.Read8(0x040001C2u);
+    };
+    const auto tsc_write = [&](uint8_t reg, uint8_t val) {
+        spi_tx(static_cast<uint8_t>(reg << 1u), true);
+        spi_tx(val, false);
+    };
+    const auto tsc_read = [&](uint8_t reg) -> uint8_t {
+        spi_tx(static_cast<uint8_t>((reg << 1u) | 1u), true);
+        return spi_tx(0u, false);
+    };
+    tsc_write(0x00u, 0x03u); // Page 3
+    t.Expect((tsc_read(0x09u) & 0x40u) != 0u && (tsc_read(0x0Eu) & 0x03u) != 0u,
+        "DSi TSC Page 3 reports pen up before touch");
+    bus.io().SetTouch(true, 0x0ABCu, 0x0456u);
+    t.Expect((tsc_read(0x09u) & 0xC0u) == 0x80u && (tsc_read(0x0Eu) & 0x03u) == 0u,
+        "DSi TSC Page 3 reports pen down when pressed");
+    tsc_write(0x00u, 0xFCu); // Page FCh buffer
+    spi_tx(0x03u, true);     // Read index 01h
+    std::array<uint16_t, 10> words{};
+    for (size_t i = 0; i < 10; ++i) {
+        const uint8_t hi = spi_tx(0u, true);
+        const uint8_t lo = spi_tx(0u, i + 1 < 10);
+        words[i] = static_cast<uint16_t>((uint16_t{hi} << 8u) | lo);
+    }
+    bool xy_ok = true;
+    for (size_t i = 0; i < 5; ++i) xy_ok &= words[i] == 0x0ABCu;
+    for (size_t i = 5; i < 10; ++i) xy_ok &= words[i] == 0x0456u;
+    t.Expect(xy_ok, "DSi TSC Page FCh buffer returns 5 X samples followed by 5 Y samples in 12-bit big-endian form");
+    tsc_write(0x00u, 0xFFu);
+    tsc_write(0x05u, 0x00u); // Switch to DS compatibility mode
+    spi_tx(0xD0u, true);     // Legacy TSC2046 X conversion
+    const uint8_t ds_hi = spi_tx(0u, true);
+    const uint8_t ds_lo = spi_tx(0u, false);
+    const uint16_t ds_x = static_cast<uint16_t>(((uint16_t{ds_hi} << 8u) | ds_lo) >> 3u) & 0x0FFFu;
+    t.Expect(ds_x == 0x0ABCu, "DSi TSC Page FFh reg 5 switches back to legacy DS touchscreen protocol");
+}
+
 } // namespace
 
 std::vector<NamedTest> DsiTests() {
     return {{"DSi AES known answers and byte ordering", TestAes},
         {"DSi AES hardware FIFO, CCM, keyslots and NDMA", TestAesHardware},
         {"DSi I2C BPTWL and camera probes", TestI2c},
+        {"DSi TSC2117 paged touchscreen and buffer mode", TestDsiTouchscreen},
         {"DSi peripheral partial-transfer state", TestPeripheralState},
         {"DSi Core real reset vectors and conditional state", TestCoreDsiBoot},
         {"DSi TMIO eMMC, ConsoleID and overlay state", TestSdMmc},

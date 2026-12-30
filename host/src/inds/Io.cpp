@@ -450,6 +450,7 @@ void Io::Reset() {
     card_.Reset();
     card_polls_ = {};
     spi_.Reset();
+    spi_.set_dsi_mode(dsi_ != nullptr);
     math_.Reset();
     rtc_.Reset();
     wifi_.Reset();
@@ -1240,6 +1241,7 @@ void Io::SyncState(core::StateStream& s) {
         dsi_->i2c.SyncState(s);
         dsi_->sdmmc.SyncState(s);
         dsi_->sdio.SyncState(s);
+        spi_.SyncDsiState(s);
         if (s.loading()) dsi_->sdmmc.AttachNand(memory_.dsi_nand());
         if (s.loading()) {
             irq2_pending_ = dsi_->ie2 & dsi_->if2;

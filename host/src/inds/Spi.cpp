@@ -38,12 +38,22 @@ constexpr uint64_t kSectorEraseTime = 1000u * kMillisecond;
 
 } // namespace
 
+void Spi::ResetDsiTscRegisters() noexcept {
+    tsc_page0_.fill(0);
+    tsc_page1_.fill(0);
+    tsc_page3_.fill(0);
+    tsc_page3_[0x09u] = 0x40u; // GBATEK: Status Bits 1 reset value (ADC idle / pen up)
+    tsc_page3_[0x0Eu] = 0x0Fu; // GBATEK: Pen Down Test reset value
+    tsc_page3_[0x0Fu] = 0x40u; // GBATEK: Scan Mode Timer reset value
+}
+
 void Spi::Reset() noexcept {
     const uint8_t mac_delta = mac_delta_; // host setting, not console state
     *this = Spi{};
     mac_delta_ = mac_delta;
     power_registers_[0] = 0x0Du; // Sound amplifier and both backlights on
     power_registers_[4] = 0x40u; // DS-Lite register 4: fixed upper bits, low brightness
+    ResetDsiTscRegisters();
 }
 
 
@@ -241,7 +251,76 @@ uint16_t Spi::Measure(uint32_t channel) noexcept {
 }
 
 
+uint8_t Spi::DsiTouchscreenTransfer(uint8_t out) noexcept {
+    // GBATEK "DSi Touchscreen/Sound Controller (TSC)": 7-bit register index in bits 7-1,
+    // direction in bit 0 (1 = read, 0 = write); index 00h selects the 8-bit register page.
+    if (position_ == 0u) {
+        tsc_reg_ = static_cast<uint8_t>((out >> 1u) & 0x7Fu);
+        tsc_read_ = (out & 1u) != 0u;
+        tsc_buf_pos_ = 0u;
+        return 0u;
+    }
+    if (tsc_reg_ == 0u) {
+        if (!tsc_read_) {
+            tsc_page_ = out;
+            return 0u;
+        }
+        return tsc_page_;
+    }
+    if (!tsc_read_) {
+        if (tsc_page_ == 0u) {
+            tsc_page0_[tsc_reg_] = out;
+            if (tsc_reg_ == 0x01u && (out & 1u) != 0u) {
+                ResetDsiTscRegisters();
+            }
+        } else if (tsc_page_ == 1u) {
+            tsc_page1_[tsc_reg_] = out;
+        } else if (tsc_page_ == 3u) {
+            tsc_page3_[tsc_reg_] = out;
+        } else if (tsc_page_ == 0xFFu && tsc_reg_ == 0x05u && out == 0u) {
+            dsi_tsc_mode_ = false; // Switch back to legacy DS compatibility protocol
+        }
+        tsc_reg_ = static_cast<uint8_t>((tsc_reg_ + 1u) & 0x7Fu);
+        return 0u;
+    }
+    // Page FCh: Buffer Mode Data MSB, LSB (GBATEK TSC[FCh:01h,02h]).
+    // Scan X/Y fills 5 X samples followed by 5 Y samples (10 16-bit big-endian words = 20 bytes).
+    if (tsc_page_ == 0xFCu) {
+        const uint32_t word_index = (tsc_buf_pos_ >> 1u) % 10u;
+        const bool is_lsb = (tsc_buf_pos_ & 1u) != 0u;
+        ++tsc_buf_pos_;
+        uint16_t sample = 0xFFFFu;
+        if (pen_down_) {
+            const bool is_y = word_index >= 5u;
+            sample = static_cast<uint16_t>((is_y ? adc_y_ : adc_x_) & 0x0FFFu);
+        }
+        return is_lsb ? static_cast<uint8_t>(sample & 0xFFu) : static_cast<uint8_t>(sample >> 8u);
+    }
+    uint8_t value = 0u;
+    if (tsc_page_ == 0u) {
+        value = tsc_page0_[tsc_reg_];
+    } else if (tsc_page_ == 1u) {
+        value = tsc_page1_[tsc_reg_];
+    } else if (tsc_page_ == 3u) {
+        if (tsc_reg_ == 0x09u) {
+            // GBATEK TSC[3:09h]: bit 7 = pen touch detected, bit 6 = 0 when pressed/ready, 1 when idle.
+            value = pen_down_ ? 0x80u : 0x40u;
+        } else if (tsc_reg_ == 0x0Eu) {
+            // GBATEK TSC[3:0Eh]: bits 1-0 = 0 when pressed, non-zero when not pressed.
+            value = static_cast<uint8_t>((tsc_page3_[0x0Eu] & ~0x03u) | (pen_down_ ? 0x00u : 0x03u));
+        } else {
+            value = tsc_page3_[tsc_reg_];
+        }
+    }
+    tsc_reg_ = static_cast<uint8_t>((tsc_reg_ + 1u) & 0x7Fu);
+    return value;
+}
+
+
 uint8_t Spi::TouchscreenTransfer(uint8_t out) noexcept {
+    if (dsi_tsc_mode_) {
+        return DsiTouchscreenTransfer(out);
+    }
     // After a control byte comes one dummy zero bit, then the result MSB first: a 12-bit result
     // is bits 11-5 in the next byte and bits 4-0 (then zeros) in the one after; an 8-bit result
     // bits 7-1, then bit 0.
@@ -314,6 +393,18 @@ void Spi::SyncState(core::StateStream& s, uint64_t now) {
     if (s.loading()) {
         mic_samples_.clear(); // what was said before the load
     }
+}
+
+void Spi::SyncDsiState(core::StateStream& s) {
+    s.Tag("DTSC");
+    s.Value(dsi_tsc_mode_);
+    s.Value(tsc_page_);
+    s.Value(tsc_reg_);
+    s.Value(tsc_read_);
+    s.Value(tsc_buf_pos_);
+    s.Value(tsc_page0_);
+    s.Value(tsc_page1_);
+    s.Value(tsc_page3_);
 }
 
 } // namespace emugbds::inds

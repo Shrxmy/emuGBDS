@@ -786,6 +786,7 @@ bool Core::DirectBootBinary(const core::RomImage& rom, const nds::NdsCartridgeHe
         }
     }
     if (bus_.model() == ConsoleModel::Dsi && !twl) {
+        bus_.io().spi().set_dsi_mode(false);
         bus_.arm9().Write16(0x04004004u, 0x84u);       // NTR ARM9 clock
         bus_.arm7().Write16(0x04004000u, 0x0703u);   // select separate NTR BIOSes and lock TWL BIOS/identity
         bus_.arm9().Write32(0x04004008u, 0x03003000u); // 4 MiB mirrors, NTR hardware, SCFG locked
@@ -793,6 +794,7 @@ bool Core::DirectBootBinary(const core::RomImage& rom, const nds::NdsCartridgeHe
     }
     DsiCrypto::Block modcrypt_key{};
     if (twl) {
+        bus_.io().spi().set_dsi_mode(true);
         bus_.arm9().Write32(0x04004008u, 0x8307B100u);
         bus_.arm7().Write32(0x04004008u, 0x93FFFB06u);
         bus_.arm9().Write16(0x04004004u, 0x85u);
