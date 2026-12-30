@@ -7,6 +7,9 @@
 // the ARM9 and 1 is the ARM7.
 
 #include "emugbds/inds/GameCard.h"
+#include "emugbds/inds/DsiAes.h"
+#include "emugbds/inds/DsiI2c.h"
+#include "emugbds/inds/DsiSdMmc.h"
 #include "emugbds/inds/Ipc.h"
 #include "emugbds/inds/MathUnit.h"
 #include "emugbds/inds/Rtc.h"
@@ -107,6 +110,7 @@ public:
     void RequestIrq(int cpu, uint32_t bits) noexcept { cpus_[cpu].iflags |= bits; }
     void RequestIrq2(uint32_t bits) noexcept;
     void TriggerNdma(int cpu, uint32_t mode);
+    uint64_t dsi_sectors_read() const noexcept { return dsi_ ? dsi_->sdmmc.sectors_read() : 0; }
     bool arm9_fast_clock() const noexcept { return arm9_clock_shift_ == 2u; }
     uint32_t Arm9ClockScale() const noexcept { return 1u << arm9_clock_shift_; }
     bool ConsumeArm7HaltRequest() noexcept { return Consume(arm7_halt_requested_); }
@@ -160,7 +164,8 @@ public:
     uint32_t iflags(int cpu) const noexcept { return cpus_[cpu].iflags; }
 
 private:
-    bool ReadDsiWord(int cpu, uint32_t address, uint32_t& value);
+    bool ReadDsiWord(int cpu, uint32_t address, uint32_t mask, uint32_t& value);
+    void ServiceDsi();
     bool WriteDsiWord(int cpu, uint32_t address, uint32_t value, uint32_t mask);
     void RunNdma(int cpu, unsigned channel);
     struct NdmaChannel {
@@ -170,6 +175,10 @@ private:
         uint32_t remaining = 0;
     };
     struct DsiIo {
+        DsiAes aes;
+        DsiI2c i2c;
+        DsiSdMmc sdmmc;
+        bool servicing = false, service_again = false;
         std::array<std::array<uint32_t, 10>, 2> scfg{};
         std::array<std::array<NdmaChannel, 4>, 2> ndma{};
         std::array<uint32_t, 2> ndmagcnt{};

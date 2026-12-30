@@ -1,6 +1,7 @@
 #include "emugbds/inds/DsiNand.h"
-
+#include "emugbds/core/StateStream.h"
 #include <algorithm>
+#include <vector>
 #include <cstring>
 #include <limits>
 
@@ -138,6 +139,32 @@ bool DsiNand::VerifyDecryptedMbr() {
         populated = true;
     }
     return populated;
+}
+
+void DsiNand::SyncState(core::StateStream& s) {
+    s.Tag("DNND");
+    uint32_t sectors = sector_count_;
+    auto cid = identity_ ? identity_->cid : DsiCrypto::Block{};
+    auto console = identity_ ? identity_->console : DsiCrypto::ConsoleId{};
+    const auto expected_cid = cid;
+    const auto expected_console = console;
+    s.Value(sectors); s.Value(cid); s.Value(console);
+    s.Require(sectors == sector_count_ && cid == expected_cid && console == expected_console);
+    std::vector<uint32_t> indices;
+    if (!s.loading()) {
+        for (const auto& entry : overlay_) indices.push_back(entry.first);
+        std::sort(indices.begin(), indices.end());
+    }
+    s.Vector(indices);
+    s.Require(indices.size() <= sector_count_ && std::is_sorted(indices.begin(), indices.end()) &&
+        std::adjacent_find(indices.begin(), indices.end()) == indices.end());
+    if (!s.ok()) return;
+    if (s.loading()) overlay_.clear();
+    for (uint32_t index : indices) {
+        s.Require(index < sector_count_);
+        if (!s.ok()) return;
+        s.Value(overlay_[index]);
+    }
 }
 
 } // namespace emugbds::inds

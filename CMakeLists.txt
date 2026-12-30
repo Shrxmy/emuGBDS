@@ -104,6 +104,9 @@ set(EMUGBDS_CORE_COMMON_SOURCES
 )
 
 set(EMUGBDS_INHOUSE_DS_SOURCES
+    host/src/inds/DsiAes.cpp
+    host/src/inds/DsiI2c.cpp
+    host/src/inds/DsiSdMmc.cpp
     host/src/inds/DsiCrypto.cpp
     host/src/inds/DsiNand.cpp
     host/src/inds/Core.cpp
@@ -252,6 +255,9 @@ if(BUILD_TESTING)
         host/src/core/HostPerformance.cpp
     )
     target_link_libraries(emugbds_tests PRIVATE emugbds_core)
+    add_executable(emugbds_dsi_smoke tests/DsiSmoke.cpp)
+    target_link_libraries(emugbds_dsi_smoke PRIVATE emugbds_core)
+
     add_executable(emugbds_gb_smoke tests/GbSmoke.cpp)
     target_link_libraries(emugbds_gb_smoke PRIVATE emugbds_core)
     foreach(suite arm gb gb-cpu gba-cpu gba gba-video ds dsi ds-video ds-devices runtime frontend)

@@ -113,7 +113,27 @@ uint32_t LoopBytes(const arm::CpuState& state, const arm::IBus& code, uint32_t v
 
 } // namespace
 
-bool Io::ReadDsiWord(int cpu, uint32_t address, uint32_t& value) {
+bool Io::ReadDsiWord(int cpu, uint32_t address, uint32_t mask, uint32_t& value) {
+    if (cpu == 1) {
+        if (address >= 0x04004400u && address < 0x04004500u) {
+            value = dsi_->aes.ReadWord(address - 0x04004400u);
+            ServiceDsi(); return true;
+        }
+        if (address == 0x04004500u) { value = dsi_->i2c.ReadWord(); return true; }
+        if (address >= 0x04004800u && address < 0x04004A00u) {
+            value = dsi_->sdmmc.ReadWord(address - 0x04004800u, mask);
+            ServiceDsi(); return true;
+        }
+        if (address >= 0x04004D00u && address <= 0x04004D08u) {
+            value = 0;
+            const auto* nand = memory_.dsi_nand();
+            if (address < 0x04004D08u && !(memory_.ReadDsiMemoryControl(1, 0x04004000u) & 0x400u) && nand && nand->identity()) {
+                const auto& id = nand->identity()->console;
+                for (unsigned i = 0; i < 4; ++i) value |= uint32_t(id[address - 0x04004D00u + i]) << (i * 8);
+            }
+            return true;
+        }
+    }
     if (cpu == 1 && (address == 0x04000218u || address == 0x0400021Cu)) {
         value = address == 0x04000218u ? dsi_->ie2 : dsi_->if2;
         return true;
@@ -160,6 +180,20 @@ bool Io::ReadDsiWord(int cpu, uint32_t address, uint32_t& value) {
 }
 
 bool Io::WriteDsiWord(int cpu, uint32_t address, uint32_t value, uint32_t mask) {
+    if (cpu == 1) {
+        if (address >= 0x04004400u && address < 0x04004500u) {
+            dsi_->aes.WriteWord(address - 0x04004400u, value, mask);
+            ServiceDsi(); return true;
+        }
+        if (address == 0x04004500u) {
+            dsi_->i2c.WriteWord(value, mask); ServiceDsi(); return true;
+        }
+        if (address >= 0x04004800u && address < 0x04004A00u) {
+            dsi_->sdmmc.WriteWord(address - 0x04004800u, value, mask, memory_.dsi_nand());
+            ServiceDsi(); return true;
+        }
+        if (address >= 0x04004D00u && address <= 0x04004D08u) return true;
+    }
     if (cpu == 1 && (address == 0x04000218u || address == 0x0400021Cu)) {
         if (address == 0x04000218u) {
             dsi_->ie2 = Merge(dsi_->ie2, value, mask);
@@ -241,6 +275,24 @@ bool Io::WriteDsiWord(int cpu, uint32_t address, uint32_t value, uint32_t mask) 
     return false;
 }
 
+void Io::ServiceDsi() {
+    if (dsi_->servicing || running_ndma_) {
+        dsi_->service_again = true;
+        return;
+    }
+    dsi_->servicing = true;
+    do {
+        dsi_->service_again = false;
+        if (dsi_->aes.TakeIrq()) RequestIrq2(1u << 12);
+        if (dsi_->i2c.TakeIrq()) RequestIrq2(1u << 13);
+        if (dsi_->sdmmc.TakeIrq()) RequestIrq2(1u << 8);
+        if (dsi_->aes.OutputRequest()) TriggerNdma(1, 11);
+        if (dsi_->aes.InputRequest()) TriggerNdma(1, 10);
+        if (dsi_->sdmmc.DmaRequest()) TriggerNdma(1, 8);
+    } while (dsi_->service_again);
+    dsi_->servicing = false;
+}
+
 void Io::RequestIrq2(uint32_t bits) noexcept {
     if (dsi_) {
         dsi_->if2 |= bits;
@@ -303,6 +355,7 @@ void Io::RunNdma(int cpu, unsigned index) {
         cpus_[cpu].iflags |= 1u << (8u + index);
     }
     running_ndma_ = false;
+    if (dsi_ && dsi_->service_again) ServiceDsi();
 }
 
 void Io::Reset() {
@@ -314,6 +367,8 @@ void Io::Reset() {
             dsi_ = std::make_unique<DsiIo>();
         }
         *dsi_ = {};
+        dsi_->sdmmc.Reset();
+        dsi_->sdmmc.AttachNand(memory_.dsi_nand());
         dsi_->scfg[0][1] = 0x84u;
         dsi_->scfg[1][1] = 0x180u;
         dsi_->scfg[0][2] = 0x8307F100u;
@@ -361,7 +416,7 @@ void Io::CollectIpcIrqs() noexcept {
 bool Io::ReadWord(int cpu, uint32_t address, uint32_t mask, uint32_t& value) {
     CpuIo& self = cpus_[cpu];
     value = 0u;
-    if (dsi_ && ReadDsiWord(cpu, address, value)) {
+    if (dsi_ && ReadDsiWord(cpu, address, mask, value)) {
         return true;
     }
     if (address >= kDmaFirst && address <= kDmaLast) {
@@ -1106,6 +1161,10 @@ void Io::SyncState(core::StateStream& s) {
         s.Value(dsi_->ndma);
         s.Value(dsi_->ie2);
         s.Value(dsi_->if2);
+        dsi_->aes.SyncState(s);
+        dsi_->i2c.SyncState(s);
+        dsi_->sdmmc.SyncState(s);
+        if (s.loading()) dsi_->sdmmc.AttachNand(memory_.dsi_nand());
         if (s.loading()) {
             irq2_pending_ = dsi_->ie2 & dsi_->if2;
             arm9_clock_shift_ = (dsi_->scfg[0][1] & 1u) ? 2u : 1u;

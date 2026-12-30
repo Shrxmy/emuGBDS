@@ -42,6 +42,7 @@ public:
         bool trace_transition,
         std::string& error);
     bool Initialize(std::string& error);
+    bool LoadDsiNand(const std::filesystem::path& path, std::string& error) { return bus_.LoadDsiNand(path, error); }
     bool LoadPrimaryRom(const std::filesystem::path& rom_path, std::string& error);
     bool LoadSlot2Rom(const std::filesystem::path& rom_path, std::string& error);
     bool RunFrame(std::string& error);

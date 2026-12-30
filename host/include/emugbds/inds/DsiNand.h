@@ -10,6 +10,8 @@
 #include <string>
 #include <unordered_map>
 
+namespace emugbds::core { class StateStream; }
+
 namespace emugbds::inds {
 
 // The backing image has no writable handle. Every guest write lives in overlay_.
@@ -25,6 +27,7 @@ public:
     bool Open(const std::filesystem::path& path, std::string& error,
               const std::optional<Identity>& identity = std::nullopt);
     void Close();
+    void SyncState(core::StateStream& s);
     bool ReadSectors(uint32_t sector, uint32_t count, uint8_t* out);
     bool WriteSectors(uint32_t sector, uint32_t count, const uint8_t* in);
     bool ReadDecryptedSector(uint32_t sector, Sector& out);

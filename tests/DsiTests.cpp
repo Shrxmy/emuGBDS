@@ -50,6 +50,269 @@ void TestAes(TestContext& t) {
     t.Expect(overflow == DsiCrypto::Block{}, "128-bit counter wraps without undefined shifts");
 }
 
+void WriteAesBlock(arm::IBus& cpu, uint32_t address, const DsiCrypto::Block& fips, bool fifo = false) {
+    const auto bytes = DsiCrypto::Reverse(fips);
+    for (unsigned word = 0; word < 4; ++word) {
+        uint32_t value = 0;
+        for (unsigned byte = 0; byte < 4; ++byte) value |= uint32_t(bytes[word * 4 + byte]) << (byte * 8);
+        cpu.Write32(address + (fifo ? 0 : word * 4), value);
+    }
+}
+DsiCrypto::Block ReadAesBlock(arm::IBus& cpu) {
+    DsiCrypto::Block bytes{};
+    for (unsigned word = 0; word < 4; ++word) {
+        const uint32_t value = cpu.Read32(0x0400440C);
+        for (unsigned byte = 0; byte < 4; ++byte) bytes[word * 4 + byte] = static_cast<uint8_t>(value >> (byte * 8));
+    }
+    return DsiCrypto::Reverse(bytes);
+}
+
+void TestAesHardware(TestContext& t) {
+    MemoryBus bus(ConsoleModel::Dsi);
+    auto& cpu = bus.arm7();
+    const auto key = Hex<16>("2b7e151628aed2a6abf7158809cf4f3c");
+    const auto iv = Hex<16>("f0f1f2f3f4f5f6f7f8f9fafbfcfdfeff");
+    const auto plain = Hex<16>("6bc1bee22e409f96e93d7e117393172a");
+    const auto cipher = Hex<16>("874d6191b620e3261bef6864990db6ce");
+    WriteAesBlock(cpu, 0x04004440, key);
+    WriteAesBlock(cpu, 0x04004420, iv);
+    cpu.Write32(0x04004404, 1u << 16);
+    WriteAesBlock(cpu, 0x04004408, plain, true);
+    t.Expect((cpu.Read32(0x04004400) & 31) == 4, "AES input FIFO accepts words while disabled");
+    cpu.Write32(0x04004400, 0xE1000000);
+    t.Expect(ReadAesBlock(cpu) == cipher, "AES hardware CTR NIST known answer and fixed little-endian FIFO order");
+    t.Expect(!(cpu.Read32(0x04004400) >> 31) && (cpu.Read32(0x0400021C) & (1u << 12)), "AES completes and raises IF2 bit12");
+    cpu.Write32(0x04004400, 0xF1000000);
+    WriteAesBlock(cpu, 0x04004408, cipher, true);
+    t.Expect(ReadAesBlock(cpu) == plain, "AES mode3 is also CTR");
+    // Selecting a different slot without applying it keeps the current working key.
+    cpu.Write32(0x04004400, 0xAC000000);
+    WriteAesBlock(cpu, 0x04004408, plain, true);
+    t.Expect(ReadAesBlock(cpu) == cipher, "AES key changes need explicit apply strobe");
+    WriteAesBlock(cpu, 0x040044E0, {});
+    WriteAesBlock(cpu, 0x040044F0, {});
+    cpu.Write32(0x04004400, 0xAD000000);
+    WriteAesBlock(cpu, 0x04004408, plain, true);
+    auto expected = plain;
+    const auto stream = DsiCrypto::EncryptBlock(DsiCrypto::Reverse(DsiCrypto::ScrambleKey({}, {})), iv);
+    for (unsigned j = 0; j < 16; ++j) expected[j] ^= stream[j];
+    t.Expect(ReadAesBlock(cpu) == expected, "AES last KeyY word scrambles selected KeyX/KeyY slot");
+    t.Expect(cpu.Read32(0x04004440) == 0 && cpu.Read32(0x04004420) == 0 && cpu.Read32(0x04004404) == 0,
+        "AES key, IV and block count registers are write only");
+    cpu.Write32(0x04004400, 0x00C00000);
+    t.Expect(!(cpu.Read32(0x04004400) & 0x00C00000), "DSi ignores nonexistent byte/word order flags");
+
+    // Independent standard CCM answer generated with Python cryptography AESCCM.
+    WriteAesBlock(cpu, 0x04004440, Hex<16>("000102030405060708090a0b0c0d0e0f"));
+    WriteAesBlock(cpu, 0x04004420, Hex<16>("00000000000102030405060708090a0b"));
+    const auto message = Hex<16>("101112131415161718191a1b1c1d1e1f");
+    const auto encrypted = Hex<16>("2304e174c895d2a6690ad3fb1ef79b9f");
+    const auto tag = Hex<16>("377add8a1566fb81ac22d6a7a8e4dce5");
+    cpu.Write32(0x04004404, 1u << 16);
+    cpu.Write32(0x04004400, 0x91070000);
+    WriteAesBlock(cpu, 0x04004408, message, true);
+    t.Expect(ReadAesBlock(cpu) == encrypted && ReadAesBlock(cpu) == tag, "AES CCM ciphertext and MAC match independent known answer");
+    WriteAesBlock(cpu, 0x04004430, tag);
+    cpu.Write32(0x04004400, 0x81170000);
+    WriteAesBlock(cpu, 0x04004408, encrypted, true);
+    t.Expect(ReadAesBlock(cpu) == message && (cpu.Read32(0x04004400) & (1u << 21)), "CCM decryption verifies AES_MAC and sets bit21");
+    cpu.Write8(0x04004430, 0);
+    cpu.Write32(0x04004400, 0x81170000);
+    WriteAesBlock(cpu, 0x04004408, encrypted, true);
+    t.Expect(ReadAesBlock(cpu) == message && !(cpu.Read32(0x04004400) & (1u << 21)), "CCM rejects modified MAC");
+    cpu.Write32(0x04004400, 0x81070000);
+    WriteAesBlock(cpu, 0x04004408, encrypted, true);
+    t.Expect(cpu.Read32(0x04004400) >> 31, "CCM waits for FIFO authentication block");
+    WriteAesBlock(cpu, 0x04004408, tag, true);
+    t.Expect(ReadAesBlock(cpu) == message && (cpu.Read32(0x04004400) & (1u << 21)), "CCM verifies MAC from WRFIFO");
+    cpu.Write32(0x04004400, 0x91000000);
+    WriteAesBlock(cpu, 0x04004408, message, true);
+    t.Expect(ReadAesBlock(cpu) == encrypted && ReadAesBlock(cpu) == Hex<16>("8b8486ca000000000000000000000000"), "CCM minimum MAC size pads unused bytes to zero");
+    cpu.Write32(0x04004404, 0x00010001);
+    cpu.Write32(0x04004400, 0x91070000);
+    WriteAesBlock(cpu, 0x04004408, plain, true);
+    WriteAesBlock(cpu, 0x04004408, message, true);
+    t.Expect(ReadAesBlock(cpu) == encrypted, "CCM associated blocks authenticate without changing payload counter");
+    const auto associated_tag = ReadAesBlock(cpu);
+    WriteAesBlock(cpu, 0x04004430, associated_tag);
+    cpu.Write32(0x04004400, 0x81170000);
+    WriteAesBlock(cpu, 0x04004408, plain, true);
+    WriteAesBlock(cpu, 0x04004408, encrypted, true);
+    t.Expect(ReadAesBlock(cpu) == message && (cpu.Read32(0x04004400) & (1u << 21)), "CCM associated data authentication round trip");
+
+    bus.ResetMemory();
+    WriteAesBlock(cpu, 0x04004440, key);
+    WriteAesBlock(cpu, 0x04004420, iv);
+    WriteAesBlock(cpu, 0x02010000, plain);
+    const uint32_t channel = 0x04004104;
+    cpu.Write32(channel, 0x02010000); cpu.Write32(channel + 4, 0x04004408);
+    cpu.Write32(channel + 8, 4); cpu.Write32(channel + 12, 4);
+    cpu.Write32(channel + 24, 0x8A000800); // AES input, fixed destination.
+    cpu.Write32(channel + 0x1C, 0x0400440C); cpu.Write32(channel + 0x20, 0x02020000);
+    cpu.Write32(channel + 0x24, 4); cpu.Write32(channel + 0x28, 4);
+    cpu.Write32(channel + 0x34, 0x8B004000); // AES output, fixed source.
+    cpu.Write32(0x04004404, 1u << 16);
+    cpu.Write32(0x04004400, 0xE1003000);
+    const auto bytes = DsiCrypto::Reverse(cipher);
+    bool matches = true;
+    for (unsigned j = 0; j < 16; ++j) matches &= cpu.Read8(0x02020000 + j) == bytes[j];
+    t.Expect(matches && !(cpu.Read32(channel + 24) >> 31) && !(cpu.Read32(channel + 0x34) >> 31),
+        "AES starts input/output NDMA modes10/11 and completes both transfers");
+}
+
+void I2cSend(arm::IBus& cpu, uint8_t data, uint8_t control) {
+    cpu.Write8(0x04004500, data); cpu.Write8(0x04004501, control);
+}
+uint8_t BptwlRead(arm::IBus& cpu, uint8_t reg) {
+    I2cSend(cpu, 0x4A, 0x82); I2cSend(cpu, reg, 0x80);
+    I2cSend(cpu, 0x4B, 0x82); cpu.Write8(0x04004501, 0xA1);
+    return cpu.Read8(0x04004500);
+}
+void TestI2c(TestContext& t) {
+    MemoryBus bus(ConsoleModel::Dsi); auto& cpu = bus.arm7();
+    t.Expect(BptwlRead(cpu, 0x70) == 0 && BptwlRead(cpu, 0x20) == 0x8F, "BPTWL cold boot and healthy battery defaults");
+    I2cSend(cpu, 0x4A, 0xC2);
+    t.Expect((cpu.Read8(0x04004501) & 0x90) == 0x10 && (cpu.Read32(0x0400021C) & (1u << 13)), "I2C address ACK, synchronous completion and IF2 bit13");
+    I2cSend(cpu, 0x70, 0x80); I2cSend(cpu, 1, 0x81);
+    t.Expect(BptwlRead(cpu, 0x70) == 1, "BPTWL warm boot flag write/read with repeated start");
+    I2cSend(cpu, 0x78, 0x82); I2cSend(cpu, 0, 0x80); I2cSend(cpu, 0, 0x80);
+    I2cSend(cpu, 0x79, 0x82); cpu.Write8(0x04004501, 0xB0);
+    const auto high = cpu.Read8(0x04004500); cpu.Write8(0x04004501, 0xA1);
+    t.Expect(high == 0x22 && cpu.Read8(0x04004500) == 0x80, "camera stub ACKs and returns stable chip ID");
+    I2cSend(cpu, 0xFE, 0x82);
+    t.Expect(!(cpu.Read8(0x04004501) & 0x90), "absent I2C device NACKs without hanging");
+}
+
+void TestSdMmc(TestContext& t) {
+    const auto path = MakeTempRoot() / "dsi" / "mmc.bin";
+    std::vector<uint8_t> file(8 * 512 + 64);
+    for (unsigned j = 0; j < 4096; ++j) file[j] = static_cast<uint8_t>(j / 512 + j);
+    std::copy_n("DSi eMMC CID/CPU", 16, file.begin() + 4096);
+    const auto cid = Hex<16>("01aabbccddeeff112233445566778899");
+    std::copy(cid.begin(), cid.end(), file.begin() + 4112);
+    const auto console = Hex<8>("1122334455667708");
+    std::copy(console.begin(), console.end(), file.begin() + 4128);
+    WriteFile(path, file);
+    MemoryBus bus(ConsoleModel::Dsi); auto& cpu = bus.arm7(); std::string error;
+    t.Expect(bus.LoadDsiNand(path, error), "TMIO attaches synthetic read-only eMMC");
+    auto command = [&](unsigned cmd, uint32_t arg = 0) {
+        cpu.Write32(0x0400481C, 0); cpu.Write32(0x04004804, arg); cpu.Write16(0x04004800, static_cast<uint16_t>(cmd));
+        return cpu.Read32(0x0400480C);
+    };
+    command(1);
+    t.Expect(cpu.Read32(0x0400481C) & (1u << 22), "uninserted port0 returns command timeout");
+    cpu.Write16(0x04004802, 0x401); cpu.Write32(0x04004820, 0);
+    command(0);
+    t.Expect(command(1) & 0x80000000, "MMC OCR reports ready");
+    command(2);
+    bool matches = true;
+    for (unsigned j = 0; j < 15; ++j) matches &= cpu.Read8(0x0400480C + j) == cid[j + 1];
+    t.Expect(matches && cpu.Read8(0x0400481B) == 0, "TMIO returns actual CID as 120-bit response without CRC byte");
+    command(3, 0x10000); command(7, 0x10000); command(8);
+    std::array<uint8_t, 512> ext{};
+    for (unsigned j = 0; j < 256; ++j) {
+        const uint16_t v = cpu.Read16(0x04004830); ext[j * 2] = static_cast<uint8_t>(v); ext[j * 2 + 1] = static_cast<uint8_t>(v >> 8);
+    }
+    t.Expect(ext[192] == 3 && ext[212] == 8 && (cpu.Read32(0x0400481C) & 4), "MMC EXT_CSD advertises revision and real sector count");
+    t.Expect(cpu.Read32(0x0400021C) & (1u << 8), "TMIO command/data completion raises IF2 bit8");
+    cpu.Write32(0x0400021C, 1u << 8);
+    cpu.Read32(0x0400481C);
+    t.Expect(!(cpu.Read32(0x0400021C) & (1u << 8)), "TMIO IF2 is edge triggered after acknowledgement");
+    cpu.Write16(0x04004808, 0x100); cpu.Write16(0x0400480A, 2);
+    command(18, 512);
+    matches = true;
+    for (unsigned j = 0; j < 512; ++j) {
+        const uint16_t v = cpu.Read16(0x04004830);
+        matches &= static_cast<uint8_t>(v) == file[512 + j * 2] && static_cast<uint8_t>(v >> 8) == file[513 + j * 2];
+    }
+    t.Expect(matches && (cpu.Read32(0x0400481C) & 4), "CMD18 multi-sector read through DATA16 with auto stop");
+    cpu.Write16(0x040048D8, 2); cpu.Write16(0x04004900, 2);
+    cpu.Write16(0x04004908, 2); cpu.Write16(0x04004904, 512);
+    const uint32_t channel = 0x04004104;
+    cpu.Write32(channel, 0x0400490C); cpu.Write32(channel + 4, 0x02010000);
+    cpu.Write32(channel + 8, 256); cpu.Write32(channel + 12, 128);
+    cpu.Write32(channel + 24, 0x88004000);
+    command(18, 1024);
+    matches = true;
+    for (unsigned j = 0; j < 1024; ++j) matches &= cpu.Read8(0x02010000 + j) == file[1024 + j];
+    t.Expect(matches && !(cpu.Read32(channel + 24) >> 31) && cpu.Read16(0x04004908) == 1,
+        "CMD18 DATA32 drives SD NDMA mode8 through two logical blocks");
+    command(25, 2048);
+    for (unsigned j = 0; j < 256; ++j) cpu.Write32(0x0400490C, 0xBADC0FFE);
+    DsiNand::Sector sector{};
+    t.Expect(bus.dsi_nand()->ReadSectors(4, 1, sector.data()) && sector[0] == 0xFE && sector[511] == 0xBA &&
+        bus.dsi_nand()->ReadSectors(5, 1, sector.data()) && sector[0] == 0xFE, "CMD25 multi-block writes enter volatile NAND overlay");
+    std::ifstream input(path, std::ios::binary);
+    const std::vector<uint8_t> after{std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
+    t.Expect(after == file, "CMD25 never changes base NAND bytes");
+    t.Expect(cpu.Read32(0x04004D00) == 0x44332211 && cpu.Read32(0x04004D04) == 0x08776655 && cpu.Read32(0x04004D08) == 0,
+        "read-only ConsoleID comes directly from NAND identity");
+    cpu.Write32(0x04004D00, 0);
+    t.Expect(cpu.Read32(0x04004D00) == 0x44332211, "ConsoleID ignores writes");
+    for (unsigned j = 0; j < 128; ++j) cpu.Write32(0x0400490C, 0x12345678);
+    command(24, 3072);
+    t.Expect(bus.dsi_nand()->ReadSectors(6, 1, sector.data()) && sector[0] == 0x78 && sector[511] == 0x12 &&
+        (cpu.Read32(0x0400481C) & 4), "CMD24 accepts a DATA32 block prefilled before the command");
+    command(18, 0); cpu.Read32(0x0400490C);
+    auto writer = core::StateStream::Writer(); bus.SyncState(writer);
+    cpu.Read32(0x0400490C);
+    sector.fill(0); bus.dsi_nand()->WriteSectors(4, 1, sector.data());
+    auto reader = core::StateStream::Reader(writer.data()); bus.SyncState(reader);
+    t.Expect(reader.ok() && reader.at_end() && cpu.Read32(0x0400490C) == 0x07060504 &&
+        bus.dsi_nand()->ReadSectors(4, 1, sector.data()) && sector[0] == 0xFE, "DSi state restores active TMIO FIFO position and NAND overlay");
+    command(12);
+    cpu.Write32(0x04004820, 0x8B7F031D);
+    cpu.Write16(0x04004900, 2);
+    command(17, 0);
+    cpu.Write32(0x0400021C, 1u << 8);
+    cpu.Write16(0x04004900, 0x802);
+    t.Expect(!(cpu.Read32(0x0400021C) & (1u << 8)), "enabling pending DATA32 ready IRQ does not generate a new edge");
+    for (unsigned j = 0; j < 128; ++j) cpu.Read32(0x0400490C);
+    command(17, 0);
+    t.Expect(cpu.Read32(0x0400021C) & (1u << 8), "new DATA32 block ready edge raises IF2 even while status IRQs are masked");
+    cpu.Write16(0x04004000, 0x400);
+    t.Expect(cpu.Read32(0x04004D00) == 0 && cpu.Read32(0x04004D04) == 0, "SCFG_ROM bit10 disables ConsoleID reads");
+}
+
+void TestPeripheralState(TestContext& t) {
+    MemoryBus bus(ConsoleModel::Dsi); auto& cpu = bus.arm7();
+    const auto key = Hex<16>("2b7e151628aed2a6abf7158809cf4f3c");
+    const auto iv = Hex<16>("f0f1f2f3f4f5f6f7f8f9fafbfcfdfeff");
+    WriteAesBlock(cpu, 0x04004440, key); WriteAesBlock(cpu, 0x04004420, iv);
+    cpu.Write32(0x04004404, 1u << 16); cpu.Write32(0x04004400, 0xA1000000);
+    cpu.Write32(0x04004408, 0x7393172A); cpu.Write32(0x04004408, 0xE93D7E11);
+    I2cSend(cpu, 0x4A, 0x82); I2cSend(cpu, 0x70, 0x80);
+    auto writer = core::StateStream::Writer(); bus.SyncState(writer);
+    bus.ResetMemory();
+    auto reader = core::StateStream::Reader(writer.data()); bus.SyncState(reader);
+    cpu.Write32(0x04004408, 0x2E409F96); cpu.Write32(0x04004408, 0x6BC1BEE2);
+    const auto expected = Hex<16>("874d6191b620e3261bef6864990db6ce");
+    t.Expect(reader.ok() && reader.at_end() && ReadAesBlock(cpu) == expected, "DSi save state resumes partial AES FIFO with applied key and CTR");
+    I2cSend(cpu, 1, 0x81);
+    t.Expect(BptwlRead(cpu, 0x70) == 1, "DSi state restores I2C index phase for an in-flight transaction");
+}
+
+void TestCoreDsiBoot(TestContext& t) {
+    const auto root = MakeTempRoot() / "dsi" / "boot";
+    std::vector<uint8_t> bios(65536, 0), firmware(131072, 0), nand(512, 0);
+    // Original synthetic ARM reset program: increment R0 once and loop forever.
+    WriteLe32(bios, 0, 0xE2800001); WriteLe32(bios, 4, 0xEAFFFFFE);
+    WriteFile(root / "bios7.bin", bios); WriteFile(root / "bios9.bin", bios);
+    WriteFile(root / "firmware.bin", firmware); WriteFile(root / "nand.bin", nand);
+    auto machine = std::make_unique<Core>(ConsoleModel::Dsi);
+    machine->set_firmware_save_in_memory(true); machine->set_save_in_memory(true);
+    std::string error;
+    t.Expect(machine->Configure(root / "bios7.bin", root / "bios9.bin", root / "firmware.bin", core::DsBootMode::Auto, false, error) &&
+        machine->LoadDsiNand(root / "nand.bin", error) && machine->Initialize(error), "DSi Core boots supplied system files even in Auto mode");
+    t.Expect(machine->arm9().r[15] == 0xFFFF0000 && machine->arm7().r[15] == 0, "DSi Core starts both CPUs at their real BIOS reset vectors");
+    t.Expect(machine->RunFrame(error) && machine->arm9().r[0] == 1 && machine->arm7().r[0] == 1 &&
+        machine->arm9().r[15] == 0xFFFF0004 && machine->arm7().r[15] == 4, "DSi firmware boot activates both CPU interpreters");
+    std::vector<uint8_t> state;
+    t.Expect(machine->SaveState(state, error) && machine->Reset(error) && machine->LoadState(state, error) &&
+        machine->arm9().r[15] == 0xFFFF0004, "whole DSi Core save-state round trip");
+    t.Expect(!std::filesystem::exists(root / "firmware.sav") && !std::filesystem::exists(root / "firmware.rtc"), "in-memory firmware boot creates no sidecars");
+}
+
 void TestSha1AndScrambler(TestContext& t) {
     const std::string abc = "abc";
     t.Expect(DsiCrypto::Sha1(reinterpret_cast<const uint8_t*>(abc.data()), abc.size()) ==
@@ -334,6 +597,11 @@ void TestDsiState(TestContext& t) {
 
 std::vector<NamedTest> DsiTests() {
     return {{"DSi AES known answers and byte ordering", TestAes},
+        {"DSi AES hardware FIFO, CCM, keyslots and NDMA", TestAesHardware},
+        {"DSi I2C BPTWL and camera probes", TestI2c},
+        {"DSi peripheral partial-transfer state", TestPeripheralState},
+        {"DSi Core real reset vectors and conditional state", TestCoreDsiBoot},
+        {"DSi TMIO eMMC, ConsoleID and overlay state", TestSdMmc},
         {"DSi SHA-1 and key scrambler known answers", TestSha1AndScrambler},
         {"DSi NAND footer, decryption and read-only overlay", TestNand},
         {"DSi main RAM, BIOS and SCFG locks", TestDsiRamAndBios},

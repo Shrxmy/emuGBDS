@@ -367,6 +367,11 @@ void MemoryBus::RefreshWramPages() {
     ++arm7_fast_.revision;
 }
 
+bool MemoryBus::LoadDsiNand(const std::filesystem::path& path, std::string& error) {
+    if (!dsi_) { error = "NAND requires DSi mode"; return false; }
+    return dsi_->nand.Open(path, error);
+}
+
 bool MemoryBus::LoadFirmware(const std::filesystem::path& firmware_path, std::string& error) {
     std::vector<uint8_t> loaded;
     if (!LoadWords(firmware_path, loaded, error, core::kMaxFirmwareSize)) {
@@ -742,6 +747,7 @@ void MemoryBus::SyncState(core::StateStream& s) {
         s.Value(dsi_->protect);
         s.Value(dsi_->rom);
         s.Value(dsi_->wram_enabled);
+        dsi_->nand.SyncState(s);
         s.Value(main_ram_mask_);
         s.Require(main_ram_mask_ == kMainRamSize - 1u || main_ram_mask_ == kDsiMainRamSize - 1u);
     }

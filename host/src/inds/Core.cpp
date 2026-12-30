@@ -566,8 +566,9 @@ bool Core::Reset(std::string& error) {
     pending_transition_.reset();
     firmware_menu_frame_counter_ = 0;
 
-    const bool can_run_firmware = boot_mode_ == core::DsBootMode::DsFirmware && bus_.HasBios9() && bus_.HasBios7() &&
-        bus_.HasFirmware();
+    const bool dsi_boot = bus_.model() == ConsoleModel::Dsi;
+    const bool can_run_firmware = (dsi_boot || boot_mode_ == core::DsBootMode::DsFirmware) && bus_.HasBios9() && bus_.HasBios7() &&
+        bus_.HasFirmware() && (!dsi_boot || (bus_.dsi_nand() && bus_.dsi_nand()->sector_count()));
     if (menu_boot_ && !can_run_firmware) {
         error = "The DS menu needs both DS BIOS files and the DS firmware";
         running_ = false;
