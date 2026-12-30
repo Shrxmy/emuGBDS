@@ -51,20 +51,25 @@ instrumentation removed):
 - **Direct Launcher smoke (`emugbds_dsi_smoke --direct-launcher --frames 90`)**:
   - Discovered and booted USA Launcher `00030017484e4145`
     (`/title/00030017/484e4145/content/00000002.app`, 3,470 host FAT16 reads).
-  - Guest eMMC/NDMA/AES pipeline completed **2,133 guest NAND sector reads**,
-    **257 hardware AES operations**, and **48 I2C transfers** with **zero**
+  - Guest eMMC/NDMA/AES pipeline completed **2,854 guest NAND sector reads**,
+    **260 hardware AES operations**, and live I2C polling with **zero**
     unmapped ARM9/ARM7 I/O reads or writes.
-  - Launcher rendered its real bitmap font (`distinct frame colors=4`) with
-    the generic DSi error screen after logging
-    `menuSystem.cpp [l.754] RED FATAL 0000000000000040` into
-    `/sys/log/sysmenu.log` (in-memory overlay). Exact failure point: frame 23
-    during `HNCA` (`0003000f/484e4341` Wi-Fi firmware) header verification at
-    `0x026813F4`, which calls `SVC_RSA_DecryptUnpad` using the RSA-1024 public
-    key expected in ITCM at `0x01FFC480` (normally populated by the upper
-    32 KiB Stage-1 ARM9 BIOS at `0x8000..0xFFFF`, which is zero-filled in
-    post-boot BIOS dumps and is not hardcoded under `CLEAN_ROOM_POLICY.md`).
+  - Resolved two direct-boot handoff gaps discovered during retail bring-up
+    (both clean-room per GBATEK, zero hardcoded keys):
+    1. Copying the eight 128-byte RSA-1024 public keys from the user's supplied
+       `biosdsi9.bin` (`0x87F4..0x8BF3`) into ARM9 ITCM (`0x01FFC400..0x01FFC7FF`)
+       cleared the `HNCA` (`0003000f/484e4341` Wi-Fi firmware) verification
+       failure (`RED FATAL 0000000000000040`).
+    2. Writing `AppFileName` (`"nand:/title/00030017/484e4145/content/00000002.app"`)
+       into the ARM7 Device List at `header[0x1D4] + 0x3C0` allowed Launcher to
+       mount its own `rom:` NitroFS archive (`rom:/layout/cmn/logodemo.szs`).
   - `TWLCFG0.dat`/`TWLCFG1.dat` settings handoff (`0x02000400`) was also added
     to `DsiNandFs::ReadSystemSettings` and `Core::DirectBootTwlTitle`.
+  - **Live result (`emugbds.exe --dsi-menu`)**: boots cleanly to the Nintendo
+    DSi Health & Safety screen (`distinct frame colors=26`) and, after a
+    touchscreen tap, enters the live retail Nintendo DSi Home Menu with all
+    installed icons and UI rendered (`distinct frame colors=93`, zero unmapped
+    I/O).
 - **Pokemon Black disposable copy (`--nds`, 900 frames)**:
   - Stripped-TWL fallback ran 900 frames cleanly (`distinct frame colors=527`,
     zero unmapped I/O).

@@ -107,6 +107,8 @@ public:
     // LoadFirmware prefers over the dump when it exists.
     std::vector<uint8_t>& firmware_image() noexcept { return firmware_; }
     const std::vector<uint8_t>& firmware_image() const noexcept { return firmware_; }
+    const std::vector<uint8_t>& bios7_image() const noexcept { return bios7_; }
+    const std::vector<uint8_t>& bios9_image() const noexcept { return bios9_; }
     const std::filesystem::path& firmware_save_path() const noexcept { return firmware_save_path_; }
     // From now on firmware writes and the clock stay in memory; <firmware>.sav and .rtc are left as they are.
     void DetachFirmwareSave() noexcept {

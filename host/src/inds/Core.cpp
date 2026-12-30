@@ -719,6 +719,24 @@ bool Core::DirectBootTwlTitle(std::string& error) {
     // Firmware MAC and channel mask; settings themselves were copied by the shared loader.
     const auto& firmware = bus_.firmware_image();
     if (firmware.size() >= 0x3E) put(0x02FFFCF4u, firmware.data() + 0x36, 8);
+    // Stage-1 ARM9 BIOS copies its eight 128-byte RSA-1024 public keys (BIOS:FFFF87F4h..FFFF8BF3h)
+    // into ARM9 ITCM at 01FFC400h before locking out the upper 32 KiB BIOS.
+    const auto& bios9 = bus_.bios9_image();
+    if (bios9.size() >= 0x8BF4u) {
+        for (size_t i = 0; i < 0x400u; ++i) {
+            bus_.arm9().Write8(0x01FFC400u + static_cast<uint32_t>(i), bios9[0x87F4u + i]);
+        }
+    }
+    // GBATEK "DSi SD/MMC Device List": header[1D4h] points to the 400h-byte ARM7 Device List;
+    // offset 3C0h (64 bytes) holds the booted title's AppFileName ("nand:/title/.../000000xx.app")
+    // so the title can mount its own NitroFS ("rom:") archive from eMMC.
+    const uint32_t devlist_addr = bus_.arm9().Read32(0x02FFE1D4u);
+    if (devlist_addr >= 0x02000000u && devlist_addr < 0x04000000u - 0x400u && !nand_title_boot_->path.empty()) {
+        const std::string app_name = "nand:" + nand_title_boot_->path;
+        for (uint32_t i = 0; i < 0x40u; ++i) {
+            cpu.Write8(devlist_addr + 0x3C0u + i, i < app_name.size() ? static_cast<uint8_t>(app_name[i]) : 0u);
+        }
+    }
     // Preserve the documented eMMC transfer state for software reusing the boot handle.
     const auto csd = DsiSdMmc::CardSpecificData(bus_.dsi_nand()->sector_count());
     put(0x02FFD7CCu, csd.data() + 1, 15);

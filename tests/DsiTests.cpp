@@ -842,6 +842,7 @@ void TestNandFat16Title(TestContext& t) {
     constexpr uint32_t partition = 32, total = 8192, fat = partition + 1, root = fat + 32, data = root + 2;
     auto app = M3bExecutable();
     WriteLe32(app, 0x1CC, 4);
+    WriteLe32(app, 0x1D4, 0x03808000u); // ARM7 Device List destination
     WriteLe32(app, 0x2000, 0); // valid installed-title data; not cartridge dumper filler
     std::vector<uint8_t> plain((partition + total) * 512);
     plain[450] = 6; WriteLe32(plain, 454, partition); WriteLe32(plain, 458, total);
@@ -907,10 +908,25 @@ void TestNandFat16Title(TestContext& t) {
     t.Expect(!fs.ListDirectory(expected, entries, error), "file cannot be listed as directory");
     auto machine = std::make_unique<Core>(ConsoleModel::Dsi);
     machine->set_save_in_memory(true); machine->set_firmware_save_in_memory(true);
-    const bool booted = machine->Configure({}, {}, {}, core::DsBootMode::Auto, false, error) && machine->LoadDsiNand(path, error) && machine->BootDsiMenuDirect(error);
+    std::vector<uint8_t> syn_bios9(65536, 0);
+    for (size_t i = 0; i < 0x400u; ++i) syn_bios9[0x87F4u + i] = static_cast<uint8_t>((i * 37u + 11u) & 0xFFu);
+    const auto bios9_path = MakeTempRoot() / "dsi" / "m3b-bios9.bin";
+    WriteFile(bios9_path, syn_bios9);
+    const bool booted = machine->Configure({}, bios9_path, {}, core::DsBootMode::Auto, false, error) && machine->LoadDsiNand(path, error) && machine->BootDsiMenuDirect(error);
     t.Expect(booted, "end-to-end encrypted TWLN title direct boot: " + error);
     if (booted) {
         auto& bus = const_cast<MemoryBus&>(machine->memory());
+        bool rsa_copied = true;
+        for (size_t i = 0; i < 0x400u; ++i) rsa_copied &= bus.arm9().Read8(0x01FFC400u + static_cast<uint32_t>(i)) == syn_bios9[0x87F4u + i];
+        t.Expect(rsa_copied, "direct boot copies supplied ARM9 BIOS RSA key table into ITCM 01FFC400h");
+        const std::string want_app = "nand:" + expected;
+        std::string got_app;
+        for (uint32_t i = 0; i < 0x40u; ++i) {
+            const uint8_t ch = bus.arm7().Read8(0x03808000u + 0x3C0u + i);
+            if (ch == 0) break;
+            got_app.push_back(static_cast<char>(ch));
+        }
+        t.Expect(got_app == want_app, "direct boot populates ARM7 Device List AppFileName at +3C0h");
         t.Expect(machine->nand_title_path() == expected && machine->arm9().r[15] == 0x02010000 && machine->arm7().r[15] == 0x02020000,
             "NAND executable starts at both header entrypoints");
         t.Expect(bus.arm7().Read8(0x02FFD7BC) == id.cid[0] && bus.arm7().Read8(0x02000600) == normal[0x88] &&
