@@ -15,6 +15,8 @@ public:
 private:
     std::array<uint8_t, 128> bptwl_{};
     std::array<uint16_t, 4> camera_index_{};
+    std::array<uint16_t, 4> camera_standby_{};
+    std::array<uint16_t, 4> camera_pll_{};
     uint8_t data_ = 0, control_ = 0, device_ = 0, index_bytes_ = 0, index_ = 0;
     bool active_ = false, irq_ = false;
     uint64_t transactions_ = 0;

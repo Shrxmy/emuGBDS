@@ -185,6 +185,22 @@ void TestI2c(TestContext& t) {
     I2cSend(cpu, 0x79, 0x82); cpu.Write8(0x04004501, 0xB0);
     const auto high = cpu.Read8(0x04004500); cpu.Write8(0x04004501, 0xA1);
     t.Expect(high == 0x22 && cpu.Read8(0x04004500) == 0x80, "camera stub ACKs and returns stable chip ID");
+    auto cam_write16 = [&](uint8_t dev, uint16_t reg, uint16_t val) {
+        I2cSend(cpu, dev, 0x82); I2cSend(cpu, static_cast<uint8_t>(reg >> 8), 0x80); I2cSend(cpu, static_cast<uint8_t>(reg), 0x80);
+        I2cSend(cpu, static_cast<uint8_t>(val >> 8), 0x80); I2cSend(cpu, static_cast<uint8_t>(val), 0x81);
+    };
+    auto cam_read16 = [&](uint8_t dev, uint16_t reg) -> uint16_t {
+        I2cSend(cpu, dev, 0x82); I2cSend(cpu, static_cast<uint8_t>(reg >> 8), 0x80); I2cSend(cpu, static_cast<uint8_t>(reg), 0x80);
+        I2cSend(cpu, static_cast<uint8_t>(dev | 1u), 0x82);
+        cpu.Write8(0x04004501, 0xB0); const uint8_t hi = cpu.Read8(0x04004500);
+        cpu.Write8(0x04004501, 0xA1); const uint8_t lo = cpu.Read8(0x04004500);
+        return static_cast<uint16_t>((uint16_t{hi} << 8) | lo);
+    };
+    cam_write16(0x7Au, 0x0018u, 0x4028u); // clear standby bit 0
+    t.Expect((cam_read16(0x7Au, 0x0018u) & 0x4000u) == 0u && (cam_read16(0x7Au, 0x301Au) & 0x0004u) != 0u,
+        "camera standby wakeup clears 0018h.bit14 and sets 301Ah.bit2 WakeupDone");
+    cam_write16(0x7Au, 0x0014u, 0x21FBu); // enable PLL bit 1
+    t.Expect((cam_read16(0x7Au, 0x0014u) & 0x8000u) != 0u, "camera PLL enable reports lock in 0014h.bit15");
     I2cSend(cpu, 0xFE, 0x82);
     t.Expect(!(cpu.Read8(0x04004501) & 0x90), "absent I2C device NACKs without hanging");
 }
