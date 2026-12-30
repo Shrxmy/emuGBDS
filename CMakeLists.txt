@@ -107,6 +107,8 @@ set(EMUGBDS_INHOUSE_DS_SOURCES
     host/src/inds/DsiAes.cpp
     host/src/inds/DsiI2c.cpp
     host/src/inds/DsiSdMmc.cpp
+    host/src/inds/DsiWifiSdio.cpp
+    host/src/inds/DsiWarmboot.cpp
     host/src/inds/DsiCrypto.cpp
     host/src/inds/DsiNand.cpp
     host/src/inds/DsiNandFs.cpp

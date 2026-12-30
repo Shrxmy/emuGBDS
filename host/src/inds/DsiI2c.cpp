@@ -1,17 +1,20 @@
 #include "emugbds/inds/DsiI2c.h"
 #include "emugbds/core/StateStream.h"
 namespace emugbds::inds {
-void DsiI2c::Reset() {
-    bptwl_.fill(0);
-    bptwl_[0] = 0x33; // Retail DSi BPTWL revision.
-    bptwl_[0x20] = 0x8F;
-    bptwl_[0x40] = 0x1F;
-    bptwl_[0x41] = 3;
+void DsiI2c::Reset(bool warm) {
+    if (!warm) {
+        bptwl_.fill(0);
+        bptwl_[0] = 0x33; // Retail DSi BPTWL revision.
+        bptwl_[0x20] = 0x8F;
+        bptwl_[0x40] = 0x1F;
+        bptwl_[0x41] = 3;
+    }
     camera_index_ = {};
     camera_standby_.fill(0x4029u); // In standby at power-on (bit 0 = standby, bit 14 = standby done)
     camera_pll_.fill(0x21F9u);     // GBATEK: MT9V113 PLL_CONTROL default
     data_ = control_ = device_ = index_bytes_ = index_ = 0;
     active_ = irq_ = false;
+    reset_requested_ = false;
     transactions_ = 0;
 }
 void DsiI2c::WriteWord(uint32_t value, uint32_t mask) {
@@ -32,6 +35,7 @@ void DsiI2c::WriteWord(uint32_t value, uint32_t mask) {
             else {
                 const unsigned reg = index_++ & 0x7F;
                 if (reg != 0 && reg != 0x20) bptwl_[reg] = reg == 0x11 ? 0 : data_;
+                if (reg == 0x11 && data_ == 1) reset_requested_ = true;
             }
         } else {
             const unsigned camera = device_ == 0x78 ? 0 : device_ == 0x7A ? 1 : device_ == 0xA0 ? 2 : 3;
@@ -78,6 +82,8 @@ void DsiI2c::SyncState(core::StateStream& s) {
     s.Tag("DI2C"); s.Value(bptwl_); s.Value(camera_index_); s.Value(camera_standby_); s.Value(camera_pll_);
     s.Value(data_); s.Value(control_); s.Value(device_); s.Value(index_bytes_); s.Value(index_);
     s.Value(active_); s.Value(irq_); s.Require(index_bytes_ <= 2);
+    if (s.version() >= core::StateStream::kDsiWifiVersion) s.Value(reset_requested_);
+    else if (s.loading()) reset_requested_ = false;
     s.Value(transactions_);
 }
 } // namespace emugbds::inds

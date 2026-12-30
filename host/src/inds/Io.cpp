@@ -135,7 +135,7 @@ bool Io::ReadDsiWord(int cpu, uint32_t address, uint32_t mask, uint32_t& value) 
         }
         if (address >= 0x04004A00u && address < 0x04004C00u) {
             value = dsi_->sdio.ReadWord(address - 0x04004A00u, mask);
-            return true;
+            ServiceDsi(); return true;
         }
         if (address >= 0x04004400u && address < 0x04004500u) {
             value = dsi_->aes.ReadWord(address - 0x04004400u);
@@ -230,10 +230,8 @@ bool Io::WriteDsiWord(int cpu, uint32_t address, uint32_t value, uint32_t mask) 
             return true;
         }
         if (address >= 0x04004A00u && address < 0x04004C00u) {
-            // No Atheros card is attached. TMIO supplies bounded command timeouts.
             dsi_->sdio.WriteWord(address - 0x04004A00u, value, mask, nullptr);
-            if (dsi_->sdio.TakeIrq()) RequestIrq2(1u << 9);
-            return true;
+            ServiceDsi(); return true;
         }
         if (address >= 0x04004400u && address < 0x04004500u) {
             dsi_->aes.WriteWord(address - 0x04004400u, value, mask);
@@ -343,9 +341,13 @@ void Io::ServiceDsi() {
         if (dsi_->aes.TakeIrq()) RequestIrq2(1u << 12);
         if (dsi_->i2c.TakeIrq()) RequestIrq2(1u << 13);
         if (dsi_->sdmmc.TakeIrq()) RequestIrq2(1u << 8);
+        dsi_->sdio.RefreshCardIrq();
+        if (dsi_->sdio.TakeIrq()) RequestIrq2(1u << 10);
+        if (dsi_->sdio.TakeCardIrq()) RequestIrq2(1u << 11);
         if (dsi_->aes.OutputRequest()) TriggerNdma(1, 11);
         if (dsi_->aes.InputRequest()) TriggerNdma(1, 10);
         if (dsi_->sdmmc.DmaRequest()) TriggerNdma(1, 8);
+        if (dsi_->sdio.DmaRequest()) TriggerNdma(1, 9);
     } while (dsi_->service_again);
     dsi_->servicing = false;
 }
@@ -369,6 +371,8 @@ void Io::TriggerNdma(int cpu, uint32_t mode) {
             // particular SD may still have a sector while AES is backpressured.
             if (cpu == 1) {
                 if (channel.source == 0x0400490Cu && !dsi_->sdmmc.DmaRequest()) continue;
+                if (channel.source == 0x04004B0Cu && !dsi_->sdio.DmaRequest()) continue;
+                if (channel.destination == 0x04004B0Cu && !dsi_->sdio.DmaRequest()) continue;
                 if (channel.source == 0x0400440Cu && !dsi_->aes.OutputRequest()) continue;
                 if (channel.destination == 0x04004408u && !dsi_->aes.InputRequest()) continue;
             }
@@ -417,13 +421,13 @@ void Io::RunNdma(int cpu, unsigned index) {
         channel.regs[6] &= ~0x80000000u;
     }
     if ((control & (1u << 30)) && (!infinite ? !(channel.regs[6] & 0x80000000u) : true)) {
-        cpus_[cpu].iflags |= 1u << (8u + index);
+        cpus_[cpu].iflags |= 1u << (28u + index);
     }
     running_ndma_ = false;
     if (dsi_ && dsi_->service_again) ServiceDsi();
 }
 
-void Io::Reset() {
+void Io::Reset(bool warm) {
     irq2_pending_ = 0;
     arm9_clock_shift_ = 1;
     running_ndma_ = false;
@@ -431,9 +435,25 @@ void Io::Reset() {
         if (!dsi_) {
             dsi_ = std::make_unique<DsiIo>();
         }
+        const auto power = dsi_->i2c;
         *dsi_ = {};
+        if (warm) {
+            dsi_->i2c = power;
+            dsi_->i2c.Reset(true);
+        }
         dsi_->sdmmc.Reset();
         dsi_->sdio.Reset();
+        dsi_->wifi_sdio.Reset();
+        const auto& fw = memory_.firmware_image();
+        if (fw.size() >= 0x3Cu) {
+            std::array<uint8_t, 6> mac{};
+            std::copy_n(fw.begin() + 0x36, 6, mac.begin());
+            dsi_->wifi_sdio.SetMacAddress(mac);
+        }
+        if (fw.size() >= 0x1FEu) {
+            dsi_->wifi_sdio.SetBoardType(fw[0x1FDu]);
+        }
+        dsi_->sdio.AttachWifi(&dsi_->wifi_sdio);
         dsi_->sdmmc.AttachNand(memory_.dsi_nand());
         dsi_->scfg[0][1] = 0x84u;
         dsi_->scfg[1][1] = 0x180u;
@@ -833,6 +853,9 @@ void Io::AdvanceTimers(uint32_t cycles, bool cpus_idle) {
     wifi_.Advance(cycles);
     if (wifi_.ConsumeIrq()) {
         cpus_[1].iflags |= Wifi::kIrq;
+    }
+    if (dsi_ && dsi_->wifi_sdio.Advance(cycles)) {
+        ServiceDsi();
     }
 }
 
@@ -1241,8 +1264,16 @@ void Io::SyncState(core::StateStream& s) {
         dsi_->i2c.SyncState(s);
         dsi_->sdmmc.SyncState(s);
         dsi_->sdio.SyncState(s);
+        if (s.version() >= core::StateStream::kDsiWifiVersion) {
+            dsi_->wifi_sdio.SyncState(s);
+        } else if (s.loading()) {
+            dsi_->wifi_sdio.Reset();
+        }
         spi_.SyncDsiState(s);
-        if (s.loading()) dsi_->sdmmc.AttachNand(memory_.dsi_nand());
+        if (s.loading()) {
+            dsi_->sdmmc.AttachNand(memory_.dsi_nand());
+            dsi_->sdio.AttachWifi(&dsi_->wifi_sdio);
+        }
         if (s.loading()) {
             irq2_pending_ = dsi_->ie2 & dsi_->if2;
             arm9_clock_shift_ = (dsi_->scfg[0][1] & 1u) ? 2u : 1u;

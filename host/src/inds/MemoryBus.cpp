@@ -452,7 +452,7 @@ void MemoryBus::ClearSlot2Rom() {
     slot2_backup_ = ingba::Backup{};
 }
 
-void MemoryBus::ResetMemory() {
+void MemoryBus::ResetMemory(bool warm) {
     for (auto* region : {&main_ram_, &shared_wram_, &arm7_wram_, &itcm_, &dtcm_}) {
         std::fill(region->begin(), region->end(), 0u);
     }
@@ -474,7 +474,7 @@ void MemoryBus::ResetMemory() {
     for (Engine2d& engine : engines_) {
         engine.Reset();
     }
-    io_.Reset();
+    io_.Reset(warm);
     arm9_unmapped_ = {};
     arm7_unmapped_ = {};
 }

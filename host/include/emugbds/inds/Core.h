@@ -113,6 +113,8 @@ public:
     std::optional<gba::GbaCartridgeHeaderInfo> slot2_header() const noexcept { return slot2_header_; }
 
 private:
+    bool ResetSystem(std::string& error, bool warm);
+    bool HandleDsiReset(std::string& error);
     // Each CPU's system hooks: BIOS SWI vectors, and CP15 on the ARM9.
     class CpuHost final : public arm::ICpuHost {
     public:

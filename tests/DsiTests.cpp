@@ -6,6 +6,8 @@
 #include "emugbds/inds/DsiCrypto.h"
 #include "emugbds/inds/DsiNand.h"
 #include "emugbds/inds/DsiNandFs.h"
+#include "emugbds/inds/DsiWarmboot.h"
+#include "emugbds/inds/DefaultFirmware.h"
 #include "emugbds/runtime/RuntimeKernel.h"
 
 namespace emugbds::tests {
@@ -205,6 +207,115 @@ void TestI2c(TestContext& t) {
     t.Expect(!(cpu.Read8(0x04004501) & 0x90), "absent I2C device NACKs without hanging");
 }
 
+void TestWifiSdio(TestContext& t) {
+    DsiWifiSdio wifi;
+    const std::array<uint8_t, 6> mac{2, 3, 4, 5, 6, 7};
+    wifi.SetMacAddress(mac); wifi.SetBoardType(2); wifi.Reset();
+    t.Expect(wifi.ReadByte(0, 0x1004) == 1 && wifi.ReadByte(0, 0x1005) == 2,
+        "AR6013 manufacturer CIS survives reset");
+    wifi.WriteByte(0, 2, 2);
+    t.Expect(wifi.ReadByte(0, 3) == 2 && wifi.ReadByte(0, 0x110) == 128, "SDIO enable/ready and function block size");
+    const auto send = [&](const std::vector<uint8_t>& p) { wifi.WriteBlock(1, 0x1000 - static_cast<uint32_t>(p.size()), true, p.data(), static_cast<uint32_t>(p.size())); };
+    const auto receive = [&]() { std::array<uint8_t, 128> p{}; wifi.ReadBlock(1, 0xF80, true, p.data(), 128); return p; };
+    send({8, 0, 0, 0});
+    std::array<uint8_t, 16> info{}; wifi.ReadBlock(1, 0x800, false, info.data(), 16);
+    t.Expect(info[0] == 255 && info[4] == 12 && info[8] == 0x24 && info[11] == 0x23 && info[12] == 2,
+        "BMI extended target-info response identifies AR6013");
+    send({3, 0, 0, 0, 1, 0x10, 0x50, 0, 3, 0, 0, 0, 0x12, 0x34, 0x56});
+    send({2, 0, 0, 0, 0, 0x10, 0x50, 0, 4, 0, 0, 0});
+    std::array<uint8_t, 4> read{}; wifi.ReadBlock(1, 0x800, false, read.data(), 4);
+    t.Expect(read == std::array<uint8_t, 4>{0, 0x12, 0x34, 0x56}, "BMI memory writes preserve byte lanes");
+    send({1, 0, 0, 0});
+    auto p = receive();
+    t.Expect(p[0] == 0 && p[2] == 8 && p[6] == 1 && p[8] == 8 && p[10] == 0 && p[11] == 6,
+        "BMI_DONE emits padded HTC ready with credits");
+    for (uint8_t service = 0; service < 5; ++service) {
+        send({0, 0, 8, 0, 0, 0, 2, 0, service, 1, 0, 0, 0, 0});
+        p = receive();
+        t.Expect(p[6] == 3 && p[8] == service && p[10] == 0 && p[11] == service + 1,
+            "HTC connects each WMI control/data service");
+    }
+    wifi.WriteByte(0, 4, 3); wifi.WriteByte(1, 0x418, 1);
+    send({0, 0, 2, 0, 0, 0, 4, 0});
+    auto writer = core::StateStream::Writer(); wifi.SyncState(writer);
+    DsiWifiSdio resumed; auto reader = core::StateStream::Reader(writer.data()); resumed.SyncState(reader);
+    auto repeated = core::StateStream::Writer(); resumed.SyncState(repeated);
+    t.Expect(repeated.data() == writer.data(), "SDIO internal-memory state has deterministic address order after load");
+    t.Expect(reader.ok() && reader.at_end() && resumed.Advance(1000000) && resumed.IrqPending(),
+        "SDIO state resumes delayed WMI startup and IRQ mask");
+    t.Expect(wifi.Advance(1000000) && wifi.IrqPending(), "HTC setup schedules WMI startup");
+    DsiSdMmc controller; controller.Reset(); controller.AttachWifi(&wifi);
+    controller.WriteWord(0x34, 1, 0xFFFF, nullptr);
+    controller.WriteWord(0x38, 6, 0xFFFF, nullptr);
+    t.Expect(controller.TakeIrq() && controller.TakeCardIrq(), "TMIO routes pending card IRQ to controller and raw DATA1 lines");
+    controller.RefreshCardIrq();
+    t.Expect(!controller.TakeIrq(), "unchanged card level does not create repeated IRQ edges");
+    p = receive();
+    t.Expect(p[1] == 2 && p[6] == 1 && p[7] == 10, "HTC startup supplies endpoint credit trailer");
+    p = receive();
+    t.Expect(p[0] == 1 && p[6] == 6 && p[7] == 0x10, "WMI regulatory event uses control endpoint");
+    p = receive();
+    t.Expect(p[2] == 14 && p[6] == 1 && p[7] == 0x10 &&
+        std::equal(mac.begin(), mac.end(), p.begin() + 8) && p[14] == 2 && p[16] == 0x6C && p[19] == 0x23,
+        "DSi WMI ready uses MAC/PHY/padding/version layout, not generic ABI layout");
+    controller.RefreshCardIrq();
+    t.Expect(!wifi.IrqPending() && !(controller.ReadWord(0x34, ~0u) & 0x10000), "draining mailbox releases card IRQ");
+    send({1, 0, 2, 0, 0, 0, 8, 0}); receive();
+    wifi.WriteByte(0, 6, 8);
+    t.Expect(!wifi.IrqPending() && wifi.ReadByte(0, 4) == 0 && wifi.ReadByte(0, 0x1004) == 1,
+        "CCCR reset clears transport and masks while retaining board identity");
+
+    MemoryBus bus(ConsoleModel::Dsi); auto& cpu = bus.arm7();
+    const auto cmd52 = [&](bool write, uint32_t fn, uint32_t address, uint8_t data) {
+        cpu.Write32(0x04004A04, (write ? 0x80000000u : 0u) | (fn << 28) | (address << 9) | data);
+        cpu.Write16(0x04004A00, 52);
+        return cpu.Read8(0x04004A0C);
+    };
+    t.Expect(cmd52(false, 0, 0, 0) == 0x32 && cmd52(true, 0, 2, 2) == 2 && cmd52(false, 0, 3, 0) == 2,
+        "SDIO CMD52 traverses ARM7 TMIO registers to CCCR");
+}
+
+std::array<uint8_t, 0x20> AutoLoadBlock(uint64_t title) {
+    std::array<uint8_t, 0x20> block{};
+    std::copy_n("TLNC", 4, block.begin()); block[4] = 1; block[5] = 0x18;
+    for (unsigned i = 0; i < 8; ++i) block[16 + i] = static_cast<uint8_t>(title >> (i * 8));
+    block[24] = 0x17;
+    const uint16_t crc = FirmwareCrc16(0xFFFF, block.data() + 8, block[5]);
+    block[6] = static_cast<uint8_t>(crc); block[7] = static_cast<uint8_t>(crc >> 8);
+    return block;
+}
+
+void TestWarmbootParameters(TestContext& t) {
+    auto block = AutoLoadBlock(0x00030017484E4145ull);
+    auto parsed = DsiAutoLoad::Parse(block);
+    t.Expect(parsed && parsed->new_title == 0x00030017484E4145ull && parsed->flags == 0x17, "TLNC decodes little-endian title and validates BIOS CRC16");
+    auto bad = block; bad[16] ^= 1;
+    t.Expect(!DsiAutoLoad::Parse(bad), "corrupt TLNC title fails CRC");
+    bad = block; bad[5] = 0;
+    t.Expect(!DsiAutoLoad::Parse(bad), "TLNC zero length rejected");
+    bad[5] = 0x19;
+    t.Expect(!DsiAutoLoad::Parse(bad), "TLNC oversized CRC range rejected");
+    bad = block; bad[0] = 0;
+    t.Expect(!DsiAutoLoad::Parse(bad), "TLNC magic required");
+    bad = block; bad[24] &= ~1;
+    const uint16_t crc = FirmwareCrc16(0xFFFF, bad.data() + 8, bad[5]);
+    bad[6] = static_cast<uint8_t>(crc); bad[7] = static_cast<uint8_t>(crc >> 8);
+    t.Expect(!DsiAutoLoad::Parse(bad), "TLNC requires IsValid flag even with a correct CRC");
+    MemoryBus bus(ConsoleModel::Dsi); auto& cpu = bus.arm7();
+    const auto write = [&](uint8_t reg, uint8_t value) { I2cSend(cpu, 0x4A, 0x82); I2cSend(cpu, reg, 0x80); I2cSend(cpu, value, 0x81); };
+    write(0x70, 1); write(0x11, 2);
+    t.Expect(!bus.io().dsi_reset_requested(), "BPTWL reset-prevention value does not request reset");
+    write(0x11, 1);
+    t.Expect(bus.io().dsi_reset_requested() && BptwlRead(cpu, 0x11) == 0, "BPTWL force-reset strobe is latched and reads zero");
+    auto writer = core::StateStream::Writer(); bus.SyncState(writer); bus.ResetMemory();
+    auto reader = core::StateStream::Reader(writer.data()); bus.SyncState(reader);
+    t.Expect(reader.ok() && bus.io().dsi_reset_requested(), "pending reset survives state round trip");
+    bus.ResetMemory(true);
+    t.Expect(!bus.io().dsi_reset_requested() && BptwlRead(cpu, 0x70) == 1, "warm hardware reset consumes strobe and preserves BPTWL boot flags");
+    bus.ResetMemory();
+    t.Expect(BptwlRead(cpu, 0x70) == 0, "cold reset clears warmboot flag");
+}
+
 void TestSdMmc(TestContext& t) {
     const auto path = MakeTempRoot() / "dsi" / "mmc.bin";
     std::vector<uint8_t> file(8 * 512 + 64);
@@ -339,7 +450,7 @@ void TestSdAesStreaming(TestContext& t) {
             !(cpu.Read32(0x04004400) & 0x800003FF) && (cpu.Read32(0x0400481C) & 4),
             "streaming drains both FIFOs and completes AES, SD, and both NDMA channels");
         t.Expect(bus.io().dsi_sectors_read() == 3 && bus.io().dsi_aes_operations() == 1 &&
-            (bus.io().iflags(1) & 0x600) == 0x600 && (cpu.Read32(0x0400021C) & (1u << 12)),
+            (bus.io().iflags(1) & 0x60000000) == 0x60000000 && (cpu.Read32(0x0400021C) & (1u << 12)),
             "streaming counts real sector reads and delivers transfer completion IRQs");
     }
 }
@@ -606,8 +717,9 @@ void TestNdma(TestContext& t) {
             cpu.Write32(base + 12, 4);
             cpu.Write32(base + 24, 0xD0000000u);
             t.Expect(cpu.Read32(dest) == 0x01020300u && cpu.Read32(dest + 12) == 0x01020303u, "NDMA immediate copies all logical words");
-            t.Expect(!(cpu.Read32(base + 24) & 0x80000000u) && (bus.io().iflags(cpu_index) & (1u << (8 + ch))), "NDMA immediate clears enable and requests channel IRQ");
-            cpu.Write32(0x04000214u, 1u << (8 + ch));
+            t.Expect(!(cpu.Read32(base + 24) & 0x80000000u) && (bus.io().iflags(cpu_index) & (1u << (28 + ch))), "NDMA immediate clears enable and requests channel IRQ");
+            t.Expect(!(bus.io().iflags(cpu_index) & (1u << (8 + ch))), "NDMA does not signal the legacy DMA interrupt bit");
+            cpu.Write32(0x04000214u, 1u << (28 + ch));
             cpu.Write32(base + 4, dest + 12);
             cpu.Write32(base + 20, 0xBEEFCAFEu);
             cpu.Write32(base + 24, 0x90006400u); // fill source, decrement destination
@@ -631,7 +743,7 @@ void TestNdma(TestContext& t) {
         bus.io().TriggerNdma(cpu_index, 7);
         t.Expect(cpu.Read32(base + 24) & 0x80000000u, "NDMA waits for selected peripheral trigger");
         bus.io().TriggerNdma(cpu_index, 8);
-        t.Expect((cpu.Read32(base + 24) & 0x80000000u) && !(bus.io().iflags(cpu_index) & (1u << 8)), "partial NDMA total remains enabled without completion IRQ");
+        t.Expect((cpu.Read32(base + 24) & 0x80000000u) && !(bus.io().iflags(cpu_index) & (1u << 28)), "partial NDMA total remains enabled without completion IRQ");
         bus.io().TriggerNdma(cpu_index, 8);
         t.Expect(!(cpu.Read32(base + 24) & 0x80000000u) && cpu.Read32(dest + 8) == 0x01020302u, "NDMA clips final logical block to remaining total");
         cpu.Write32(base + 4, dest);
@@ -740,7 +852,7 @@ void TestDsiBringupPorts(TestContext& t) {
     t.Expect(memory.arm9().Read16(0x04004200) == 0x22 && memory.arm9().Read32(0x04004204) == 0, "camera probe retains module control with no pixels");
     t.Expect(memory.arm9().Read16(0x0400430C) == 0x1D00, "stopped DSP has empty FIFO and no updated replies");
     cpu.Write16(0x04004A00, 5);
-    t.Expect((cpu.Read32(0x04004A1C) & (1u << 22)) != 0 && !(cpu.Read32(0x04004A1C) & 1), "absent SDIO completes with timeout rather than success");
+    t.Expect((cpu.Read32(0x04004A1C) & 1) != 0 && !(cpu.Read32(0x04004A1C) & (1u << 22)), "attached Atheros SDIO responds to reset");
     auto writer = core::StateStream::Writer(); memory.SyncState(writer);
     memory.ResetMemory(); auto reader = core::StateStream::Reader(writer.data()); memory.SyncState(reader);
     t.Expect(reader.ok() && reader.at_end() && cpu.Read16(0x04004700) == 0x8008 && cpu.Read8(0x04004C01) == 0x80,
@@ -900,6 +1012,22 @@ void TestNandFat16Title(TestContext& t) {
         WriteLe16(plain, fat * 512 + c * 2, 0xFFFF);
         for (unsigned i = 0x88; i < 0xA0; ++i) plain[cluster_pos(c) + i] = static_cast<uint8_t>(i + c);
     }
+    // A second original executable proves that TLNC selects a new NAND title.
+    auto launched_app = app;
+    WriteLe32(launched_app, 0x230, 0x41424344); WriteLe32(launched_app, 0x234, 0x00030004);
+    WriteLe32(launched_app, 0x1000, 0xE3A00013); // mov r0,#19
+    launched_app[0x1D] |= 1; // jumpable
+    entry(cluster_pos(2) + 32, "00030004   ", 16, 62);
+    entry(cluster_pos(62), "41424344   ", 16, 63);
+    entry(cluster_pos(63), "CONTENT    ", 16, 64);
+    entry(cluster_pos(64), "TITLE   TMD", 0x20, 7, 0x22C);
+    entry(cluster_pos(64) + 32, "00000042APP", 0x20, 70, static_cast<uint32_t>(launched_app.size()));
+    for (unsigned c : {62, 63, 64}) WriteLe16(plain, fat * 512 + c * 2, 0xFFFF);
+    for (unsigned i = 0; i < launched_app.size() / 512; ++i) {
+        const unsigned cluster = 70 + i * 2;
+        WriteLe16(plain, fat * 512 + cluster * 2, i + 1 == launched_app.size() / 512 ? 0xFFFF : static_cast<uint16_t>(cluster + 2));
+        std::copy_n(launched_app.begin() + i * 512, 512, plain.begin() + cluster_pos(cluster));
+    }
     DsiNand::Identity id{Hex<16>("01aabbccddeeff112233445566778899"), Hex<8>("1122334455667708")};
     const auto keys = DsiCrypto::DeriveNandKeys(id.console, id.cid);
     auto encrypted = plain;
@@ -928,13 +1056,30 @@ void TestNandFat16Title(TestContext& t) {
     for (size_t i = 0; i < 0x400u; ++i) syn_bios9[0x87F4u + i] = static_cast<uint8_t>((i * 37u + 11u) & 0xFFu);
     const auto bios9_path = MakeTempRoot() / "dsi" / "m3b-bios9.bin";
     WriteFile(bios9_path, syn_bios9);
-    const bool booted = machine->Configure({}, bios9_path, {}, core::DsBootMode::Auto, false, error) && machine->LoadDsiNand(path, error) && machine->BootDsiMenuDirect(error);
+    std::vector<uint8_t> syn_bios7(65536, 0);
+    for (size_t i = 0x8188; i < 0xE6E4; ++i) syn_bios7[i] = static_cast<uint8_t>(i * 13 + 7);
+    const auto bios7_path = MakeTempRoot() / "dsi" / "m3b-bios7.bin";
+    WriteFile(bios7_path, syn_bios7);
+    const bool booted = machine->Configure(bios7_path, bios9_path, {}, core::DsBootMode::Auto, false, error) && machine->LoadDsiNand(path, error) && machine->BootDsiMenuDirect(error);
     t.Expect(booted, "end-to-end encrypted TWLN title direct boot: " + error);
     if (booted) {
         auto& bus = const_cast<MemoryBus&>(machine->memory());
         bool rsa_copied = true;
         for (size_t i = 0; i < 0x400u; ++i) rsa_copied &= bus.arm9().Read8(0x01FFC400u + static_cast<uint32_t>(i)) == syn_bios9[0x87F4u + i];
         t.Expect(rsa_copied, "direct boot copies supplied ARM9 BIOS RSA key table into ITCM 01FFC400h");
+        bool boot_tables = true;
+        for (uint32_t i = 0; i < 16; ++i) boot_tables &= bus.arm7().Read8(0x0380F010 + i) == syn_bios7[0x8308 + i];
+        for (uint32_t i = 0; i < 0x200; ++i) boot_tables &= bus.arm7().Read8(0x0380C400 + i) == syn_bios7[0x8188 + i];
+        t.Expect(boot_tables, "ES and ARM7 boot tables come from supplied BIOS bytes");
+        DsiCrypto::Block mod_x{}, zero{};
+        std::copy_n("Nintendo", 8, mod_x.begin());
+        WriteAesBlock(bus.arm7(), 0x04004460, zero);
+        WriteAesBlock(bus.arm7(), 0x04004420, zero);
+        bus.arm7().Write32(0x04004404, 1u << 16);
+        WriteAesBlock(bus.arm7(), 0x04004408, zero, true);
+        bus.arm7().Write32(0x04004400, 0xA1000000);
+        t.Expect(ReadAesBlock(bus.arm7()) == DsiCrypto::EncryptBlock(DsiCrypto::Reverse(DsiCrypto::ScrambleKey(mod_x, zero)), zero),
+            "boot handoff leaves the documented public modcrypt prefix in hardware KeyX0");
         const std::string want_app = "nand:" + expected;
         std::string got_app;
         for (uint32_t i = 0; i < 0x40u; ++i) {
@@ -978,6 +1123,22 @@ void TestNandFat16Title(TestContext& t) {
             "NAND boot selects 16 MiB and fast clock and copies SCFG_EXT7 boot information");
         std::vector<uint8_t> state;
         t.Expect(machine->SaveState(state, error) && machine->LoadState(state, error), "NAND title state round trip retains executable identity");
+        t.Expect(bus.arm7().Read8(0x02FFD800) == 1 && (bus.arm7().Read8(0x02FFD830) & 1) &&
+            bus.arm7().Read32(0x02FFD850) == 0x41424344, "firmware title list exposes installed jumpable title");
+        const auto warm_write = [&](uint8_t reg, uint8_t value) {
+            I2cSend(bus.arm7(), 0x4A, 0x82); I2cSend(bus.arm7(), reg, 0x80); I2cSend(bus.arm7(), value, 0x81);
+        };
+        auto autoload = AutoLoadBlock(0x0003000441424344ull);
+        for (unsigned i = 0; i < autoload.size(); ++i) bus.arm7().Write8(0x02000300 + i, autoload[i]);
+        warm_write(0x70, 1); warm_write(0x11, 1);
+        t.Expect(machine->RunFrame(error) && machine->nand_title_path() == "/title/00030004/41424344/content/00000042.app" &&
+            machine->RunFrame(error) && machine->arm9().r[0] == 19, "BPTWL reset boots TLNC-selected second NAND executable: " + error);
+        t.Expect(bus.arm7().Read32(0x02000300) == 0x434E4C54 && bus.arm7().Read8(0x02FFFDFA) == 0x81 && BptwlRead(bus.arm7(), 0x70) == 1,
+            "warmboot retains TLNC and reports warm boot to guest");
+        // Invalid autoload data returns to Launcher, rather than selecting the unchecked ID.
+        bus.arm7().Write8(0x02000310, 0x55); warm_write(0x11, 1);
+        t.Expect(machine->RunFrame(error) && machine->nand_title_path() == expected && machine->RunFrame(error) && machine->arm9().r[0] == 9,
+            "bad TLNC CRC falls back to Launcher on BPTWL reset: " + error);
 
         // Exercise Milestone 4 BootPolicy + RuntimeKernel + InHouseDsCoreAdapter DSi menu direct boot.
         t.Expect(boot::CheckSystemFile(path, boot::SystemFile::DsiNand).error.empty(),
@@ -1075,6 +1236,8 @@ std::vector<NamedTest> DsiTests() {
     return {{"DSi AES known answers and byte ordering", TestAes},
         {"DSi AES hardware FIFO, CCM, keyslots and NDMA", TestAesHardware},
         {"DSi I2C BPTWL and camera probes", TestI2c},
+        {"DSi Atheros SDIO BMI HTC WMI and interrupt routing", TestWifiSdio},
+        {"DSi BPTWL warmboot and TLNC parameters", TestWarmbootParameters},
         {"DSi TSC2117 paged touchscreen and buffer mode", TestDsiTouchscreen},
         {"DSi peripheral partial-transfer state", TestPeripheralState},
         {"DSi Core real reset vectors and conditional state", TestCoreDsiBoot},

@@ -10,6 +10,7 @@
 #include "emugbds/inds/DsiAes.h"
 #include "emugbds/inds/DsiI2c.h"
 #include "emugbds/inds/DsiSdMmc.h"
+#include "emugbds/inds/DsiWifiSdio.h"
 #include "emugbds/inds/Ipc.h"
 #include "emugbds/inds/MathUnit.h"
 #include "emugbds/inds/Rtc.h"
@@ -53,7 +54,9 @@ public:
     Io(const Io&) = delete;
     Io& operator=(const Io&) = delete;
 
-    void Reset();
+    void Reset(bool warm = false);
+    bool dsi_reset_requested() const noexcept { return dsi_ && dsi_->i2c.reset_requested(); }
+    uint8_t dsi_boot_flag() const noexcept { return dsi_ ? dsi_->i2c.boot_flag() : 0; }
     // Return false for registers that are not emulated yet.
     bool ReadWord(int cpu, uint32_t address, uint32_t mask, uint32_t& value);
     bool WriteWord(int cpu, uint32_t address, uint32_t value, uint32_t mask);
@@ -183,6 +186,7 @@ private:
         DsiI2c i2c;
         DsiSdMmc sdmmc;
         DsiSdMmc sdio;
+        DsiWifiSdio wifi_sdio;
         uint64_t boot_sectors = 0;
         uint32_t gpio = 0, gpio_wifi = 0, sound_ext = 0, mic = 0, camera = 0;
         std::array<uint32_t, 16> dsp{};

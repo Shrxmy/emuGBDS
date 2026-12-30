@@ -18,14 +18,16 @@ public:
     explicit DsiNandFs(DsiNand& nand) : nand_(nand) {}
     bool Mount(std::string& error);
     bool ListDirectory(const std::string& path, std::vector<Entry>& entries, std::string& error);
-    bool ReadFile(const std::string& path, std::vector<uint8_t>& bytes, std::string& error);
+    bool ReadFile(const std::string& path, std::vector<uint8_t>& bytes, std::string& error, size_t limit = SIZE_MAX);
     bool FindLauncherContent(std::string& app_path, std::string& error);
+    bool FindTitleContent(uint64_t title_id, std::string& app_path, std::string& error);
     // Missing optional HWINFO / TWLCFG files yield empty vectors; malformed files report an error.
     bool ReadHardwareInfo(std::vector<uint8_t>& normal, std::vector<uint8_t>& serial, std::string& error);
     bool ReadSystemSettings(std::vector<uint8_t>& twlcfg, std::string& error);
     uint64_t sectors_read() const noexcept { return sectors_read_; }
 
 private:
+    bool FindContent(const std::string& content, std::string& app_path, std::string& error);
     bool Sector(uint32_t relative, DsiNand::Sector& bytes, std::string& error);
     bool Chain(uint16_t start, std::vector<uint16_t>& chain, std::string& error) const;
     bool Directory(uint16_t cluster, std::vector<Entry>& entries, std::string& error);

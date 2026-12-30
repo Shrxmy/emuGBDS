@@ -117,7 +117,7 @@ public:
     }
 
     // Clears RAM and TCM and restores power-on I/O, WRAMCNT, and CP15; loaded images stay.
-    void ResetMemory();
+    void ResetMemory(bool warm = false);
     // Shared WRAM split (0 = all ARM9 ... 3 = all ARM7), as set by WRAMCNT.
     uint8_t wramcnt() const noexcept { return wramcnt_; }
     void set_wramcnt(uint8_t value) noexcept {

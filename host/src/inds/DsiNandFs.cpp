@@ -127,7 +127,7 @@ bool DsiNandFs::ListDirectory(const std::string& path, std::vector<Entry>& entri
     return Directory(entry.cluster, entries, error);
 }
 
-bool DsiNandFs::ReadFile(const std::string& path, std::vector<uint8_t>& bytes, std::string& error) {
+bool DsiNandFs::ReadFile(const std::string& path, std::vector<uint8_t>& bytes, std::string& error, size_t limit) {
     bytes.clear(); Entry entry;
     if (!Resolve(path, entry, error)) return false;
     if (entry.directory) return Fail(error, "not a file");
@@ -138,11 +138,12 @@ bool DsiNandFs::ReadFile(const std::string& path, std::vector<uint8_t>& bytes, s
     if (!Chain(entry.cluster, chain, error)) return false;
     if (uint64_t(chain.size()) * sectors_per_cluster_ * 512 < entry.size) return Fail(error, "truncated file chain");
     std::vector<uint8_t> result;
-    result.reserve(entry.size);
+    const size_t wanted = std::min<size_t>(entry.size, limit);
+    result.reserve(wanted);
     DsiNand::Sector sector{};
-    for (uint16_t cluster : chain) for (unsigned s = 0; s < sectors_per_cluster_ && result.size() < entry.size; ++s) {
+    for (uint16_t cluster : chain) for (unsigned s = 0; s < sectors_per_cluster_ && result.size() < wanted; ++s) {
         if (!Sector(data_ + (cluster - 2) * sectors_per_cluster_ + s, sector, error)) return false;
-        const size_t n = std::min<size_t>(512, entry.size - result.size());
+        const size_t n = std::min<size_t>(512, wanted - result.size());
         result.insert(result.end(), sector.begin(), sector.begin() + n);
     }
     bytes = std::move(result);
@@ -158,33 +159,46 @@ bool DsiNandFs::FindLauncherContent(std::string& app_path, std::string& error) {
         if (!title.directory || title.name.size() != 8 || title.name.substr(0, 6) != "484e41" ||
             title.name.find_first_not_of("0123456789abcdef") != std::string::npos) continue;
         const std::string content = "/title/00030017/" + title.name + "/content/";
-        std::vector<Entry> files;
-        if (!ListDirectory(content, files, error)) return false;
-        const auto is_app = [](const Entry& e) { return !e.directory && e.name.size() == 12 &&
-            e.name.substr(8) == ".app" && e.name.substr(0, 8).find_first_not_of("0123456789abcdef") == std::string::npos; };
-        const auto tmd_entry = std::find_if(files.begin(), files.end(), [](const Entry& e) { return e.name == "title.tmd" && !e.directory; });
-        if (tmd_entry != files.end()) {
-            std::vector<uint8_t> tmd;
-            if (!ReadFile(content + "title.tmd", tmd, error)) return false;
-            if (tmd.size() < 0x1E4 || Be16(tmd.data() + 0x1DE) > (tmd.size() - 0x1E4) / 0x24)
-                return Fail(error, "truncated TMD contents");
-            const uint16_t boot_index = Be16(tmd.data() + 0x1E0);
-            for (unsigned i = 0; i < Be16(tmd.data() + 0x1DE); ++i) {
-                const uint8_t* record = tmd.data() + 0x1E4 + i * 0x24;
-                if (Be16(record + 4) != boot_index) continue;
-                char name[13];
-                std::snprintf(name, sizeof(name), "%02x%02x%02x%02x.app", record[0], record[1], record[2], record[3]);
-                const auto app = std::find_if(files.begin(), files.end(), [&](const Entry& e) { return is_app(e) && e.name == name; });
-                if (app == files.end()) return Fail(error, "TMD boot content is missing");
-                app_path = content + name; error.clear(); return true;
-            }
-            return Fail(error, "TMD has no boot content index");
-        }
-        std::sort(files.begin(), files.end(), [](const Entry& a, const Entry& b) { return a.name < b.name; });
-        const auto app = std::find_if(files.begin(), files.end(), is_app);
-        if (app != files.end()) { app_path = content + app->name; error.clear(); return true; }
+        return FindContent(content, app_path, error);
     }
     return Fail(error, "Launcher content not found");
+}
+
+bool DsiNandFs::FindTitleContent(uint64_t title_id, std::string& app_path, std::string& error) {
+    char content[40];
+    std::snprintf(content, sizeof(content), "/title/%08x/%08x/content/",
+        static_cast<uint32_t>(title_id >> 32), static_cast<uint32_t>(title_id));
+    return FindContent(content, app_path, error);
+}
+
+bool DsiNandFs::FindContent(const std::string& content, std::string& app_path, std::string& error) {
+    app_path.clear();
+    std::vector<Entry> files;
+    if (!ListDirectory(content, files, error)) return false;
+    const auto is_app = [](const Entry& e) { return !e.directory && e.name.size() == 12 &&
+        e.name.substr(8) == ".app" && e.name.substr(0, 8).find_first_not_of("0123456789abcdef") == std::string::npos; };
+    const auto tmd_entry = std::find_if(files.begin(), files.end(), [](const Entry& e) { return e.name == "title.tmd" && !e.directory; });
+    if (tmd_entry != files.end()) {
+        std::vector<uint8_t> tmd;
+        if (!ReadFile(content + "title.tmd", tmd, error)) return false;
+        if (tmd.size() < 0x1E4 || Be16(tmd.data() + 0x1DE) > (tmd.size() - 0x1E4) / 0x24)
+            return Fail(error, "truncated TMD contents");
+        const uint16_t boot_index = Be16(tmd.data() + 0x1E0);
+        for (unsigned i = 0; i < Be16(tmd.data() + 0x1DE); ++i) {
+            const uint8_t* record = tmd.data() + 0x1E4 + i * 0x24;
+            if (Be16(record + 4) != boot_index) continue;
+            char name[13];
+            std::snprintf(name, sizeof(name), "%02x%02x%02x%02x.app", record[0], record[1], record[2], record[3]);
+            const auto app = std::find_if(files.begin(), files.end(), [&](const Entry& e) { return is_app(e) && e.name == name; });
+            if (app == files.end()) return Fail(error, "TMD boot content is missing");
+            app_path = content + name; error.clear(); return true;
+        }
+        return Fail(error, "TMD has no boot content index");
+    }
+    std::sort(files.begin(), files.end(), [](const Entry& a, const Entry& b) { return a.name < b.name; });
+    const auto app = std::find_if(files.begin(), files.end(), is_app);
+    if (app != files.end()) { app_path = content + app->name; error.clear(); return true; }
+    return Fail(error, "Title content not found");
 }
 
 bool DsiNandFs::ReadHardwareInfo(std::vector<uint8_t>& normal, std::vector<uint8_t>& serial, std::string& error) {

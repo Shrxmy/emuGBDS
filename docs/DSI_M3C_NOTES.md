@@ -1,5 +1,80 @@
 # DSi Milestone 3c: FIFO sequencing and live Launcher investigation
 
+## December 31 follow-up: Wi-Fi initialization and title launching
+
+Sources consulted: GBATEK's DSi Atheros SDIO/BMI/HTC/WMI tables, BPTWL and
+TLNC autoload layout, title-list RAM layout, initial BIOS-to-title handoff,
+and NDMA interrupt assignments; runtime observations of the user's supplied
+BIOS, firmware and NAND. Copied code: **none**. No upstream emulator source
+was consulted. No secret retail keys or executable payloads are embedded;
+the ES KeyY and boot tables are read from the supplied BIOS images. The
+modcrypt prefix and console-dependent ES KeyX construction are public
+hardware-format inputs documented by GBATEK. License impact: none (MIT).
+
+The Atheros card model now provides function-zero CCCR/FBR/CIS, chip/board
+identity, BMI memory and register transactions, board-data checksum/MAC,
+HTC ready/service negotiation/credits, and WMI regulatory/ready startup.
+DSi WMI_READY uses MAC, PHY, padding and version (12 bytes), rather than
+the generic AR6K version/ABI/MAC layout. Card interrupts enabled through
+TMIO must reach its controller interrupt (IF2.10); the raw DATA1 signal is
+separate (IF2.11). Routing only to IF2.11 left the enabled IF2.10 handler
+asleep, blocked the SDIO worker waiting for WMI_READY, and stalled WLFIRM.
+The corrected route lets the guest complete initialization and write
+BPTWL[30h]=13h, with WLFIRM's completion flag equal to one. There are no
+guest-PC-specific patches or synthesized PXI replies.
+
+Two additional boot-handoff omissions became visible after that fix:
+
+- ES ticket reads need the console-specific KeyX state and the BIOS-supplied
+  KeyY at 0380F010h, plus the documented BIOS table copies in ARM7 WRAM and
+  ARM9 ITCM. The guest now authenticates the ES blocks through the existing
+  AES implementation.
+- Guest title loading needs the public modcrypt KeyX prefix in hardware.
+  NDMA completion must raise IF.28–31, not legacy DMA's IF.8–11. The wrong
+  bits stranded the ES routine before its final block; the corrected bits
+  let it finish normally. Existing cryptographic checks remain in place.
+
+BPTWL[11h]=01h now requests a reset which Core handles between CPU slices.
+Warm reset preserves BPTWL registers and the 02000000h–020003FFh launch
+parameters. The direct-title boot path checks BPTWL[70h], TLNC magic,
+length, CRC16 and IsValid, resolves the requested installed title's TMD
+boot-content index, resets hardware, and boots that executable. Invalid
+autoload data selects Launcher; unsupported cartridge/landing autoload
+types report an explicit error in direct-title mode. Firmware boot mode
+re-enters the supplied bootloader with the parameters preserved. The
+documented installed-title list and flags at 02FFD800h are now populated
+from NAND metadata. State version 16 records SDIO transport and pending
+reset state; older layouts initialize the new peripheral state on load.
+
+Synthetic tests cover BMI/HTC/WMI, interrupt routing, deterministic SDIO
+state restoration, BPTWL reset strobes, TLNC validation, BIOS table copying,
+modcrypt boot state, title-list handoff and launching a second original
+NAND executable through BPTWL/TLNC, including invalid-CRC return to Launcher.
+Live verification boots Paper Airplane Chase from its Home Menu icon using
+the guest's own loading path. This path starts the title without issuing a
+BPTWL force-reset strobe; the BPTWL/TLNC path is verified separately with
+synthetic executables. The Wi-Fi model covers control-plane initialization;
+association, network scanning and multiplayer traffic are not implemented.
+
+Clean Release verification:
+
+- The headless input script in `build/dsi-launch/launch.txt` selects Paper
+  Airplane Chase (`000300044b414d45`) in Home Menu and starts an Endless run.
+  The cleaned `emugbds_dev.exe` completed **1,650 frames** without errors.
+- PNG evidence in `build/dsi-launch/out/`: `home-menu-paper-selected.png`
+  (frame 570), `paper-airplane-title.png` (frame 1200, 22 colors),
+  `paper-airplane-start.png` (frame 1450, active gameplay, 28 colors), and
+  `paper-airplane-live.png` (frame 1650, game over, 30 colors).
+- `emugbds.exe`, `emugbds_tests.exe`, `emugbds_ui_tests.exe`, and
+  `emugbds_dsi_smoke.exe` rebuilt successfully. The standard executable was
+  unlocked. The temporary development executable and raw memory/trace dumps
+  were deleted. `git diff --check` passes.
+- All four protected firmware images still match the SHA-256 hashes in
+  the original verification section below. Their files were only read.
+- `ctest --test-dir build -C Release --output-on-failure`: **23/23 suites
+  passed** in **101.80 seconds**, including `unit_dsi`, the real-window
+  `ui_workflows`, packaging, privacy and compatibility checks.
+
 ## Provenance and behavior note
 
 Sources consulted: [GBATEK](https://problemkaputt.de/gbatek.htm), DSi NDMA,

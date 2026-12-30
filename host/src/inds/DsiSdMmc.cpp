@@ -1,5 +1,6 @@
 #include "emugbds/inds/DsiSdMmc.h"
 #include "emugbds/inds/DsiNand.h"
+#include "emugbds/inds/DsiWifiSdio.h"
 #include "emugbds/core/StateStream.h"
 #include <algorithm>
 
@@ -29,11 +30,14 @@ void DsiSdMmc::Reset() {
     regs_[0xE0 / 2] = 7;
     regs_[0xE2 / 2] = 9;
     regs_[0x40 / 2] = 0x3F; regs_[0x42 / 2] = 0x2A;
+    regs_[0x38 / 2] = 0x0007; // SDIO card IRQ masked on reset
     regs_[0xB2 / 2] = 0xFFFF; regs_[0xBA / 2] = 512;
     flags_ = 0; mask_ = kIrqs;
     remaining_ = sector_ = position_ = card_state_ = rca_ = prefilled_ = 0;
     length_ = 512;
     writing_ = memory_ = app_ = sector_addressing_ = irq_ = irq_line_ = read_ready_ = write_ready_ = false;
+    sdio_transfer_ = sdio_inc_ = card_irq_ = card_irq_line_ = false;
+    sdio_func_ = sdio_addr_ = 0;
     sectors_read_ = 0;
     ext_csd_[192] = 3; // MMC 4.3, 26 MHz, ordinary user area.
     ext_csd_[194] = 2; ext_csd_[196] = 1;
@@ -49,17 +53,29 @@ uint32_t DsiSdMmc::Status() const noexcept {
     return flags_ | 0x20800400u;
 }
 uint32_t DsiSdMmc::CardStatus() const noexcept { return 0x100u | (card_state_ << 9); }
-void DsiSdMmc::UpdateIrq() {
-    const bool line = (flags_ & ~mask_ & kIrqs) != 0;
+void DsiSdMmc::RefreshCardIrq() noexcept {
+    if (wifi_) {
+        const bool pending = wifi_->IrqPending();
+        if (pending && !card_irq_line_) card_irq_ = true; // raw DATA1 pin (IF2.11)
+        card_irq_line_ = pending;
+        if (pending && (regs_[0x34 / 2] & 1u)) regs_[0x36 / 2] |= 1u;
+        else regs_[0x36 / 2] &= ~1u;
+    }
+    // Card interrupts enabled through TMIO share its controller IRQ (IF2.10).
+    const bool line = (flags_ & ~mask_ & kIrqs) != 0 ||
+        (wifi_ && (regs_[0x36 / 2] & ~regs_[0x38 / 2] & 1u));
     if (line && !irq_line_) irq_ = true;
     irq_line_ = line;
+}
+void DsiSdMmc::UpdateIrq() {
     const uint32_t ctl = regs_[0x100 / 2];
-    const bool read = Data32() && ((remaining_ && !writing_ && position_ == 0) || prefilled_ == 512);
+    const bool read = Data32() && ((remaining_ && !writing_ && position_ == 0) || prefilled_ == length_);
     const bool write = Data32() && (!remaining_ || writing_) && position_ == 0 && prefilled_ == 0;
     // Unlike STATUS/MASK, enabling an already pending DATA32 flag produces no edge.
     if ((read && !read_ready_ && (ctl & 0x800)) || (write && !write_ready_ && (ctl & 0x1000))) irq_ = true;
     read_ready_ = read;
     write_ready_ = write;
+    RefreshCardIrq();
 }
 void DsiSdMmc::Response(uint32_t response) {
     for (unsigned i = 7; i >= 2; --i) regs_[0xC / 2 + i] = regs_[0xC / 2 + i - 2];
@@ -83,6 +99,7 @@ void DsiSdMmc::Fail(uint32_t status) {
 }
 void DsiSdMmc::BeginData(DsiNand* nand, bool write, uint32_t count, bool memory) {
     nand_ = nand;
+    sdio_transfer_ = false;
     writing_ = write; memory_ = memory;
     remaining_ = count; position_ = 0;
     length_ = std::min<uint32_t>(512, regs_[0x26 / 2]);
@@ -106,13 +123,38 @@ void DsiSdMmc::BeginData(DsiNand* nand, bool write, uint32_t count, bool memory)
         if (write && position_ == length_) NextBlock();
     }
 }
+void DsiSdMmc::BeginSdioData(bool write, uint32_t blocks, uint32_t block_len) {
+    sdio_transfer_ = true;
+    writing_ = write; memory_ = false;
+    remaining_ = blocks; position_ = 0;
+    length_ = std::min<uint32_t>(512u, block_len);
+    if (!length_ || !wifi_) { Fail(1u << 19); return; }
+    if (!write) {
+        wifi_->ReadBlock(sdio_func_, sdio_addr_, sdio_inc_, fifo_.data(), length_);
+        if (sdio_inc_) sdio_addr_ += length_;
+    } else {
+        position_ = std::min(prefilled_, length_);
+    }
+    prefilled_ = 0;
+    if (remaining_) {
+        card_state_ = write ? 6 : 5;
+        flags_ |= write ? kWrite : kRead;
+        if (write && position_ == length_) NextBlock();
+    }
+}
 void DsiSdMmc::NextBlock() {
     if (!remaining_) return;
-    if (writing_ && memory_ && (!nand_ || !nand_->WriteSectors(sector_, 1, fifo_.data()))) {
-        Fail(1u << 19); return;
+    if (writing_) {
+        if (sdio_transfer_) {
+            if (!wifi_) { Fail(1u << 19); return; }
+            wifi_->WriteBlock(sdio_func_, sdio_addr_, sdio_inc_, fifo_.data(), length_);
+            if (sdio_inc_) sdio_addr_ += length_;
+        } else if (memory_ && (!nand_ || !nand_->WriteSectors(sector_, 1, fifo_.data()))) {
+            Fail(1u << 19); return;
+        }
     }
     position_ = 0;
-    ++sector_;
+    if (!sdio_transfer_) ++sector_;
     --remaining_;
     auto& progress = regs_[0x108 / 2];
     if (Data32() && progress > 1) --progress;
@@ -122,9 +164,15 @@ void DsiSdMmc::NextBlock() {
         flags_ |= 4;
         card_state_ = 4;
     } else {
-        if (!writing_ && memory_) {
-            if (!nand_ || !nand_->ReadSectors(sector_, 1, fifo_.data())) { Fail(1u << 19); return; }
-            ++sectors_read_;
+        if (!writing_) {
+            if (sdio_transfer_) {
+                if (!wifi_) { Fail(1u << 19); return; }
+                wifi_->ReadBlock(sdio_func_, sdio_addr_, sdio_inc_, fifo_.data(), length_);
+                if (sdio_inc_) sdio_addr_ += length_;
+            } else if (memory_) {
+                if (!nand_ || !nand_->ReadSectors(sector_, 1, fifo_.data())) { Fail(1u << 19); return; }
+                ++sectors_read_;
+            }
         }
         flags_ |= writing_ ? kWrite : kRead;
     }
@@ -153,7 +201,62 @@ void DsiSdMmc::WriteData(uint32_t value, unsigned bytes) {
     if (position_ >= length_) NextBlock();
     UpdateIrq();
 }
+void DsiSdMmc::SdioCommand() {
+    const unsigned cmd = regs_[0] & 63;
+    const uint32_t arg = regs_[2] | (uint32_t(regs_[3]) << 16);
+    app_ = false;
+    flags_ &= ~(0x807F0001u);
+    regs_[0x2C / 2] = 0x2000; regs_[0x2E / 2] = 0;
+    if ((regs_[1] & 1) != 0 || !wifi_) { // Atheros Wi-Fi sits on SDIO port 0.
+        regs_[0x2E / 2] = 1;
+        Fail(1u << 22); return;
+    }
+    switch (cmd) {
+    case 0:
+        remaining_ = 0; card_state_ = 0; rca_ = 0;
+        flags_ &= ~(kRead | kWrite); flags_ |= 1; break;
+    case 3:
+        rca_ = 1; card_state_ = 3;
+        Response(rca_ << 16); break;
+    case 5: // IO_SEND_OP_COND -> R4: ready(bit31), 1 I/O function(bits30-28=1), OCR 0xFF8000.
+        card_state_ = 1;
+        Response(0x90FF8000u); break;
+    case 7:
+        card_state_ = (arg >> 16) == rca_ ? 4 : 3;
+        Response(0x00001E00u); break;
+    case 52: { // IO_RW_DIRECT (R5)
+        const bool write = (arg & (1u << 31)) != 0;
+        const uint32_t func = (arg >> 28) & 7u;
+        const uint32_t addr = (arg >> 9) & 0x1FFFFu;
+        uint8_t val = static_cast<uint8_t>(arg & 0xFFu);
+        if (write) {
+            wifi_->WriteByte(func, addr, val);
+            if (arg & (1u << 27)) val = wifi_->ReadByte(func, addr); // RAW
+        } else {
+            val = wifi_->ReadByte(func, addr);
+        }
+        Response(0x1000u | val); break;
+    }
+    case 53: { // IO_RW_EXTENDED (R5 + data phase)
+        const bool write = (arg & (1u << 31)) != 0;
+        sdio_func_ = (arg >> 28) & 7u;
+        const bool block_mode = (arg & (1u << 27)) != 0;
+        sdio_inc_ = (arg & (1u << 26)) != 0;
+        sdio_addr_ = (arg >> 9) & 0x1FFFFu;
+        const uint32_t count = arg & 0x1FFu;
+        const uint32_t blocks = block_mode ? (count ? count : regs_[5]) : 1u;
+        const uint32_t blen = block_mode ? std::min<uint32_t>(512u, regs_[0x26 / 2]) : (count ? count : 512u);
+        Response(0x1000u);
+        BeginSdioData(write, blocks, blen); break;
+    }
+    default:
+        regs_[0x2E / 2] = 1;
+        Fail(1u << 22); break;
+    }
+    UpdateIrq();
+}
 void DsiSdMmc::Command(DsiNand* nand) {
+    if (wifi_) { SdioCommand(); return; }
     const unsigned cmd = regs_[0] & 63;
     const uint32_t arg = regs_[2] | (uint32_t(regs_[3]) << 16);
     const bool application = app_;
@@ -233,6 +336,10 @@ uint32_t DsiSdMmc::ReadWord(uint32_t offset, uint32_t mask) {
     if (offset == 0x1C) return Status();
     if (offset == 0x20) return mask_;
     if (offset == 0x30) return mask & 0xFFFF ? ReadData(2) : 0;
+    if (offset == 0x34) {
+        RefreshCardIrq();
+        return regs_[0x34 / 2] | (uint32_t(regs_[0x36 / 2]) << 16);
+    }
     if (offset == 0x10C) return ReadData(4);
     if (offset == 0x100) {
         uint32_t value = regs_[offset / 2] & 0x1802;
@@ -240,7 +347,7 @@ uint32_t DsiSdMmc::ReadWord(uint32_t offset, uint32_t mask) {
             if (remaining_ && !writing_ && position_ == 0) value |= 0x100;
             if (remaining_ && !writing_) value |= 0x200;
             if ((writing_ && position_ != 0) || prefilled_ != 0) value |= 0x200;
-            if (prefilled_ == 512) value |= 0x100;
+            if (prefilled_ == length_) value |= 0x100;
         }
         return value;
     }
@@ -287,15 +394,24 @@ void DsiSdMmc::WriteWord(uint32_t offset, uint32_t value, uint32_t mask, DsiNand
 bool DsiSdMmc::DmaRequest() const noexcept {
     // DMA may consume a sector in smaller logical blocks (e.g. AES's 16
     // words). RX32RDY reports a full FIFO edge, not the DMA data-available level.
-    return Data32() && (remaining_ ? position_ < length_ : prefilled_ < 512 && writing_);
+    return Data32() && (remaining_ ? position_ < length_ : prefilled_ < length_ && writing_);
 }
 bool DsiSdMmc::TakeIrq() noexcept { const bool irq = irq_; irq_ = false; return irq; }
+bool DsiSdMmc::TakeCardIrq() noexcept { const bool irq = card_irq_; card_irq_ = false; return irq; }
 void DsiSdMmc::SyncState(core::StateStream& s) {
     s.Tag("DMMC"); s.Value(regs_); s.Value(fifo_); s.Value(ext_csd_);
     s.Value(flags_); s.Value(mask_); s.Value(remaining_); s.Value(sector_);
     s.Value(position_); s.Value(length_); s.Value(card_state_); s.Value(rca_); s.Value(prefilled_);
     s.Value(writing_); s.Value(memory_); s.Value(app_); s.Value(sector_addressing_);
-    s.Value(irq_); s.Value(irq_line_); s.Value(read_ready_); s.Value(write_ready_); s.Value(sectors_read_);
+    s.Value(irq_); s.Value(irq_line_); s.Value(read_ready_); s.Value(write_ready_);
+    if (s.version() >= core::StateStream::kDsiWifiVersion) {
+        s.Value(sdio_transfer_); s.Value(sdio_inc_); s.Value(card_irq_); s.Value(card_irq_line_);
+        s.Value(sdio_func_); s.Value(sdio_addr_);
+    } else if (s.loading()) {
+        sdio_transfer_ = sdio_inc_ = card_irq_ = card_irq_line_ = false;
+        sdio_func_ = sdio_addr_ = 0;
+    }
+    s.Value(sectors_read_);
     s.Require(length_ <= 512 && position_ <= length_ && card_state_ <= 8 && prefilled_ <= 512);
 }
 } // namespace emugbds::inds

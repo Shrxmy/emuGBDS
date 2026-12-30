@@ -2,6 +2,7 @@
 #include "emugbds/core/StateStream.h"
 #include "emugbds/inds/HleBios.h"
 #include "emugbds/inds/DsiNandFs.h"
+#include "emugbds/inds/DsiWarmboot.h"
 
 #include "emugbds/core/SaveFile.h"
 
@@ -248,6 +249,10 @@ bool Core::RunFrame(std::string& error) {
                 (!io.gba_mode_requested() && !RunCpu<1>(arm7_, slice, error))) {
                 return false;
             }
+            if (io.dsi_reset_requested()) {
+                if (!HandleDsiReset(error)) return false;
+                break;
+            }
             if (io.gba_mode_requested()) {
                 io.ConsumeGbaModeRequest();
                 // The ARM7 asked the hardware to restart as a GBA (HALTCNT power-down mode 1).
@@ -391,6 +396,7 @@ bool Core::RunCpu(arm::ArmCpu& cpu, uint32_t cycles, std::string& error) {
                     }
                 }
             } else {
+                if (io.dsi_reset_requested()) return true;
                 if (io.gba_mode_requested()) {
                     halted = io.ConsumeArm7HaltRequest();
                     return true;
@@ -552,8 +558,36 @@ void Core::AdvanceLcd(uint32_t from, uint32_t to) {
 
 
 bool Core::Reset(std::string& error) {
+    return ResetSystem(error, false);
+}
+
+bool Core::HandleDsiReset(std::string& error) {
+    std::array<uint8_t, 0x400> parameters{};
+    for (uint32_t i = 0; i < parameters.size(); ++i) parameters[i] = bus_.arm7().Read8(0x02000000u + i);
+    std::array<uint8_t, 0x20> block{};
+    std::copy_n(parameters.begin() + 0x300, block.size(), block.begin());
+    const auto request = (bus_.io().dsi_boot_flag() & 1u) ? DsiAutoLoad::Parse(block) : std::nullopt;
+    if (nand_title_boot_) {
+        // Explicit direct-title mode handles the documented firmware handoff.
+        // Firmware boot mode instead re-enters the supplied BIOS/bootloader.
+        std::string path;
+        if (request && request->new_title != 0) {
+            const unsigned type = (request->flags >> 1) & 7u;
+            if (type != 3) { error = "DSi direct warmboot supports installed NAND titles only"; running_ = false; return false; }
+            DsiNandFs fs(*bus_.dsi_nand());
+            if (!fs.Mount(error) || !fs.FindTitleContent(request->new_title, path, error)) { running_ = false; return false; }
+        }
+        nand_title_boot_->path = path;
+    }
+    if (!ResetSystem(error, true)) return false;
+    for (uint32_t i = 0; i < parameters.size(); ++i) bus_.arm7().Write8(0x02000000u + i, parameters[i]);
+    bus_.arm7().Write8(0x02FFFDFAu, bus_.io().dsi_boot_flag() | 0x80u);
+    return true;
+}
+
+bool Core::ResetSystem(std::string& error, bool warm) {
     saves_fit_ = true;
-    bus_.ResetMemory();
+    bus_.ResetMemory(warm);
     arm9_.Reset();
     arm7_.Reset();
     arm9_.set_load_interworking(true);
@@ -690,16 +724,16 @@ bool Core::DirectBootTwlTitle(std::string& error) {
     if (!nds::InspectNdsCartridgeHeader(bytes.data(), bytes.size(), header, error)) return false;
     if (header.unit_code != 2 && header.unit_code != 3) { error = "NAND title is not a TWL executable"; return false; }
     core::RomImage image(std::move(bytes));
-    std::cout << "[inds] TWLN candidate title=0x" << std::hex << header.title_id
-        << " ARM9i offset=0x" << header.arm9i_rom_offset << " size=0x" << header.arm9i_size
-        << " ARM7i offset=0x" << header.arm7i_rom_offset << " size=0x" << header.arm7i_size
-        << std::dec << " path=" << nand_title_boot_->path << "\n";
     if (!DirectBootBinary(image, header, true, error)) return false;
     nand_title_boot_->hash = image.Hash();
     const auto put = [&](uint32_t dest, const uint8_t* source, size_t size) {
         for (size_t i = 0; i < size; ++i) bus_.arm7().Write8(dest + static_cast<uint32_t>(i), source[i]);
     };
     auto& cpu = bus_.arm7();
+    // GBATEK boot handoff: the public modcrypt KeyX prefix is left by ROM.
+    // Each title supplies its own remaining KeyX/KeyY words.
+    constexpr char modcrypt_prefix[] = "Nintendo";
+    for (unsigned i = 0; i < 8; ++i) cpu.Write8(0x04004450u + i, static_cast<uint8_t>(modcrypt_prefix[i]));
     if (bus_.dsi_nand()->identity()) {
         const auto& identity = *bus_.dsi_nand()->identity();
         const auto keys = DsiCrypto::DeriveNandKeys(identity.console, identity.cid);
@@ -708,6 +742,12 @@ bool Core::DirectBootTwlTitle(std::string& error) {
         put(0x040044E0u, keys.key_x.data(), 16);
         put(0x040044F0u, keys.key_y.data(), 16);
         put(0x02FFD7BCu, identity.cid.data(), 16);
+        // GBATEK's public, console-specific ES KeyX construction. The secret
+        // KeyY is supplied separately by the user's BIOS, not by this program.
+        cpu.Write32(0x04004480u, 0x4E00004Au);
+        cpu.Write32(0x04004484u, 0x4A00004Eu);
+        cpu.Write32(0x04004488u, cpu.Read32(0x04004D04u) ^ 0xC80C4B72u);
+        cpu.Write32(0x0400448Cu, cpu.Read32(0x04004D00u));
     }
     // GBATEK DSi Main RAM handoff: TWLCFG settings at 02000400h (bytes 088h..287h)
     // and HWINFO data at 02000600h and 02FFFD68h.
@@ -716,6 +756,49 @@ bool Core::DirectBootTwlTitle(std::string& error) {
     if (serial.size() >= 0xA0) put(0x02FFFD68u, serial.data() + 0x88, 0x18);
     cpu.Write16(0x02FFFC40u, 3u); // SD/MMC title boot
     cpu.Write32(0x02FFFDFCu, 0x02000400u);
+    // GBATEK title-list handoff. The SDK reset API searches this list before
+    // writing TLNC; menu icons alone do not make installed titles launchable.
+    std::vector<DsiNandFs::Entry> groups;
+    if (!fs.ListDirectory("/title", groups, error)) return false;
+    const auto hex_name = [](const DsiNandFs::Entry& e) {
+        return e.directory && e.name.size() == 8 && e.name.find_first_not_of("0123456789abcdef") == std::string::npos;
+    };
+    std::sort(groups.begin(), groups.end(), [](const auto& a, const auto& b) { return a.name < b.name; });
+    unsigned title_count = 0;
+    for (const auto& group : groups) {
+        if (!hex_name(group) || group.name == "0003000f" || group.name == "00030017") continue;
+        std::vector<DsiNandFs::Entry> titles;
+        if (!fs.ListDirectory("/title/" + group.name, titles, error)) return false;
+        std::sort(titles.begin(), titles.end(), [](const auto& a, const auto& b) { return a.name < b.name; });
+        for (const auto& title : titles) {
+            if (!hex_name(title) || title_count >= 0x76) continue;
+            const uint64_t id = std::stoull(group.name + title.name, nullptr, 16);
+            std::string path;
+            std::vector<uint8_t> metadata;
+            if (!fs.FindTitleContent(id, path, error) || !fs.ReadFile(path, metadata, error, 0x240) || metadata.size() < 0x240) {
+                error.clear(); continue;
+            }
+            const auto word = [&](unsigned offset) {
+                return uint32_t(metadata[offset]) | (uint32_t(metadata[offset + 1]) << 8) |
+                    (uint32_t(metadata[offset + 2]) << 16) | (uint32_t(metadata[offset + 3]) << 24);
+            };
+            if ((uint64_t(word(0x234)) << 32 | word(0x230)) != id) continue;
+            const bool same_maker = header.maker_code.size() == 2 && metadata[0x10] == static_cast<uint8_t>(header.maker_code[0]) &&
+                metadata[0x11] == static_cast<uint8_t>(header.maker_code[1]);
+            const bool jump = (metadata[0x1D] & 1) || id == header.title_id;
+            if (!same_maker && !jump) continue;
+            const auto flag = [&](uint32_t address, bool value) {
+                if (value) cpu.Write8(address + title_count / 8, cpu.Read8(address + title_count / 8) | (1u << (title_count & 7)));
+            };
+            flag(0x02FFD810, same_maker && word(0x238));
+            flag(0x02FFD820, same_maker && word(0x23C));
+            flag(0x02FFD830, jump);
+            flag(0x02FFD840, same_maker);
+            for (unsigned i = 0; i < 8; ++i) cpu.Write8(0x02FFD850u + title_count * 8 + i, static_cast<uint8_t>(id >> (i * 8)));
+            ++title_count;
+        }
+    }
+    cpu.Write8(0x02FFD800u, static_cast<uint8_t>(title_count));
     // Firmware MAC and channel mask; settings themselves were copied by the shared loader.
     const auto& firmware = bus_.firmware_image();
     if (firmware.size() >= 0x3E) put(0x02FFFCF4u, firmware.data() + 0x36, 8);
@@ -726,6 +809,22 @@ bool Core::DirectBootTwlTitle(std::string& error) {
         for (size_t i = 0; i < 0x400u; ++i) {
             bus_.arm9().Write8(0x01FFC400u + static_cast<uint32_t>(i), bios9[0x87F4u + i]);
         }
+    }
+    // Remaining boot-ROM tables are copied from the user's BIOS images, never
+    // embedded in the emulator. They are used by the title's filesystem services.
+    const auto copy_bios9 = [&](size_t source, uint32_t destination, size_t length) {
+        if (source + length <= bios9.size()) {
+            for (size_t i = 0; i < length; ++i) bus_.arm9().Write8(destination + static_cast<uint32_t>(i), bios9[source + i]);
+        }
+    };
+    copy_bios9(0x9920, 0x01FFC800, 0x80);
+    copy_bios9(0x99A0, 0x01FFC894, 0x1048);
+    copy_bios9(0xA9E8, 0x01FFD8DC, 0x1048);
+    const auto& bios7 = bus_.bios7_image();
+    if (bios7.size() >= 0x8318) put(0x0380F010, bios7.data() + 0x8308, 16);
+    for (const auto& table : {std::array<uint32_t, 3>{0x8188, 0x0380C400, 0x200},
+        {0xB5D8, 0x0380C600, 0x40}, {0xC6D0, 0x0380C654, 0x1048}, {0xD718, 0x0380D69C, 0x1048}}) {
+        if (size_t(table[0]) + table[2] <= bios7.size()) put(table[1], bios7.data() + table[0], table[2]);
     }
     // GBATEK "DSi SD/MMC Device List": header[1D4h] points to the 400h-byte ARM7 Device List;
     // offset 3C0h (64 bytes) holds the booted title's AppFileName ("nand:/title/.../000000xx.app")
@@ -748,9 +847,6 @@ bool Core::DirectBootTwlTitle(std::string& error) {
     cpu.Write16(0x02FFD7F8u, 0x100); cpu.Write16(0x02FFD7FAu, 0x40E0);
     cpu.Write16(0x02FFD7FEu, 1); // internal eMMC port
     bus_.io().PrepareDsiNandDirectBoot(); // keep the real controller consistent with the RAM boot handle
-    // Host filesystem traffic is reported separately from guest TMIO transfers.
-    std::cout << "[inds] TWLN direct title=0x" << std::hex << header.title_id << std::dec
-              << " path=" << nand_title_boot_->path << " host FAT16 sectors read=" << fs.sectors_read() << "\n";
     return true;
 }
 
