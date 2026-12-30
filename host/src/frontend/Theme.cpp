@@ -156,57 +156,44 @@ float CartridgeAspect(CartridgeKind kind) {
 namespace {
 
 struct CartPalette {
-    ImU32 stroke;
-    ImU32 fill;
-    ImU32 label_fill;
+    ImU32 shell;
+    ImU32 label;
     ImU32 detail;
 };
 
 CartPalette GetCartPalette(CartridgeKind kind, bool light, bool muted) {
     if (muted) {
-        const ImVec4 grey = ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled);
-        return {
-            ImGui::ColorConvertFloat4ToU32(ImVec4(grey.x, grey.y, grey.z, light ? 0.58f : 0.55f)),
-            ImGui::ColorConvertFloat4ToU32(ImVec4(grey.x, grey.y, grey.z, light ? 0.14f : 0.12f)),
-            ImGui::ColorConvertFloat4ToU32(ImVec4(grey.x, grey.y, grey.z, light ? 0.08f : 0.09f)),
-            ImGui::ColorConvertFloat4ToU32(ImVec4(grey.x, grey.y, grey.z, 0.35f)),
-        };
-    }
-    // Soft dusty tones pulled directly from assets/branding/crystalarm-icon.svg (matte fill + calm slate outline, no neon glow).
-    if (light) {
-        uint32_t line = 0x7A8190u;
-        uint32_t shell = 0xD6DAE2u;
-        uint32_t label = 0xF2F4F7u;
-        switch (kind) {
-            case CartridgeKind::Gb:  line = 0x7A8190u; shell = 0xD6DAE2u; label = 0xF2F4F7u; break;
-            case CartridgeKind::Gbc: line = 0x787B9Cu; shell = 0xCBC7E2u; label = 0xF3F1F8u; break;
-            case CartridgeKind::Gba: line = 0x8D7A89u; shell = 0xDDBACFu; label = 0xF5EDF4u; break;
-            case CartridgeKind::Ds:  line = 0x6E8986u; shell = 0xBEDDD4u; label = 0xF1F6F4u; break;
-            case CartridgeKind::Dsi: line = 0x6F829Bu; shell = 0xC2D5EAu; label = 0xF2F6FAu; break;
+        if (light) {
+            return {
+                ImGui::ColorConvertFloat4ToU32(Rgb(0xD2D6DEu)),
+                ImGui::ColorConvertFloat4ToU32(Rgb(0xEAEDF2u)),
+                ImGui::ColorConvertFloat4ToU32(Rgb(0xB8BDC8u)),
+            };
         }
         return {
-            ImGui::ColorConvertFloat4ToU32(Rgb(line, 0.78f)),
-            ImGui::ColorConvertFloat4ToU32(Rgb(shell, 0.78f)),
-            ImGui::ColorConvertFloat4ToU32(Rgb(label, 0.88f)),
-            ImGui::ColorConvertFloat4ToU32(Rgb(line, 0.45f)),
+            ImGui::ColorConvertFloat4ToU32(Rgb(0x4A4E58u)),
+            ImGui::ColorConvertFloat4ToU32(Rgb(0x636874u)),
+            ImGui::ColorConvertFloat4ToU32(Rgb(0x393C44u)),
         };
     }
-    uint32_t line = 0x8D93A0u;
-    uint32_t shell = 0x8D93A0u;
-    uint32_t label = 0xC8CDD6u;
-    switch (kind) {
-        case CartridgeKind::Gb:  line = 0x8D93A0u; shell = 0x8D93A0u; label = 0xC8CDD6u; break;
-        case CartridgeKind::Gbc: line = 0x958FA8u; shell = 0x9E93B8u; label = 0xCFC7DEu; break;
-        case CartridgeKind::Gba: line = 0xA68D9Cu; shell = 0xBD9AB0u; label = 0xDECBD7u; break;
-        case CartridgeKind::Ds:  line = 0x85A39Cu; shell = 0x97B9B1u; label = 0xC8DDD8u; break;
-        case CartridgeKind::Dsi: line = 0x889BB0u; shell = 0x9BB0C9u; label = 0xCBD7E6u; break;
+    // Flat soft pastel fills (no outlines) harmonized with assets/branding/crystalarm-icon.svg.
+    if (light) {
+        switch (kind) {
+            case CartridgeKind::Gb:  return {ImGui::ColorConvertFloat4ToU32(Rgb(0xC6CCD8u)), ImGui::ColorConvertFloat4ToU32(Rgb(0xEEF0F5u)), ImGui::ColorConvertFloat4ToU32(Rgb(0xA4ACBCu))};
+            case CartridgeKind::Gbc: return {ImGui::ColorConvertFloat4ToU32(Rgb(0xCFC4ECu)), ImGui::ColorConvertFloat4ToU32(Rgb(0xF1ECFBu)), ImGui::ColorConvertFloat4ToU32(Rgb(0xAEA0D4u))};
+            case CartridgeKind::Gba: return {ImGui::ColorConvertFloat4ToU32(Rgb(0xE3C1D4u)), ImGui::ColorConvertFloat4ToU32(Rgb(0xF7EFF4u)), ImGui::ColorConvertFloat4ToU32(Rgb(0xC59EB5u))};
+            case CartridgeKind::Ds:  return {ImGui::ColorConvertFloat4ToU32(Rgb(0xBFE0D6u)), ImGui::ColorConvertFloat4ToU32(Rgb(0xEFF7F4u)), ImGui::ColorConvertFloat4ToU32(Rgb(0x96C2B5u))};
+            case CartridgeKind::Dsi: return {ImGui::ColorConvertFloat4ToU32(Rgb(0xBFD3EAu)), ImGui::ColorConvertFloat4ToU32(Rgb(0xEFF4FAu)), ImGui::ColorConvertFloat4ToU32(Rgb(0x96B1D1u))};
+        }
     }
-    return {
-        ImGui::ColorConvertFloat4ToU32(Rgb(line, 0.72f)),
-        ImGui::ColorConvertFloat4ToU32(Rgb(shell, 0.24f)),
-        ImGui::ColorConvertFloat4ToU32(Rgb(label, 0.19f)),
-        ImGui::ColorConvertFloat4ToU32(Rgb(line, 0.42f)),
-    };
+    switch (kind) {
+        case CartridgeKind::Gb:  return {ImGui::ColorConvertFloat4ToU32(Rgb(0xBAC2D1u)), ImGui::ColorConvertFloat4ToU32(Rgb(0xE4E8F0u)), ImGui::ColorConvertFloat4ToU32(Rgb(0x969FB2u))};
+        case CartridgeKind::Gbc: return {ImGui::ColorConvertFloat4ToU32(Rgb(0xC6BBE6u)), ImGui::ColorConvertFloat4ToU32(Rgb(0xEBE6F7u)), ImGui::ColorConvertFloat4ToU32(Rgb(0xA194C8u))};
+        case CartridgeKind::Gba: return {ImGui::ColorConvertFloat4ToU32(Rgb(0xDFBBD0u)), ImGui::ColorConvertFloat4ToU32(Rgb(0xF4EBF0u)), ImGui::ColorConvertFloat4ToU32(Rgb(0xBE96AEu))};
+        case CartridgeKind::Ds:  return {ImGui::ColorConvertFloat4ToU32(Rgb(0xB7DCD1u)), ImGui::ColorConvertFloat4ToU32(Rgb(0xEAF4F1u)), ImGui::ColorConvertFloat4ToU32(Rgb(0x8EBAB0u))};
+        case CartridgeKind::Dsi: return {ImGui::ColorConvertFloat4ToU32(Rgb(0xB6CDE6u)), ImGui::ColorConvertFloat4ToU32(Rgb(0xEAF0F8u)), ImGui::ColorConvertFloat4ToU32(Rgb(0x8EA9C9u))};
+    }
+    return {ImGui::ColorConvertFloat4ToU32(Rgb(0xDFBBD0u)), ImGui::ColorConvertFloat4ToU32(Rgb(0xF4EBF0u)), ImGui::ColorConvertFloat4ToU32(Rgb(0xBE96AEu))};
 }
 
 } // namespace
@@ -218,137 +205,95 @@ void DrawCartridgeIcon(ImDrawList* draw, CartridgeKind kind, ImVec2 center, floa
     }
     const CartPalette pal = GetCartPalette(kind, light, muted);
     const float w = height * CartridgeAspect(kind);
-    const float x0 = std::floor(center.x - 0.5f * w) + 0.5f;
-    const float y0 = std::floor(center.y - 0.5f * height) + 0.5f;
+    const float x0 = std::floor(center.x - 0.5f * w);
+    const float y0 = std::floor(center.y - 0.5f * height);
     const float x1 = x0 + std::round(w);
     const float y1 = y0 + std::round(height);
     const float bw = x1 - x0;
     const float bh = y1 - y0;
-    const float stroke = std::clamp(bh * 0.068f, 1.15f, 1.9f);
+    const float bar_h = std::max(1.2f, bh * 0.06f);
+    const float corner = std::clamp(bh * 0.08f, 1.5f, 3.5f);
     const bool detailed = bh >= 20.0f;
 
     const auto pt = [&](float nx, float ny) { return ImVec2(x0 + nx * bw, y0 + ny * bh); };
 
     if (kind == CartridgeKind::Gb) {
-        // Tall upright DMG cart with top-right power-switch notch and subtle grip lines.
-        const std::array<ImVec2, 6> body = {
-            pt(0.06f, 0.04f),
-            pt(0.76f, 0.04f),
-            pt(0.76f, 0.18f),
-            pt(0.94f, 0.18f),
-            pt(0.94f, 0.96f),
-            pt(0.06f, 0.96f),
-        };
-        // Fill with two non-overlapping rects so we never rely on concave polygon triangulation.
-        draw->AddRectFilled(pt(0.06f, 0.04f), pt(0.76f, 0.18f), pal.fill);
-        draw->AddRectFilled(pt(0.06f, 0.18f), pt(0.94f, 0.96f), pal.fill);
-        draw->AddPolyline(body.data(), static_cast<int>(body.size()), pal.stroke, ImDrawFlags_Closed, stroke);
+        // Tall upright DMG cart: flat pastel shell with top-right notch, soft grip grooves, cream label.
+        draw->AddRectFilled(pt(0.06f, 0.04f), pt(0.76f, 0.24f), pal.shell, corner, ImDrawFlags_RoundCornersTop);
+        draw->AddRectFilled(pt(0.06f, 0.18f), pt(0.94f, 0.96f), pal.shell, corner, ImDrawFlags_RoundCornersBottom | ImDrawFlags_RoundCornersTopRight);
 
-        // Top grip lines and rectangular label recess.
-        draw->AddLine(pt(0.16f, 0.14f), pt(0.66f, 0.14f), pal.detail, std::max(1.0f, stroke * 0.75f));
+        draw->AddRectFilled(pt(0.16f, 0.12f), ImVec2(pt(0.66f, 0.12f).x, pt(0.12f, 0.12f).y + bar_h), pal.detail, bar_h * 0.5f);
         if (detailed) {
-            draw->AddLine(pt(0.16f, 0.22f), pt(0.66f, 0.22f), pal.detail, std::max(1.0f, stroke * 0.75f));
+            draw->AddRectFilled(pt(0.16f, 0.21f), ImVec2(pt(0.66f, 0.21f).x, pt(0.21f, 0.21f).y + bar_h), pal.detail, bar_h * 0.5f);
         }
-        const ImVec2 l0 = pt(0.20f, 0.34f);
-        const ImVec2 l1 = pt(0.80f, 0.76f);
-        const float lr = std::max(1.0f, bh * 0.04f);
-        draw->AddRectFilled(l0, l1, pal.label_fill, lr);
-        draw->AddRect(l0, l1, pal.detail, lr, 0, std::max(1.0f, stroke * 0.75f));
+        draw->AddRectFilled(pt(0.19f, 0.34f), pt(0.81f, 0.77f), pal.label, std::max(1.2f, bh * 0.06f));
         if (detailed) {
-            const std::array<ImVec2, 3> arrow = {pt(0.43f, 0.84f), pt(0.57f, 0.84f), pt(0.50f, 0.91f)};
+            const std::array<ImVec2, 3> arrow = {pt(0.42f, 0.84f), pt(0.58f, 0.84f), pt(0.50f, 0.91f)};
             draw->AddConvexPolyFilled(arrow.data(), 3, pal.detail);
         }
         return;
     }
 
     if (kind == CartridgeKind::Gbc) {
-        // Tall GBC cart with the signature curved top arch (no corner notch) and rounded label.
-        const std::array<ImVec2, 9> body = {
-            pt(0.06f, 0.18f),
-            pt(0.16f, 0.08f),
-            pt(0.36f, 0.03f),
-            pt(0.64f, 0.03f),
-            pt(0.84f, 0.08f),
-            pt(0.94f, 0.18f),
-            pt(0.94f, 0.96f),
-            pt(0.06f, 0.96f),
-            pt(0.06f, 0.18f),
+        // Tall GBC cart: smooth curved top arch, recessed pill emblem, soft rounded label.
+        const std::array<ImVec2, 11> body = {
+            pt(0.06f, 0.20f),
+            pt(0.11f, 0.12f),
+            pt(0.21f, 0.06f),
+            pt(0.35f, 0.03f),
+            pt(0.50f, 0.02f),
+            pt(0.65f, 0.03f),
+            pt(0.79f, 0.06f),
+            pt(0.89f, 0.12f),
+            pt(0.94f, 0.20f),
+            pt(0.94f, 0.94f),
+            pt(0.06f, 0.94f),
         };
-        draw->AddConvexPolyFilled(body.data(), 8, pal.fill);
-        draw->AddPolyline(body.data(), 8, pal.stroke, ImDrawFlags_Closed, stroke);
+        draw->AddConvexPolyFilled(body.data(), static_cast<int>(body.size()), pal.shell);
+        draw->AddRectFilled(pt(0.06f, 0.78f), pt(0.94f, 0.96f), pal.shell, corner, ImDrawFlags_RoundCornersBottom);
 
-        // Top oval emblem band.
         const float rx = bw * 0.24f;
-        const float ry = std::max(1.2f, bh * 0.055f);
-        const ImVec2 oval = pt(0.50f, 0.17f);
-        draw->AddRect(ImVec2(oval.x - rx, oval.y - ry), ImVec2(oval.x + rx, oval.y + ry), pal.detail, ry, 0, std::max(1.0f, stroke * 0.75f));
+        const float ry = std::max(1.4f, bh * 0.055f);
+        const ImVec2 oval = pt(0.50f, 0.18f);
+        draw->AddRectFilled(ImVec2(oval.x - rx, oval.y - ry), ImVec2(oval.x + rx, oval.y + ry), pal.detail, ry);
 
-        const ImVec2 l0 = pt(0.20f, 0.34f);
-        const ImVec2 l1 = pt(0.80f, 0.77f);
-        const float lr = std::max(1.5f, bh * 0.06f);
-        draw->AddRectFilled(l0, l1, pal.label_fill, lr);
-        draw->AddRect(l0, l1, pal.detail, lr, 0, std::max(1.0f, stroke * 0.75f));
+        draw->AddRectFilled(pt(0.19f, 0.34f), pt(0.81f, 0.78f), pal.label, std::max(1.6f, bh * 0.08f));
         if (detailed) {
-            draw->AddLine(pt(0.28f, 0.87f), pt(0.72f, 0.87f), pal.detail, std::max(1.0f, stroke * 0.75f));
+            draw->AddRectFilled(pt(0.30f, 0.86f), ImVec2(pt(0.70f, 0.86f).x, pt(0.86f, 0.86f).y + bar_h), pal.detail, bar_h * 0.5f);
         }
         return;
     }
 
     if (kind == CartridgeKind::Gba) {
-        // Wide low-profile GBA cart with flared upper shoulders / ears.
-        const std::array<ImVec2, 10> body = {
-            pt(0.03f, 0.10f),
-            pt(0.14f, 0.05f),
-            pt(0.86f, 0.05f),
-            pt(0.97f, 0.10f),
-            pt(0.97f, 0.32f),
-            pt(0.91f, 0.34f),
-            pt(0.91f, 0.95f),
-            pt(0.09f, 0.95f),
-            pt(0.09f, 0.34f),
-            pt(0.03f, 0.32f),
-        };
-        // Fill with two convex bands (flared shoulders + lower body).
+        // Wide low-profile GBA cart: flared top shoulders, soft grip bar, horizontal label.
         const std::array<ImVec2, 6> top_band = {
-            pt(0.03f, 0.10f), pt(0.14f, 0.05f), pt(0.86f, 0.05f),
-            pt(0.97f, 0.10f), pt(0.97f, 0.32f), pt(0.03f, 0.32f),
+            pt(0.03f, 0.11f), pt(0.13f, 0.05f), pt(0.87f, 0.05f),
+            pt(0.97f, 0.11f), pt(0.97f, 0.33f), pt(0.03f, 0.33f),
         };
-        draw->AddConvexPolyFilled(top_band.data(), static_cast<int>(top_band.size()), pal.fill);
-        draw->AddRectFilled(pt(0.09f, 0.32f), pt(0.91f, 0.95f), pal.fill);
-        draw->AddPolyline(body.data(), static_cast<int>(body.size()), pal.stroke, ImDrawFlags_Closed, stroke);
+        draw->AddConvexPolyFilled(top_band.data(), static_cast<int>(top_band.size()), pal.shell);
+        draw->AddRectFilled(pt(0.09f, 0.28f), pt(0.91f, 0.95f), pal.shell, corner, ImDrawFlags_RoundCornersBottom);
 
-        // Top curved grip crease and wide horizontal label recess.
-        draw->AddLine(pt(0.24f, 0.18f), pt(0.76f, 0.18f), pal.detail, std::max(1.0f, stroke * 0.75f));
-        const ImVec2 l0 = pt(0.19f, 0.33f);
-        const ImVec2 l1 = pt(0.81f, 0.79f);
-        const float lr = std::max(1.0f, bh * 0.05f);
-        draw->AddRectFilled(l0, l1, pal.label_fill, lr);
-        draw->AddRect(l0, l1, pal.detail, lr, 0, std::max(1.0f, stroke * 0.75f));
+        draw->AddRectFilled(pt(0.24f, 0.15f), ImVec2(pt(0.76f, 0.15f).x, pt(0.15f, 0.15f).y + bar_h), pal.detail, bar_h * 0.5f);
+        draw->AddRectFilled(pt(0.18f, 0.32f), pt(0.82f, 0.80f), pal.label, std::max(1.3f, bh * 0.07f));
         if (detailed) {
-            const std::array<ImVec2, 3> arrow = {pt(0.45f, 0.85f), pt(0.55f, 0.85f), pt(0.50f, 0.91f)};
+            const std::array<ImVec2, 3> arrow = {pt(0.44f, 0.85f), pt(0.56f, 0.85f), pt(0.50f, 0.91f)};
             draw->AddConvexPolyFilled(arrow.data(), 3, pal.detail);
         }
         return;
     }
 
-    // DS & DSi: compact square Game Card with signature 45-degree bottom-right corner notch.
+    // DS & DSi: compact square Game Card with signature 45-degree bottom-right notch.
     const std::array<ImVec2, 5> body = {
         pt(0.06f, 0.05f),
         pt(0.94f, 0.05f),
-        pt(0.94f, 0.76f),
-        pt(0.75f, 0.95f),
+        pt(0.94f, 0.75f),
+        pt(0.74f, 0.95f),
         pt(0.06f, 0.95f),
     };
-    draw->AddConvexPolyFilled(body.data(), static_cast<int>(body.size()), pal.fill);
-    draw->AddPolyline(body.data(), static_cast<int>(body.size()), pal.stroke, ImDrawFlags_Closed, stroke);
+    draw->AddConvexPolyFilled(body.data(), static_cast<int>(body.size()), pal.shell);
 
-    // Thin top lip + clean card sticker.
-    draw->AddLine(pt(0.16f, 0.15f), pt(0.84f, 0.15f), pal.detail, std::max(1.0f, stroke * 0.75f));
-    const ImVec2 l0 = pt(0.18f, 0.25f);
-    const ImVec2 l1 = pt(0.82f, 0.75f);
-    const float lr = std::max(1.0f, bh * 0.05f);
-    draw->AddRectFilled(l0, l1, pal.label_fill, lr);
-    draw->AddRect(l0, l1, pal.detail, lr, 0, std::max(1.0f, stroke * 0.75f));
+    draw->AddRectFilled(pt(0.16f, 0.13f), ImVec2(pt(0.84f, 0.13f).x, pt(0.13f, 0.13f).y + bar_h), pal.detail, bar_h * 0.5f);
+    draw->AddRectFilled(pt(0.17f, 0.25f), pt(0.83f, 0.76f), pal.label, std::max(1.3f, bh * 0.07f));
     if (kind == CartridgeKind::Dsi) {
         const float r = std::max(2.0f, bh * 0.10f);
         const ImVec2 mark = pt(0.67f, 0.41f);
@@ -356,7 +301,7 @@ void DrawCartridgeIcon(ImDrawList* draw, CartridgeKind kind, ImVec2 center, floa
             ImVec2(mark.x, mark.y - r), ImVec2(mark.x + r * 0.75f, mark.y),
             ImVec2(mark.x, mark.y + r), ImVec2(mark.x - r * 0.75f, mark.y),
         };
-        draw->AddConvexPolyFilled(diamond.data(), 4, pal.stroke);
+        draw->AddConvexPolyFilled(diamond.data(), 4, pal.detail);
     }
     if (detailed) {
         const std::array<ImVec2, 3> arrow = {pt(0.38f, 0.83f), pt(0.50f, 0.83f), pt(0.44f, 0.90f)};
