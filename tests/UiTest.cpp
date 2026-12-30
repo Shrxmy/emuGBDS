@@ -371,7 +371,7 @@ void StartPageLook(const fs::path& gba) {
     resize(720, 526);
     ui.Shot("start-first-run");
     for (const char* name : {"Moonlit Garden.nds", "Tiny Harbor.gba", "Clockwork Kingdom - The Long Winter (Europe) (En,Fr,De,Es,It).nds",
-             "Puzzle Parade.gba", "Star Courier.nds", "Paper Lanterns.gba", "Rainy Day Racers.gba"}) {
+             "Pocket Trail.gb", "Star Courier.nds", "Prism Isle.gbc", "Rainy Day Racers.gba"}) {
         ui.app.settings_.AddRecentRom((gba.parent_path() / name).u8string());
     }
     ui.app.settings_.AddRecentRom(gba.u8string());

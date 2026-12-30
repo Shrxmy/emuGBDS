@@ -1,11 +1,11 @@
 #pragma once
 
-// Colours and pixel pictures shared by the app's pages.
+// Colours and minimal vector cartridge marks shared by the app's pages.
 
 #include "imgui.h"
 
-#include <array>
 #include <cstdint>
+#include <string_view>
 
 namespace emugbds::frontend {
 
@@ -29,16 +29,18 @@ struct StartColors {
 };
 StartColors GetStartColors(bool light);
 
-// Pixel pictures: '#' is the main colour, 'o' the second one.
-using PixelArt = std::array<const char*, 9>; // rows; null after the last
-constexpr PixelArt kGbaCartridge = {"#############", "#############", "##ooooooooo##", "##ooooooooo##", "##ooooooooo##",
-    "#############", " ########### ", " ##o#o#o#o## "};
-constexpr PixelArt kDsCard = {"######## ", "#########", "#ooooooo#", "#ooooooo#", "#ooooooo#", "#########", "##o#o#o##", "#########"};
-constexpr PixelArt kSparkle = {"  #  ", "  #  ", "##o##", "  #  ", "  #  "};
-constexpr PixelArt kSmallSparkle = {" # ", "#o#", " # "};
+enum class CartridgeKind { Gb, Gbc, Gba, Ds, Dsi };
 
-float PixelWidth(const PixelArt& art);
-float PixelHeight(const PixelArt& art);
-void DrawPixels(ImDrawList* draw, const PixelArt& art, ImVec2 at, float pixel, const ImVec4& main, const ImVec4& second);
+CartridgeKind CartridgeKindForExtension(std::string_view extension);
+const char* CartridgeLabel(CartridgeKind kind);
+
+// Width-to-height ratio of a cartridge silhouette, for layout spacing.
+float CartridgeAspect(CartridgeKind kind);
+
+// Minimal line-and-tint vector cartridge centred at `center`, scaled to `height` pixels.
+void DrawCartridgeIcon(ImDrawList* draw, CartridgeKind kind, ImVec2 center, float height, bool light, bool muted = false);
+
+// Small 4-point vector diamond accent (used for subtle hover feedback without glow).
+void DrawCrystalDiamond(ImDrawList* draw, ImVec2 center, float radius, const ImVec4& color);
 
 } // namespace emugbds::frontend

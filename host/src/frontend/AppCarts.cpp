@@ -123,19 +123,19 @@ void App::DrawCart(int slot) {
     const size_t index = slot == 1 ? 0u : 1u;
     const std::optional<std::filesystem::path>& rom = carts_[index];
     const CartView& view = cart_views_[index];
-    const StartColors colors = GetStartColors(light_);
-    const ImVec4 grey = ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled);
-    const PixelArt& art = slot == 1 ? kDsCard : kGbaCartridge;
+    const CartridgeKind kind = slot == 1 ? CartridgeKind::Ds : CartridgeKind::Gba;
     const float em = ImGui::GetFontSize();
-    const float pixel = std::max(2.0f, std::floor(em / 3.0f));
+    const float box_h = 2.6f * em;
+    const float box_w = box_h * CartridgeAspect(CartridgeKind::Gba); // match width so both columns align
+    const float icon_h = kind == CartridgeKind::Gba ? box_h * 0.84f : box_h * 0.96f;
 
     ImGui::PushID(slot);
     ImGui::AlignTextToFramePadding(); // or the table moves the second column down to the first one's buttons
     ImGui::TextDisabled(slot == 1 ? "Slot-1: DS card" : "Slot-2: GBA cartridge");
     const ImVec2 at = ImGui::GetCursorScreenPos();
-    DrawPixels(ImGui::GetWindowDrawList(), art, ImVec2(at.x, at.y + 0.2f * em), pixel,
-        !rom || !view.error.empty() ? grey : slot == 1 ? colors.cyan : colors.lavender, !rom || !view.error.empty() ? grey : colors.rose);
-    ImGui::Dummy(ImVec2(pixel * PixelWidth(kGbaCartridge), pixel * PixelHeight(kGbaCartridge) + 0.4f * em)); // the wider one, so both texts line up
+    DrawCartridgeIcon(ImGui::GetWindowDrawList(), kind, ImVec2(at.x + 0.5f * box_w, at.y + 0.2f * em + 0.5f * box_h),
+        icon_h, light_, !rom || !view.error.empty());
+    ImGui::Dummy(ImVec2(box_w, box_h + 0.4f * em));
     ImGui::SameLine();
     ImGui::BeginGroup();
     ImGui::PushTextWrapPos(0.0f);

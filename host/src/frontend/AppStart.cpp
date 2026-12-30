@@ -21,20 +21,33 @@ const char* Greeting(size_t pick) {
     return now[pick % now.size()];
 }
 
-// Sparkles and two cartridges on either side of the logo, `middle` being its centre.
-void DrawStartDecorations(ImDrawList* draw, ImVec2 middle, float em, float pixel, const StartColors& colors) {
-    const auto put = [&](const PixelArt& art, float x, float y, float size, const ImVec4& main, const ImVec4& second) {
-        DrawPixels(draw, art, ImVec2(middle.x + x * em - 0.5f * size * PixelWidth(art), middle.y + y * em - 0.5f * size * PixelHeight(art)),
-            size, main, second);
+// Quiet 4-generation cartridge lineup below the icon: GB, GBC, GBA, DS in minimal line-and-tint style.
+void DrawPlatformLineup(float width, float em, bool light) {
+    static constexpr std::array<CartridgeKind, 4> kOrder = {
+        CartridgeKind::Gb, CartridgeKind::Gbc, CartridgeKind::Gba, CartridgeKind::Ds,
     };
-    put(kGbaCartridge, -8.6f, 0.5f, 2.0f * pixel, colors.lavender, colors.rose);
-    put(kDsCard, 8.6f, 0.4f, 2.0f * pixel, colors.cyan, colors.lavender);
-    put(kSparkle, -5.4f, -1.4f, pixel, colors.cyan, colors.cyan);
-    put(kSmallSparkle, -11.4f, -1.3f, pixel, colors.rose, colors.rose);
-    put(kSmallSparkle, -5.9f, 2.2f, pixel, colors.rose, colors.rose);
-    put(kSparkle, 5.6f, 1.9f, pixel, colors.rose, colors.rose);
-    put(kSmallSparkle, 5.3f, -1.7f, pixel, colors.lavender, colors.lavender);
-    put(kSparkle, 11.2f, -1.2f, pixel, colors.lavender, colors.lavender);
+    const float slot_gap = 4.2f * em;
+    const float row_w = slot_gap * static_cast<float>(kOrder.size());
+    const float cart_h = 1.45f * em;
+    const float label_h = em;
+    const float block_h = cart_h + 0.35f * em + label_h;
+    ImGui::SetCursorPosX(std::max(0.0f, (width - row_w) * 0.5f));
+    const ImVec2 origin = ImGui::GetCursorScreenPos();
+    ImGui::Dummy(ImVec2(row_w, block_h));
+
+    ImDrawList* draw = ImGui::GetWindowDrawList();
+    const ImU32 label_col = ImGui::GetColorU32(ImGuiCol_TextDisabled);
+    const float base_y = origin.y + cart_h;
+    for (size_t i = 0; i < kOrder.size(); ++i) {
+        const CartridgeKind kind = kOrder[i];
+        const float cx = origin.x + (static_cast<float>(i) + 0.5f) * slot_gap;
+        // Scale GBA slightly shorter so its wider landscape shell matches the visual weight of upright carts.
+        const float h = kind == CartridgeKind::Gba ? cart_h * 0.80f : cart_h;
+        DrawCartridgeIcon(draw, kind, ImVec2(cx, base_y - 0.5f * h), h, light);
+        const char* label = CartridgeLabel(kind);
+        const ImVec2 text_size = ImGui::CalcTextSize(label);
+        draw->AddText(ImVec2(std::floor(cx - 0.5f * text_size.x), std::floor(base_y + 0.25f * em)), label_col, label);
+    }
 }
 
 float RecentRowHeight() { return 1.7f * ImGui::GetFontSize(); }
@@ -66,18 +79,13 @@ void App::DrawStartPage() {
     const float row = RecentRowHeight() + spacing.y;
     const int rows = width >= 26.0f * em ? (count + 1) / 2 : count;
     const float list = count > 0 ? 2.0f * em + static_cast<float>(rows) * row : 0.0f;
-    const float title = title_font_ ? title_font_->FontSize : em;
-    const float rest = title + 5.6f * em + 5.0f * spacing.y; // the name, greeting, button and hint
+    const bool show_lineup = area.x >= 20.0f * em && area.y >= 19.0f * em;
+    const float lineup_h = show_lineup ? 3.2f * em + spacing.y : 0.0f;
+    const float rest = 5.4f * em + 4.0f * spacing.y; // greeting, Open ROM button and drop hint
     // The logo gives way first when the window is small.
-    const float logo = logo_ != 0u ? std::clamp(area.y - rest - list - 2.0f * em, 2.8f * em, 6.5f * em) : 0.0f;
-    const float height = logo + rest + list;
+    const float logo = logo_ != 0u ? std::clamp(area.y - lineup_h - rest - list - 2.0f * em, 2.4f * em, 5.6f * em) : 0.0f;
+    const float height = logo + lineup_h + rest + list;
     const float y = std::max(0.4f * em, (area.y - height) * 0.42f);
-
-    if (area.x > 30.0f * em) {
-        const float pixel = std::max(1.0f, std::floor(em / 8.0f));
-        const ImVec2 middle(origin.x + area.x * 0.5f, origin.y + y + logo * 0.5f);
-        DrawStartDecorations(ImGui::GetWindowDrawList(), middle, em, pixel, colors);
-    }
 
     ImGui::SetCursorPos(ImVec2((area.x - width) * 0.5f, y));
     // The rest of the area, so a long list scrolls in a small window.
@@ -97,10 +105,11 @@ void App::DrawStartPage() {
         logo_hovered_ = hovered;
         DrawSparkles(ImVec2(at.x + logo * 0.5f, at.y + logo * 0.5f), logo);
     }
-    ImGui::PushFont(title_font_);
-    centered(ImGui::CalcTextSize("emuGBDS").x);
-    ImGui::TextUnformatted("emuGBDS");
-    ImGui::PopFont();
+    if (show_lineup) {
+        ImGui::Dummy(ImVec2(0.0f, 0.35f * em));
+        DrawPlatformLineup(width, em, light_);
+        ImGui::Dummy(ImVec2(0.0f, 0.25f * em));
+    }
     const char* greeting = Greeting(greeting_);
     centered(ImGui::CalcTextSize(greeting).x);
     ImGui::TextDisabled("%s", greeting);
@@ -146,7 +155,7 @@ void App::DrawStartPage() {
 }
 
 
-// The pointer reaching the logo sets off one short twinkle, inside the time the window is awake anyway.
+// Subtle vector twinkle when the pointer reaches the logo, inside the time the window is awake anyway.
 void App::DrawSparkles(const ImVec2& middle, float size) {
     constexpr double kSeconds = 0.6;
     const double age = SecondsSince(sparkle_time_);
@@ -155,13 +164,13 @@ void App::DrawSparkles(const ImVec2& middle, float size) {
     }
     const StartColors colors = GetStartColors(light_);
     const float swell = static_cast<float>(std::sin(age / kSeconds * 3.14159265));
-    static constexpr std::array<ImVec2, 5> kPlaces = {{{-0.55f, -0.38f}, {0.5f, -0.5f}, {0.62f, 0.2f}, {-0.6f, 0.3f}, {0.05f, -0.66f}}};
+    static constexpr std::array<ImVec2, 3> kPlaces = {{{-0.52f, -0.34f}, {0.50f, -0.44f}, {0.56f, 0.24f}}};
     for (size_t i = 0; i < kPlaces.size(); ++i) {
-        ImVec4 color = i % 3u == 0u ? colors.cyan : i % 3u == 1u ? colors.rose : colors.lavender;
-        color.w = swell;
-        const float pixel = std::max(1.0f, std::floor(size / 48.0f));
-        DrawPixels(ImGui::GetWindowDrawList(), i % 2u == 0u ? kSparkle : kSmallSparkle,
-            ImVec2(middle.x + kPlaces[i].x * size, middle.y + kPlaces[i].y * size - swell * 2.0f * pixel), pixel, color, color);
+        ImVec4 color = i == 0u ? colors.cyan : i == 1u ? colors.rose : colors.lavender;
+        color.w = swell * 0.85f;
+        const float radius = std::max(2.5f, size * (i == 1u ? 0.055f : 0.07f));
+        DrawCrystalDiamond(ImGui::GetWindowDrawList(),
+            ImVec2(middle.x + kPlaces[i].x * size, middle.y + kPlaces[i].y * size - swell * 2.5f), radius, color);
     }
     awake_until_ = std::max(awake_until_, sparkle_time_ + std::chrono::milliseconds(650));
 }
@@ -181,7 +190,6 @@ void App::RefreshRecents() {
 
 
 void App::DrawRecentGames(float width) {
-    const StartColors colors = GetStartColors(light_);
     const float em = ImGui::GetFontSize();
     const float gap = ImGui::GetStyle().ItemSpacing.x;
     const float row = RecentRowHeight();
@@ -197,7 +205,7 @@ void App::DrawRecentGames(float width) {
             ImGui::SameLine();
         }
         const std::filesystem::path path = std::filesystem::u8path(game.rom);
-        const bool ds = Lower(path.extension().u8string()) == ".nds";
+        const CartridgeKind kind = CartridgeKindForExtension(path.extension().u8string());
         const bool pinned = settings_.pinned_roms.count(game.rom) != 0u;
         const ImVec2 corner = ImGui::GetCursorScreenPos();
         const std::string name = path.stem().u8string();
@@ -223,12 +231,9 @@ void App::DrawRecentGames(float width) {
         ImGui::PopStyleVar();
         ImGui::PopID();
         ImDrawList* draw = ImGui::GetWindowDrawList();
-        const float pixel = std::max(1.0f, std::floor(em / 8.0f));
-        const PixelArt& art = ds ? kDsCard : kGbaCartridge;
-        const ImVec4 grey = ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled);
-        DrawPixels(draw, art, ImVec2(corner.x + 1.3f * em - 0.5f * pixel * PixelWidth(art), corner.y + 0.5f * (row - pixel * PixelHeight(art))),
-            pixel, game.missing ? grey : ds ? colors.cyan : colors.lavender, game.missing ? grey : colors.rose);
-        const std::string tag = std::string(pinned ? "Pinned  " : "") + (game.missing ? "Missing" : ds ? "DS" : Lower(path.extension().u8string()) == ".gb" ? "GB" : Lower(path.extension().u8string()) == ".gbc" ? "GBC" : "GBA");
+        const float icon_h = kind == CartridgeKind::Gba ? 0.88f * em : 1.08f * em;
+        DrawCartridgeIcon(draw, kind, ImVec2(corner.x + 1.25f * em, corner.y + 0.5f * row), icon_h, light_, game.missing);
+        const std::string tag = std::string(pinned ? "Pinned  " : "") + (game.missing ? "Missing" : CartridgeLabel(kind));
         const ImVec2 size = ImGui::CalcTextSize(tag.c_str());
         const float text_y = corner.y + 0.5f * (row - size.y);
         const float tag_x = corner.x + cell - size.x - 0.5f * em;
