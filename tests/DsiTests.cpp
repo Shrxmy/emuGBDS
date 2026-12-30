@@ -593,6 +593,135 @@ void TestDsiState(TestContext& t) {
     t.Expect(bus.DebugPeek(true, 0x03000000u) == bus.arm9().fast_memory()->read_pages[0x03000000u >> 14], "state load restores fast-page and decoder agreement");
 }
 
+void TestHleStage1(TestContext& t) {
+    const auto root = MakeTempRoot() / "dsi" / "stage1";
+    std::vector<uint8_t> bios(0x10000), nand(0xC00 + 64), firmware(0x20000);
+    WriteLe32(bios, 0, 0xEA001FFEu); // original reset branch to absent Stage-1
+    for (unsigned cpu = 0; cpu < 2; ++cpu) {
+        const unsigned at = 0x220 + cpu * 16, offset = 0x800 + cpu * 0x200;
+        WriteLe32(nand, at, offset); WriteLe32(nand, at + 4, 8);
+        WriteLe32(nand, at + 8, 0x037B8000); WriteLe32(nand, at + 12, 512);
+        WriteLe32(nand, offset, 0xE3A00009u - cpu * 2); // MOV R0,9 / MOV R0,7
+        WriteLe32(nand, offset + 4, 0xEAFFFFFEu);
+    }
+    const auto cid = Hex<16>("00112233445566778899aabbccddeeff");
+    const auto id = Hex<8>("1122334455667708");
+    const char magic[] = "DSi eMMC CID/CPU";
+    std::copy_n(magic, 16, nand.begin() + 0xC00);
+    std::copy(cid.begin(), cid.end(), nand.begin() + 0xC10);
+    std::copy(id.begin(), id.end(), nand.begin() + 0xC20);
+    WriteFile(root / "bios.bin", bios); WriteFile(root / "nand.bin", nand); WriteFile(root / "firmware.bin", firmware);
+    auto machine = std::make_unique<Core>(ConsoleModel::Dsi);
+    machine->set_firmware_save_in_memory(true); machine->set_save_in_memory(true);
+    std::string error;
+    const bool loaded = machine->Configure(root / "bios.bin", root / "bios.bin", root / "firmware.bin", core::DsBootMode::Auto, false, error) &&
+        machine->LoadDsiNand(root / "nand.bin", error) && machine->Initialize(error);
+    t.Expect(loaded, "blank Stage-1 BIOS uses plaintext diagnostic NAND loader: " + error);
+    if (!loaded) return;
+    auto& memory = const_cast<MemoryBus&>(machine->memory());
+    t.Expect(machine->arm9().r[15] == 0x037B8000 && machine->arm7().r[15] == 0x037B8000, "HLE starts both Stage-2 entrypoints");
+    t.Expect(memory.arm9().Read32(0x037B8000) != memory.arm7().Read32(0x037B8000), "same Stage-2 VA maps independent physical WRAM");
+    t.Expect(memory.arm7().Read16(0x04004000) == 0x101 && memory.arm7().Read32(0) == 0xEA001FFEu &&
+        memory.arm9().Read32(0xFFFF0000) == 0xEA001FFEu, "HLE locks only upper BIOS halves, preserving runtime vectors");
+    auto& cpu = memory.arm7();
+    WriteAesBlock(cpu, 0x04004420, {});
+    cpu.Write32(0x04004404, 1u << 16);
+    WriteAesBlock(cpu, 0x04004408, {}, true);
+    cpu.Write32(0x04004400, 0xAD000000);
+    const auto keys = DsiCrypto::DeriveNandKeys(id, cid);
+    t.Expect(ReadAesBlock(cpu) == DsiCrypto::EncryptBlock(DsiCrypto::Reverse(keys.key), {}), "HLE preloads NAND normal key in AES slot3");
+    t.Expect(machine->RunFrame(error) && machine->arm9().r[0] == 9 && machine->arm7().r[0] == 7,
+        "both original Stage-2 routines execute without WRAM collision");
+    t.Expect(memory.io().dsi_sectors_read() == 3, "HLE records header and both payload reads");
+    // A retail-looking RSA block must never be interpreted as plaintext code.
+    nand[0x300] = 1;
+    WriteFile(root / "encrypted.bin", nand);
+    t.Expect(machine->LoadDsiNand(root / "encrypted.bin", error) && !machine->Reset(error) && error.find("RSA/AES") != std::string::npos,
+        "encrypted Stage-2 reports missing boot key material instead of executing ciphertext");
+    WriteLe32(bios, 0x8000, 0xE3A00055u); WriteLe32(bios, 0x8004, 0xEAFFFFFEu);
+    WriteFile(root / "full-bios.bin", bios);
+    t.Expect(machine->Configure(root / "full-bios.bin", root / "full-bios.bin", root / "firmware.bin", core::DsBootMode::Auto, false, error) &&
+        machine->Reset(error) && machine->arm9().r[15] == 0xFFFF0000 && machine->arm7().r[15] == 0 &&
+        machine->RunFrame(error) && machine->arm9().r[0] == 0x55 && machine->arm7().r[0] == 0x55 && memory.io().dsi_sectors_read() == 0,
+        "nonblank Stage-1 executes original BIOS reset path without HLE NAND reads");
+}
+
+void TestDsiBringupPorts(TestContext& t) {
+    MemoryBus memory(ConsoleModel::Dsi);
+    auto& cpu = memory.arm7();
+    t.Expect(cpu.Read8(0x04004C00) == 0xD7, "GPIO reflects idle inputs with headphones absent");
+    cpu.Write8(0x04004C01, 0x80); cpu.Write8(0x04004C00, 0);
+    t.Expect(cpu.Read8(0x04004C00) == 0x57, "GPIO output-low drives sound enable low");
+    cpu.Write8(0x04004C00, 0x80); cpu.Write8(0x04004C02, 0xFF); cpu.Write8(0x04004C03, 0xFF);
+    cpu.Write16(0x04004C04, 0xFFFF);
+    t.Expect(cpu.Read32(0x04004C00) == 0xF7F780D7u && cpu.Read16(0x04004C04) == 0x101, "GPIO byte lanes and reserved bits");
+    cpu.Write8(0x04004C00, 0); cpu.Write8(0x04004C00, 0x80);
+    t.Expect(cpu.Read32(0x0400021C) & 0x80, "enabled rising GPIO edge raises matching IF2 request");
+    cpu.Write16(0x04004700, 0xA008); cpu.Write16(0x04004700, 0x8004);
+    t.Expect(cpu.Read16(0x04004700) == 0xA004, "SNDEXCNT frequency stays fixed while microphone enabled");
+    cpu.Write16(0x04004700, 0); cpu.Write16(0x04004700, 0x8008);
+    t.Expect(cpu.Read16(0x04004700) == 0x8008 && cpu.Read16(0x04004600) == 0x100 && cpu.Read32(0x04004604) == 0,
+        "SNDEXCNT frequency changes while disabled; idle microphone FIFO is empty");
+    memory.arm9().Write16(0x04004200, 0x22);
+    t.Expect(memory.arm9().Read16(0x04004200) == 0x22 && memory.arm9().Read32(0x04004204) == 0, "camera probe retains module control with no pixels");
+    t.Expect(memory.arm9().Read16(0x0400430C) == 0x1D00, "stopped DSP has empty FIFO and no updated replies");
+    cpu.Write16(0x04004A00, 5);
+    t.Expect((cpu.Read32(0x04004A1C) & (1u << 22)) != 0 && !(cpu.Read32(0x04004A1C) & 1), "absent SDIO completes with timeout rather than success");
+    auto writer = core::StateStream::Writer(); memory.SyncState(writer);
+    memory.ResetMemory(); auto reader = core::StateStream::Reader(writer.data()); memory.SyncState(reader);
+    t.Expect(reader.ok() && reader.at_end() && cpu.Read16(0x04004700) == 0x8008 && cpu.Read8(0x04004C01) == 0x80,
+        "DSi peripheral controls survive save/load");
+    MemoryBus ds;
+    t.Expect(ds.model() == ConsoleModel::Ds && ds.arm7().Read16(0x04004700) == 0, "new ports remain DSi-only");
+}
+
+void TestTwlDirectBoot(TestContext& t) {
+    const auto root = MakeTempRoot() / "dsi" / "twl";
+    std::vector<uint8_t> rom(0x3000);
+    rom[0x12] = 2; rom[0x1C] = 7; rom[0x1AF] = 3;
+    // Original ARM payloads branch into each separately loaded TWL extension.
+    for (unsigned cpu = 0; cpu < 2; ++cpu) {
+        const unsigned base = 0x20 + cpu * 16, ext = 0x1C0 + cpu * 16;
+        const uint32_t addr = 0x02000000 + cpu * 0x100000;
+        WriteLe32(rom, base, 0x1000 + cpu * 0x100);
+        WriteLe32(rom, base + 4, addr); WriteLe32(rom, base + 8, addr); WriteLe32(rom, base + 12, 4);
+        WriteLe32(rom, 0x1000 + cpu * 0x100, 0xEA00003Eu); // B loadaddr+100h
+        WriteLe32(rom, ext, 0x2000 + cpu * 0x100);
+        WriteLe32(rom, ext + 8, addr + 0x100); WriteLe32(rom, ext + 12, 8);
+        WriteLe32(rom, 0x2000 + cpu * 0x100, 0xE3A00009u - cpu * 2);
+        WriteLe32(rom, 0x2004 + cpu * 0x100, 0xEAFFFFFEu);
+    }
+    WriteLe32(rom, 0x180, 0x8D898581); WriteLe32(rom, 0x194, 0x00403000);
+    WriteLe32(rom, 0x1A0, 0x00803040); WriteLe32(rom, 0x1AC, 0x0300000F);
+    WriteLe32(rom, 0x230, 0x41424344); WriteLe32(rom, 0x234, 0x00030000);
+    WriteLe32(rom, 0x220, 0x2000); WriteLe32(rom, 0x224, 8);
+    DsiCrypto::Block key{};
+    std::copy_n(rom.begin(), 16, key.begin());
+    DsiCrypto::CryptCtrDsi(key, {}, rom.data() + 0x2000, rom.data() + 0x2000, 8);
+    WriteFile(root / "test.nds", rom);
+    nds::NdsCartridgeHeaderInfo header;
+    std::string error;
+    t.Expect(nds::InspectNdsCartridgeHeader(root / "test.nds", header, error) && header.arm9i_rom_offset == 0x2000 &&
+        header.arm7i_load_address == 0x02100100 && header.mbk[0] == 0x8D898581 && header.arm7_mbk[0] == 0x00803040 &&
+        header.title_id == 0x0003000041424344ull && header.dsi_flags == 7, "extended TWL header retains binary, MBK, flags and 64-bit title fields");
+    auto machine = std::make_unique<Core>(ConsoleModel::Dsi);
+    machine->set_save_in_memory(true); machine->set_firmware_save_in_memory(true);
+    const bool loaded = machine->Configure(std::nullopt, std::nullopt, std::nullopt, core::DsBootMode::Auto, false, error) &&
+        machine->LoadPrimaryRom(root / "test.nds", error) && machine->Initialize(error);
+    t.Expect(loaded, "synthetic modcrypted TWL direct boot: " + error);
+    if (!loaded) return;
+    auto& memory = const_cast<MemoryBus&>(machine->memory());
+    t.Expect(memory.arm9().Read32(0x02000100) == 0xE3A00009 && memory.arm7().Read32(0x02100100) == 0xE3A00007,
+        "TWL loads and decrypts ARM9i while retaining plaintext ARM7i");
+    t.Expect(memory.arm9().Read8(0x02FFE012) == 2 && memory.arm9().Read32(0x04004040) == header.mbk[0] &&
+        memory.arm7().Read32(0x04004054) == header.arm7_mbk[0] && memory.io().arm9_fast_clock(), "TWL copies extended header and applies per-CPU MBK and fast clock");
+    t.Expect(machine->RunFrame(error) && machine->arm9().r[0] == 9 && machine->arm7().r[0] == 7, "both TWL extension programs execute");
+    // Truncation must not expose an implicit zero-filled extended header.
+    rom.resize(512); WriteFile(root / "truncated.nds", rom);
+    t.Expect(nds::InspectNdsCartridgeHeader(root / "truncated.nds", header, error) && !header.has_dsi_header &&
+        !machine->LoadPrimaryRom(root / "truncated.nds", error), "short TWL images remain inspectable but cannot direct boot");
+}
+
 } // namespace
 
 std::vector<NamedTest> DsiTests() {
@@ -608,7 +737,10 @@ std::vector<NamedTest> DsiTests() {
         {"DSi MBK windows, slot ownership and protection", TestMbk},
         {"DSi extended interrupts and ARM9 clock", TestDsiInterruptsAndClock},
         {"DSi NDMA immediate and peripheral transfers", TestNdma},
-        {"DSi conditional memory and I/O save state", TestDsiState}};
+        {"DSi conditional memory and I/O save state", TestDsiState},
+        {"DSi HLE Stage-1 plaintext boot and encrypted input diagnostic", TestHleStage1},
+        {"DSi GPIO, sound, microphone, camera, DSP and SDIO probes", TestDsiBringupPorts},
+        {"DSi TWL header, modcrypt and dual-CPU direct boot", TestTwlDirectBoot}};
 }
 
 } // namespace emugbds::tests

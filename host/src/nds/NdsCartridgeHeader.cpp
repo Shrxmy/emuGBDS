@@ -48,8 +48,9 @@ bool InspectNdsCartridgeHeader(
         return false;
     }
 
-    std::array<uint8_t, kHeaderReadSize> header{};
-    if (!input.read(reinterpret_cast<char*>(header.data()), static_cast<std::streamsize>(header.size()))) {
+    info = {};
+    std::array<uint8_t, 0x1000> header{};
+    if (!input.read(reinterpret_cast<char*>(header.data()), kHeaderReadSize)) {
         error = "NDS ROM is too small to contain a valid header: " + rom_path.u8string();
         return false;
     }
@@ -74,6 +75,30 @@ bool InspectNdsCartridgeHeader(
     info.arm7_size = ReadLe32(&header[0x3C]);
 
     info.used_size = ReadLe32(&header[0x80]);
+
+    // Inspection still identifies short images for the frontend's DSi warning.
+    // Direct boot separately requires a complete extended header.
+    if ((info.unit_code == 2 || info.unit_code == 3) &&
+        input.read(reinterpret_cast<char*>(header.data() + kHeaderReadSize), header.size() - kHeaderReadSize)) {
+        info.has_dsi_header = true;
+        info.dsi_flags = header[0x1C];
+        info.dsi_application_flags = header[0x1BF];
+        info.dsi_wramcnt = header[0x1AF];
+        for (unsigned i = 0; i < 8; ++i) info.mbk[i] = ReadLe32(&header[0x180 + i * 4]);
+        info.mbk[8] = ReadLe32(&header[0x1AC]) & 0xFFFFFFu;
+        for (unsigned i = 0; i < 3; ++i) info.arm7_mbk[i] = ReadLe32(&header[0x1A0 + i * 4]);
+        info.arm9i_rom_offset = ReadLe32(&header[0x1C0]);
+        info.arm9i_load_address = ReadLe32(&header[0x1C8]);
+        info.arm9i_size = ReadLe32(&header[0x1CC]);
+        info.arm7i_rom_offset = ReadLe32(&header[0x1D0]);
+        info.arm7i_load_address = ReadLe32(&header[0x1D8]);
+        info.arm7i_size = ReadLe32(&header[0x1DC]);
+        for (unsigned i = 0; i < 2; ++i) {
+            info.modcrypt_offset[i] = ReadLe32(&header[0x220 + i * 8]);
+            info.modcrypt_size[i] = ReadLe32(&header[0x224 + i * 8]);
+        }
+        info.title_id = ReadLe32(&header[0x230]) | (uint64_t{ReadLe32(&header[0x234])} << 32);
+    }
 
     info.has_dual_arm_payload =
         info.arm9_size > 0 && info.arm7_size > 0 &&

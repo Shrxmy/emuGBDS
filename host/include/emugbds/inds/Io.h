@@ -110,7 +110,10 @@ public:
     void RequestIrq(int cpu, uint32_t bits) noexcept { cpus_[cpu].iflags |= bits; }
     void RequestIrq2(uint32_t bits) noexcept;
     void TriggerNdma(int cpu, uint32_t mode);
-    uint64_t dsi_sectors_read() const noexcept { return dsi_ ? dsi_->sdmmc.sectors_read() : 0; }
+    uint64_t dsi_sectors_read() const noexcept { return dsi_ ? dsi_->sdmmc.sectors_read() + dsi_->boot_sectors : 0; }
+    void RecordDsiBootRead(uint32_t sectors) noexcept { if (dsi_) dsi_->boot_sectors += sectors; }
+    uint64_t dsi_aes_operations() const noexcept { return dsi_ ? dsi_->aes.operations() : 0; }
+    uint64_t dsi_i2c_transactions() const noexcept { return dsi_ ? dsi_->i2c.transactions() : 0; }
     bool arm9_fast_clock() const noexcept { return arm9_clock_shift_ == 2u; }
     uint32_t Arm9ClockScale() const noexcept { return 1u << arm9_clock_shift_; }
     bool ConsumeArm7HaltRequest() noexcept { return Consume(arm7_halt_requested_); }
@@ -178,6 +181,10 @@ private:
         DsiAes aes;
         DsiI2c i2c;
         DsiSdMmc sdmmc;
+        DsiSdMmc sdio;
+        uint64_t boot_sectors = 0;
+        uint32_t gpio = 0, gpio_wifi = 0, sound_ext = 0, mic = 0, camera = 0;
+        std::array<uint32_t, 16> dsp{};
         bool servicing = false, service_again = false;
         std::array<std::array<uint32_t, 10>, 2> scfg{};
         std::array<std::array<NdmaChannel, 4>, 2> ndma{};

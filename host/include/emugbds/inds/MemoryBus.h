@@ -92,6 +92,7 @@ public:
 
     bool HasBios7() const noexcept { return use_bios7_ && !bios7_.empty(); }
     bool HasBios9() const noexcept { return use_bios9_ && !bios9_.empty(); }
+    bool HasBlankDsiStage1() const noexcept;
     bool HasFirmware() const noexcept { return has_real_firmware_; }
     bool HasNdsRom() const noexcept { return !nds_rom_.empty(); }
     bool HasSlot2Rom() const noexcept { return !slot2_rom_.empty(); }

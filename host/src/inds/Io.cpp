@@ -114,7 +114,29 @@ uint32_t LoopBytes(const arm::CpuState& state, const arm::IBus& code, uint32_t v
 } // namespace
 
 bool Io::ReadDsiWord(int cpu, uint32_t address, uint32_t mask, uint32_t& value) {
+    if (cpu == 0 && address >= 0x04004300u && address < 0x04004340u) {
+        // A stopped Teak has an empty write FIFO and no outstanding transfers.
+        value = address == 0x0400430Cu ? 0x1D00u : dsi_->dsp[(address - 0x04004300u) / 4];
+        return true;
+    }
+    if (cpu == 0 && address >= 0x04004200u && address <= 0x04004204u) {
+        value = address == 0x04004200u ? dsi_->camera : 0;
+        return true;
+    }
     if (cpu == 1) {
+        if (address == 0x04004600u || address == 0x04004604u || address == 0x04004700u) {
+            value = address == 0x04004600u ? dsi_->mic | 0x100u : address == 0x04004700u ? dsi_->sound_ext : 0;
+            return true;
+        }
+        if (address == 0x04004C00u || address == 0x04004C04u) {
+            const uint32_t dir = (dsi_->gpio >> 8) & 0xFFu;
+            value = address == 0x04004C00u ? (dsi_->gpio & 0xFFFFFF00u) | ((~dir | dsi_->gpio) & 0xD7u) : dsi_->gpio_wifi;
+            return true;
+        }
+        if (address >= 0x04004A00u && address < 0x04004C00u) {
+            value = dsi_->sdio.ReadWord(address - 0x04004A00u, mask);
+            return true;
+        }
         if (address >= 0x04004400u && address < 0x04004500u) {
             value = dsi_->aes.ReadWord(address - 0x04004400u);
             ServiceDsi(); return true;
@@ -180,7 +202,39 @@ bool Io::ReadDsiWord(int cpu, uint32_t address, uint32_t mask, uint32_t& value) 
 }
 
 bool Io::WriteDsiWord(int cpu, uint32_t address, uint32_t value, uint32_t mask) {
+    if (cpu == 0 && address >= 0x04004300u && address < 0x04004340u) {
+        if (address == 0x04004308u || address == 0x04004310u || address == 0x04004314u ||
+            address == 0x04004320u || address == 0x04004328u || address == 0x04004330u) {
+            auto& reg = dsi_->dsp[(address - 0x04004300u) / 4];
+            reg = Merge(reg, value, mask & (address == 0x04004308u ? 0xEFDFu : 0xFFFFu));
+        }
+        return true;
+    }
+    if (cpu == 0 && address >= 0x04004200u && address <= 0x04004204u) {
+        if (address == 0x04004200u) dsi_->camera = Merge(dsi_->camera, value, mask & 0xEF0F007Fu);
+        return true;
+    }
     if (cpu == 1) {
+        if (address == 0x04004600u || address == 0x04004604u || address == 0x04004700u) {
+            if (address == 0x04004600u) dsi_->mic = Merge(dsi_->mic, value, mask & 0xE00Fu);
+            if (address == 0x04004700u) dsi_->sound_ext = Merge(dsi_->sound_ext, value, mask & ((dsi_->sound_ext & 0x8000u) ? 0xC00Fu : 0xE00Fu));
+            return true;
+        }
+        if (address == 0x04004C00u || address == 0x04004C04u) {
+            const auto inputs = [&]() { return (~(dsi_->gpio >> 8) | dsi_->gpio) & 0xD7u; };
+            const uint32_t before = inputs();
+            auto& reg = address == 0x04004C00u ? dsi_->gpio : dsi_->gpio_wifi;
+            reg = Merge(reg, value, mask & (address == 0x04004C00u ? 0xF7F7F7F7u : 0x101u));
+            const uint32_t after = inputs(), rising = dsi_->gpio >> 16, enabled = dsi_->gpio >> 24;
+            RequestIrq2((before ^ after) & ((after & rising) | (before & ~rising)) & enabled);
+            return true;
+        }
+        if (address >= 0x04004A00u && address < 0x04004C00u) {
+            // No Atheros card is attached. TMIO supplies bounded command timeouts.
+            dsi_->sdio.WriteWord(address - 0x04004A00u, value, mask, nullptr);
+            if (dsi_->sdio.TakeIrq()) RequestIrq2(1u << 9);
+            return true;
+        }
         if (address >= 0x04004400u && address < 0x04004500u) {
             dsi_->aes.WriteWord(address - 0x04004400u, value, mask);
             ServiceDsi(); return true;
@@ -368,6 +422,7 @@ void Io::Reset() {
         }
         *dsi_ = {};
         dsi_->sdmmc.Reset();
+        dsi_->sdio.Reset();
         dsi_->sdmmc.AttachNand(memory_.dsi_nand());
         dsi_->scfg[0][1] = 0x84u;
         dsi_->scfg[1][1] = 0x180u;
@@ -1161,9 +1216,17 @@ void Io::SyncState(core::StateStream& s) {
         s.Value(dsi_->ndma);
         s.Value(dsi_->ie2);
         s.Value(dsi_->if2);
+        s.Value(dsi_->boot_sectors);
+        s.Value(dsi_->gpio);
+        s.Value(dsi_->gpio_wifi);
+        s.Value(dsi_->sound_ext);
+        s.Value(dsi_->mic);
+        s.Value(dsi_->camera);
+        s.Value(dsi_->dsp);
         dsi_->aes.SyncState(s);
         dsi_->i2c.SyncState(s);
         dsi_->sdmmc.SyncState(s);
+        dsi_->sdio.SyncState(s);
         if (s.loading()) dsi_->sdmmc.AttachNand(memory_.dsi_nand());
         if (s.loading()) {
             irq2_pending_ = dsi_->ie2 & dsi_->if2;

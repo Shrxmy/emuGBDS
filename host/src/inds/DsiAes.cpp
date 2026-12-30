@@ -56,6 +56,7 @@ void DsiAes::WriteWord(uint32_t offset, uint32_t value, uint32_t mask) {
 }
 
 void DsiAes::Start() {
+    ++operations_;
     control_ &= ~(1u << 21);
     const unsigned mode = (control_ >> 28) & 3;
     associated_ = mode < 2 ? block_count_ & 0xFFFFu : 0;
@@ -155,6 +156,7 @@ void DsiAes::SyncState(core::StateStream& s) {
     s.Value(iv_); s.Value(mac_); s.Value(counter_); s.Value(chain_);
     s.Deque(input_); s.Deque(output_); s.Value(associated_); s.Value(payload_);
     s.Value(final_mac_); s.Value(irq_);
+    s.Value(operations_);
     s.Require(input_.size() <= 16 && output_.size() <= 16 && associated_ <= 65535 && payload_ <= 65535);
 }
 } // namespace emugbds::inds

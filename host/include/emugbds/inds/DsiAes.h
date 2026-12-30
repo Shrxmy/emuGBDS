@@ -16,6 +16,7 @@ public:
     bool InputRequest() const noexcept;
     bool OutputRequest() const noexcept;
     bool TakeIrq() noexcept;
+    uint64_t operations() const noexcept { return operations_; }
     void SyncState(core::StateStream& s);
 
 private:
@@ -33,6 +34,7 @@ private:
     std::deque<uint32_t> input_, output_;
     uint32_t associated_ = 0, payload_ = 0;
     bool final_mac_ = false, irq_ = false;
+    uint64_t operations_ = 0;
 };
 
 } // namespace emugbds::inds

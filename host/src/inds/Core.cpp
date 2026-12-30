@@ -588,9 +588,75 @@ bool Core::Reset(std::string& error) {
         // which boot a Slot-1 card themselves, or start a Slot-2 game by writing HALTCNT GBA mode.
         firmware_running_ = can_run_firmware;
         cpus_active_ = firmware_running_;
+        if (can_run_firmware && dsi_boot && bus_.HasBlankDsiStage1() && !HleDsiStage1(error)) {
+            running_ = false;
+            return false;
+        }
     }
 
     running_ = configured_;
+    return true;
+}
+
+bool Core::HleDsiStage1(std::string& error) {
+    auto& nand = *bus_.dsi_nand();
+    DsiNand::Sector info{};
+    if (!nand.ReadSectors(1, 1, info.data())) { error = "DSi Stage-2 header cannot be read"; return false; }
+    bus_.io().RecordDsiBootRead(1);
+    // Retail bootcode needs the RSA boot-info key from the missing Stage-1 ROM.
+    // A blank signature permits original, plaintext diagnostic programs only.
+    if (std::any_of(info.begin() + 0x100, info.begin() + 0x180, [](uint8_t b) { return b != 0; })) {
+        error = "DSi HLE Stage-1: encrypted Stage-2 requires boot RSA/AES material absent from the supplied post-boot BIOS dumps";
+        return false;
+    }
+    const auto word = [&](unsigned at) {
+        return uint32_t(info[at]) | (uint32_t(info[at + 1]) << 8) |
+            (uint32_t(info[at + 2]) << 16) | (uint32_t(info[at + 3]) << 24);
+    };
+    std::array<std::vector<uint8_t>, 2> code;
+    std::array<uint32_t, 2> entry{};
+    for (unsigned cpu = 0; cpu < 2; ++cpu) {
+        const unsigned at = 0x20 + cpu * 0x10;
+        const uint32_t offset = word(at), size = word(at + 4), padded = word(at + 12);
+        entry[cpu] = word(at + 8);
+        if ((offset & 511u) || !size || padded < size || padded > 0x40000u || (padded & 511u) ||
+            entry[cpu] != 0x037B8000u || size > 0x40000u) {
+            error = "Invalid or unsupported DSi Stage-2 binary range"; return false;
+        }
+        code[cpu].resize(padded);
+        if (!nand.ReadSectors(offset / 512, padded / 512, code[cpu].data())) {
+            error = "DSi Stage-2 binary lies outside NAND"; return false;
+        }
+        bus_.io().RecordDsiBootRead(padded / 512);
+        code[cpu].resize(size);
+    }
+    // Separate physical banks give the two CPUs independent code at the same VA.
+    bus_.arm9().Write32(0x04004008u, 0x8307B100u);
+    bus_.arm7().Write32(0x04004008u, 0x93FFFB06u);
+    bus_.arm9().Write8(0x04000247u, 0u); // ARM9 stacks use old shared WRAM; ARM7 has its private WRAM.
+    bus_.arm9().Write32(0x04004044u, 0x8C888480u);
+    bus_.arm9().Write32(0x04004048u, 0x9C989490u);
+    bus_.arm9().Write32(0x0400404Cu, 0x8D898581u);
+    bus_.arm9().Write32(0x04004050u, 0x9D999591u);
+    bus_.arm9().Write32(0x04004058u, 0x080037B8u);
+    bus_.arm7().Write32(0x0400405Cu, 0x080037B8u);
+    for (unsigned cpu = 0; cpu < 2; ++cpu) {
+        auto& memory = cpu == 0 ? static_cast<arm::IBus&>(bus_.arm9()) : static_cast<arm::IBus&>(bus_.arm7());
+        for (size_t i = 0; i < code[cpu].size(); ++i) memory.Write8(entry[cpu] + static_cast<uint32_t>(i), code[cpu][i]);
+    }
+    if (nand.identity()) {
+        const auto keys = DsiCrypto::DeriveNandKeys(nand.identity()->console, nand.identity()->cid);
+        for (unsigned i = 0; i < 16; ++i) {
+            bus_.arm7().Write8(0x040044D0u + i, keys.key[i]);
+            bus_.arm7().Write8(0x03FFE6E4u + i, nand.identity()->cid[i]);
+        }
+    }
+    bus_.arm7().Write16(0x04004000u, 0x0101u);
+    bus_.arm9().Write16(0x04004004u, 0x85u);
+    bus_.cp15().Write(0, 1, 0, 0, bus_.cp15().control() | (1u << 18));
+    bus_.RefreshCpuMaps();
+    StartCpu(arm9_, entry[0], {0x03003FC0u, 0x03003FA0u, 0x03003F00u});
+    StartCpu(arm7_, entry[1], {0x0380FFDCu, 0x0380FFB0u, 0x0380FF00u});
     return true;
 }
 
@@ -598,10 +664,60 @@ bool Core::DirectBoot(std::string& error) {
     bus_.io().card().EnterMainDataMode(); // where the BIOS card boot would have left it
     const core::RomImage& rom = bus_.nds_rom();
     const nds::NdsCartridgeHeaderInfo& header = *nds_header_;
+    const bool twl = bus_.model() == ConsoleModel::Dsi && (header.unit_code == 2 || header.unit_code == 3);
+    if (twl && !header.has_dsi_header) { error = "DSi direct boot requires a complete extended header"; return false; }
+    DsiCrypto::Block modcrypt_key{};
+    if (twl) {
+        bus_.arm9().Write32(0x04004008u, 0x8307B100u);
+        bus_.arm7().Write32(0x04004008u, 0x93FFFB06u);
+        bus_.arm9().Write16(0x04004004u, 0x85u);
+        bus_.arm7().Write16(0x04004000u, 0x0101u);
+        for (unsigned i = 0; i < 8; ++i) bus_.arm9().Write32(0x04004040u + i * 4, header.mbk[i]);
+        for (unsigned i = 0; i < 3; ++i) bus_.arm7().Write32(0x04004054u + i * 4, header.arm7_mbk[i]);
+        bus_.arm7().Write32(0x04004060u, header.mbk[8]);
+        bus_.arm9().Write8(0x04000247u, header.dsi_wramcnt);
+        if ((header.dsi_flags & 4) || (header.dsi_application_flags & 0x80)) {
+            for (unsigned i = 0; i < 16; ++i) modcrypt_key[i] = rom[i];
+        } else {
+            DsiCrypto::Block x{'N', 'i', 'n', 't', 'e', 'n', 'd', 'o'}, y{};
+            for (unsigned i = 0; i < 4; ++i) { x[8 + i] = rom[0xC + i]; x[12 + i] = rom[0xF - i]; }
+            for (unsigned i = 0; i < 16; ++i) y[i] = rom[0x350 + i];
+            modcrypt_key = DsiCrypto::ScrambleKey(x, y);
+        }
+        for (unsigned area = 0; area < 2; ++area) {
+            if (header.modcrypt_offset[area] > rom.size() || header.modcrypt_size[area] > rom.size() - header.modcrypt_offset[area]) {
+                error = "DSi modcrypt area lies outside the ROM image"; return false;
+            }
+        }
+    }
     const auto copy = [&](arm::IBus& bus, uint32_t rom_offset, uint32_t ram_address, uint32_t size, const char* what) {
         if (rom_offset > rom.size() || size > rom.size() - rom_offset) {
             error = std::string("NDS ") + what + " binary lies outside the ROM image";
             return false;
+        }
+        if (twl && size && std::strcmp(what, "header") != 0) {
+            if (ram_address < 0x02000000u || ram_address >= 0x04000000u || size > 0x04000000u - ram_address) {
+                error = std::string("Invalid DSi ") + what + " RAM range"; return false;
+            }
+            std::vector<uint8_t> bytes(size);
+            for (uint32_t i = 0; i < size; ++i) bytes[i] = rom[rom_offset + i];
+            if (header.dsi_flags & 2) for (unsigned area = 0; area < 2; ++area) {
+                const uint64_t start = header.modcrypt_offset[area], end = start + header.modcrypt_size[area];
+                const uint64_t low = std::max<uint64_t>(rom_offset, start), high = std::min<uint64_t>(uint64_t{rom_offset} + size, end);
+                if (low >= high) continue;
+                const uint64_t aligned = start + ((low - start) & ~uint64_t{15});
+                DsiCrypto::Block iv{};
+                for (unsigned i = 0; i < 16; ++i) iv[i] = rom[0x300 + area * 0x14 + i];
+                iv = DsiCrypto::Reverse(iv);
+                DsiCrypto::AddCounter(iv, (aligned - start) / 16);
+                iv = DsiCrypto::Reverse(iv);
+                // Generate only the required keystream; overlapping areas apply both transforms.
+                std::vector<uint8_t> stream(static_cast<size_t>(high - aligned), 0);
+                DsiCrypto::CryptCtrDsi(modcrypt_key, iv, stream.data(), stream.data(), stream.size());
+                for (uint64_t at = low; at < high; ++at) bytes[static_cast<size_t>(at - rom_offset)] ^= stream[static_cast<size_t>(at - aligned)];
+            }
+            for (uint32_t i = 0; i < size; ++i) bus.Write8(ram_address + i, bytes[i]);
+            return true;
         }
         for (uint32_t i = 0u; i < size; ++i) {
             bus.Write8(ram_address + i, rom[rom_offset + i]);
@@ -622,6 +738,10 @@ bool Core::DirectBoot(std::string& error) {
         !copy(bus_.arm7(), header.arm7_rom_offset, header.arm7_ram_address, header.arm7_size, "ARM7")) {
         return false;
     }
+    if (twl && (!copy(bus_.arm9(), 0, 0x02FFE000u, 0x1000u, "header") ||
+        !copy(bus_.arm9(), 0, 0x02FFC000u, 0x1000u, "header") ||
+        !copy(bus_.arm9(), header.arm9i_rom_offset, header.arm9i_load_address, header.arm9i_size, "ARM9i") ||
+        !copy(bus_.arm7(), header.arm7i_rom_offset, header.arm7i_load_address, header.arm7i_size, "ARM7i"))) return false;
     // What the BIOS and firmware leave in main RAM for the game (GBATEK "NDS BIOS RAM Usage").
     const uint32_t chip_id = bus_.io().card().ChipId();
     const uint16_t header_crc = rom.size() >= 0x160u ? static_cast<uint16_t>(rom[0x15Eu] | (rom[0x15Fu] << 8u)) : 0u;
@@ -650,6 +770,17 @@ bool Core::DirectBoot(std::string& error) {
         for (uint32_t i = 0u; i < 0x70u; ++i) {
             bus_.arm7().Write8(0x027FFC80u + i, firmware[user + i]);
         }
+    }
+    if (twl) {
+        // TWL software uses the top of 16 MiB RAM; NTR uses its 4 MiB mirror.
+        for (uint32_t i = 0; i < 0x200; ++i) bus_.arm9().Write8(0x02FFFC00u + i, bus_.arm9().Read8(0x027FFC00u + i));
+        for (uint32_t i = 0; i < 0x160; ++i) bus_.arm9().Write8(0x02FFFE00u + i, rom[i]);
+        bus_.arm9().Write32(0x02FFFDF0u, bus_.arm7().Read32(0x04004008u));
+        bus_.arm9().Write32(0x02FFFC24u, 0x01730004u);
+        bus_.arm9().Write8(0x02FFFC28u, 3u);
+        bus_.arm9().Write8(0x02FFFDFAu, 0x80u);
+        bus_.arm9().Write8(0x02FFFDFBu, 1u);
+        bus_.arm7().Write32(0x0380FFC4u, bus_.arm7().Read32(0x04004008u));
     }
 
     // The BIOS verifies a decrypted secure area's "encryObj" ID and then destroys it.

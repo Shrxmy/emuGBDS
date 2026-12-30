@@ -66,6 +66,21 @@ bool MemoryBus::LoadBios9(const std::filesystem::path& bios_path, std::string& e
     return loaded;
 }
 
+bool MemoryBus::HasBlankDsiStage1() const noexcept {
+    if (!dsi_ || bios7_.size() != 0x10000u || bios9_.size() != 0x10000u) return false;
+    const auto missing = [](const std::vector<uint8_t>& bios) {
+        uint32_t pc = 0;
+        for (unsigned branch = 0; branch < 4 && pc < 0xFFFCu; ++branch) {
+            const uint32_t op = uint32_t(bios[pc]) | (uint32_t(bios[pc + 1]) << 8) |
+                (uint32_t(bios[pc + 2]) << 16) | (uint32_t(bios[pc + 3]) << 24);
+            if ((op & 0xFF000000u) != 0xEA000000u) break;
+            pc += 8u + static_cast<uint32_t>(static_cast<int32_t>(op << 8u) >> 6);
+        }
+        return pc == 0x8000u && std::all_of(bios.begin() + 0x8000u, bios.begin() + 0x8020u, [](uint8_t b) { return b == 0; });
+    };
+    return missing(bios7_) && missing(bios9_);
+}
+
 void MemoryBus::SetDsiRamMode(uint32_t mode) {
     if (!dsi_) {
         return;

@@ -10,12 +10,14 @@ void DsiI2c::Reset() {
     camera_index_ = {};
     data_ = control_ = device_ = index_bytes_ = index_ = 0;
     active_ = irq_ = false;
+    transactions_ = 0;
 }
 void DsiI2c::WriteWord(uint32_t value, uint32_t mask) {
     if (mask & 0xFF) data_ = static_cast<uint8_t>(value);
     if (!(mask & 0xFF00)) return;
     control_ = static_cast<uint8_t>(value >> 8) & 0xF7;
     if (!(control_ & 0x80)) return;
+    ++transactions_;
     const bool start = (control_ & 2) != 0, read = (control_ & 0x20) != 0;
     if (start) {
         device_ = data_ & 0xFE;
@@ -52,5 +54,6 @@ void DsiI2c::SyncState(core::StateStream& s) {
     s.Tag("DI2C"); s.Value(bptwl_); s.Value(camera_index_);
     s.Value(data_); s.Value(control_); s.Value(device_); s.Value(index_bytes_); s.Value(index_);
     s.Value(active_); s.Value(irq_); s.Require(index_bytes_ <= 2);
+    s.Value(transactions_);
 }
 } // namespace emugbds::inds

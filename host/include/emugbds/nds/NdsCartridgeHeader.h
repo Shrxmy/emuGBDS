@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <filesystem>
 #include <string>
@@ -28,6 +29,18 @@ struct NdsCartridgeHeaderInfo {
     uint32_t arm7_size = 0;
 
     uint32_t used_size = 0; // of the whole ROM (080h)
+
+    uint8_t dsi_flags = 0;
+    uint8_t dsi_application_flags = 0;
+    uint8_t dsi_wramcnt = 0;
+    uint32_t arm9i_rom_offset = 0, arm9i_load_address = 0, arm9i_size = 0;
+    uint32_t arm7i_rom_offset = 0, arm7i_load_address = 0, arm7i_size = 0;
+    // MBK6..8 are local registers, so both processor views are retained.
+    std::array<uint32_t, 9> mbk{};
+    std::array<uint32_t, 3> arm7_mbk{};
+    std::array<uint32_t, 2> modcrypt_offset{}, modcrypt_size{};
+    uint64_t title_id = 0;
+    bool has_dsi_header = false;
 
     bool has_dual_arm_payload = false;
 };

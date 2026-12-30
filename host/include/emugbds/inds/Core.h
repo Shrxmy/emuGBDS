@@ -125,6 +125,7 @@ private:
     };
 
     bool DirectBoot(std::string& error);
+    bool HleDsiStage1(std::string& error);
     // Runs the CPU for `cycles` of its own clock unless it halts; IRQs are taken between instructions.
     template <int Index>
     bool RunCpu(arm::ArmCpu& cpu, uint32_t cycles, std::string& error);
