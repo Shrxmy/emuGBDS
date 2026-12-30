@@ -176,24 +176,24 @@ CartPalette GetCartPalette(CartridgeKind kind, bool light, bool muted) {
             ImGui::ColorConvertFloat4ToU32(Rgb(0x393C44u)),
         };
     }
-    // Flat soft pastel fills (no outlines) harmonized with assets/branding/crystalarm-icon.svg.
+    // Deeper, bolder muted tones within the app's clean palette (no outlines, no neon).
     if (light) {
         switch (kind) {
-            case CartridgeKind::Gb:  return {ImGui::ColorConvertFloat4ToU32(Rgb(0xC6CCD8u)), ImGui::ColorConvertFloat4ToU32(Rgb(0xEEF0F5u)), ImGui::ColorConvertFloat4ToU32(Rgb(0xA4ACBCu))};
-            case CartridgeKind::Gbc: return {ImGui::ColorConvertFloat4ToU32(Rgb(0xCFC4ECu)), ImGui::ColorConvertFloat4ToU32(Rgb(0xF1ECFBu)), ImGui::ColorConvertFloat4ToU32(Rgb(0xAEA0D4u))};
-            case CartridgeKind::Gba: return {ImGui::ColorConvertFloat4ToU32(Rgb(0xE3C1D4u)), ImGui::ColorConvertFloat4ToU32(Rgb(0xF7EFF4u)), ImGui::ColorConvertFloat4ToU32(Rgb(0xC59EB5u))};
-            case CartridgeKind::Ds:  return {ImGui::ColorConvertFloat4ToU32(Rgb(0xBFE0D6u)), ImGui::ColorConvertFloat4ToU32(Rgb(0xEFF7F4u)), ImGui::ColorConvertFloat4ToU32(Rgb(0x96C2B5u))};
-            case CartridgeKind::Dsi: return {ImGui::ColorConvertFloat4ToU32(Rgb(0xBFD3EAu)), ImGui::ColorConvertFloat4ToU32(Rgb(0xEFF4FAu)), ImGui::ColorConvertFloat4ToU32(Rgb(0x96B1D1u))};
+            case CartridgeKind::Gb:  return {ImGui::ColorConvertFloat4ToU32(Rgb(0x6D7586u)), ImGui::ColorConvertFloat4ToU32(Rgb(0xC5CBD7u)), ImGui::ColorConvertFloat4ToU32(Rgb(0x525968u))};
+            case CartridgeKind::Gbc: return {ImGui::ColorConvertFloat4ToU32(Rgb(0x7462A6u)), ImGui::ColorConvertFloat4ToU32(Rgb(0xC5BAE3u)), ImGui::ColorConvertFloat4ToU32(Rgb(0x594987u))};
+            case CartridgeKind::Gba: return {ImGui::ColorConvertFloat4ToU32(Rgb(0xA16786u)), ImGui::ColorConvertFloat4ToU32(Rgb(0xDBBACCu)), ImGui::ColorConvertFloat4ToU32(Rgb(0x7F4E69u))};
+            case CartridgeKind::Ds:  return {ImGui::ColorConvertFloat4ToU32(Rgb(0x4F837Du)), ImGui::ColorConvertFloat4ToU32(Rgb(0xB4D4D0u)), ImGui::ColorConvertFloat4ToU32(Rgb(0x3B6762u))};
+            case CartridgeKind::Dsi: return {ImGui::ColorConvertFloat4ToU32(Rgb(0x5778A0u)), ImGui::ColorConvertFloat4ToU32(Rgb(0xB7CCE3u)), ImGui::ColorConvertFloat4ToU32(Rgb(0x415D80u))};
         }
     }
     switch (kind) {
-        case CartridgeKind::Gb:  return {ImGui::ColorConvertFloat4ToU32(Rgb(0xBAC2D1u)), ImGui::ColorConvertFloat4ToU32(Rgb(0xE4E8F0u)), ImGui::ColorConvertFloat4ToU32(Rgb(0x969FB2u))};
-        case CartridgeKind::Gbc: return {ImGui::ColorConvertFloat4ToU32(Rgb(0xC6BBE6u)), ImGui::ColorConvertFloat4ToU32(Rgb(0xEBE6F7u)), ImGui::ColorConvertFloat4ToU32(Rgb(0xA194C8u))};
-        case CartridgeKind::Gba: return {ImGui::ColorConvertFloat4ToU32(Rgb(0xDFBBD0u)), ImGui::ColorConvertFloat4ToU32(Rgb(0xF4EBF0u)), ImGui::ColorConvertFloat4ToU32(Rgb(0xBE96AEu))};
-        case CartridgeKind::Ds:  return {ImGui::ColorConvertFloat4ToU32(Rgb(0xB7DCD1u)), ImGui::ColorConvertFloat4ToU32(Rgb(0xEAF4F1u)), ImGui::ColorConvertFloat4ToU32(Rgb(0x8EBAB0u))};
-        case CartridgeKind::Dsi: return {ImGui::ColorConvertFloat4ToU32(Rgb(0xB6CDE6u)), ImGui::ColorConvertFloat4ToU32(Rgb(0xEAF0F8u)), ImGui::ColorConvertFloat4ToU32(Rgb(0x8EA9C9u))};
+        case CartridgeKind::Gb:  return {ImGui::ColorConvertFloat4ToU32(Rgb(0x666E80u)), ImGui::ColorConvertFloat4ToU32(Rgb(0xA4ACBDu)), ImGui::ColorConvertFloat4ToU32(Rgb(0x4B5261u))};
+        case CartridgeKind::Gbc: return {ImGui::ColorConvertFloat4ToU32(Rgb(0x7C6BA9u)), ImGui::ColorConvertFloat4ToU32(Rgb(0xB8ABD9u)), ImGui::ColorConvertFloat4ToU32(Rgb(0x5F5089u))};
+        case CartridgeKind::Gba: return {ImGui::ColorConvertFloat4ToU32(Rgb(0xA76F8Du)), ImGui::ColorConvertFloat4ToU32(Rgb(0xD6B0C4u)), ImGui::ColorConvertFloat4ToU32(Rgb(0x84536Eu))};
+        case CartridgeKind::Ds:  return {ImGui::ColorConvertFloat4ToU32(Rgb(0x5A8D87u)), ImGui::ColorConvertFloat4ToU32(Rgb(0xA4CCC7u)), ImGui::ColorConvertFloat4ToU32(Rgb(0x426F6Au))};
+        case CartridgeKind::Dsi: return {ImGui::ColorConvertFloat4ToU32(Rgb(0x6081A8u)), ImGui::ColorConvertFloat4ToU32(Rgb(0xA7C0DCu)), ImGui::ColorConvertFloat4ToU32(Rgb(0x476487u))};
     }
-    return {ImGui::ColorConvertFloat4ToU32(Rgb(0xDFBBD0u)), ImGui::ColorConvertFloat4ToU32(Rgb(0xF4EBF0u)), ImGui::ColorConvertFloat4ToU32(Rgb(0xBE96AEu))};
+    return {ImGui::ColorConvertFloat4ToU32(Rgb(0xA76F8Du)), ImGui::ColorConvertFloat4ToU32(Rgb(0xD6B0C4u)), ImGui::ColorConvertFloat4ToU32(Rgb(0x84536Eu))};
 }
 
 } // namespace
