@@ -29,7 +29,8 @@ $Exe = Join-Path $Build "Release\emugbds.exe"
 $Pgd = Join-Path $Build "Release\emugbds.pgd"
 
 function Run([string]$File, [string[]]$Arguments) {
-    & $File @Arguments
+    # Piping forces PowerShell to wait even for /SUBSYSTEM:WINDOWS binaries like emugbds.exe.
+    & $File @Arguments | Out-Host
     if ($LASTEXITCODE -ne 0) { throw "$File failed ($LASTEXITCODE)" }
 }
 
@@ -61,13 +62,13 @@ Copy-Item (Join-Path $Tools "pgort140.dll") (Split-Path -Parent $Exe) -Force
 $Training = Join-Path $Build ("training-" + [guid]::NewGuid().ToString("N"))
 New-Item -ItemType Directory -Path $Training | Out-Null
 try {
-    $Roms = Get-ChildItem (Join-Path $Repo "roms") -File | Where-Object { $_.Extension -in ".nds", ".gba" }
+    $Roms = Get-ChildItem (Join-Path $Repo "roms") -File | Where-Object { $_.Extension -in ".gb", ".gbc", ".nds", ".gba" }
     foreach ($Rom in $Roms) {
         Copy-Item $Rom.FullName $Training
         $Save = [IO.Path]::ChangeExtension($Rom.FullName, ".sav")
         if (Test-Path -LiteralPath $Save) { Copy-Item -LiteralPath $Save $Training }
     }
-    foreach ($Rom in Get-ChildItem $Training -File | Where-Object { $_.Extension -in ".nds", ".gba" }) {
+    foreach ($Rom in Get-ChildItem $Training -File | Where-Object { $_.Extension -in ".gb", ".gbc", ".nds", ".gba" }) {
         Write-Host "training: $($Rom.Name)"
         Run $Exe @($Rom.FullName, "--frames", "$Frames")
         if ($StateDir -ne "" -and $Rom.Extension -eq ".nds") {
