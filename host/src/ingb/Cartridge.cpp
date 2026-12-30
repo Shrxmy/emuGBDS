@@ -68,30 +68,86 @@ bool Cartridge::Load(const std::filesystem::path& path, std::string& error) {
     return true;
 }
 
+namespace {
+constexpr int64_t kRtcPeriod = 512LL * 86400;
+constexpr size_t kRtcFooter32 = 44; // VBA/mGBA/SameBoy embedded MBC3 RTC trailer (32-bit timestamp)
+constexpr size_t kRtcFooter64 = 48; // Same trailer with a 64-bit Unix timestamp
+
+// MBC3 counts elapsed days rather than calendar dates. A fixed origin lets the shared clock keep that count.
+int64_t RtcEpoch() noexcept {
+    std::tm epoch{}; epoch.tm_year = 100; epoch.tm_mon = 0; epoch.tm_mday = 1;
+    return core::CivilSeconds(epoch);
+}
+
+int64_t CurrentUnixSeconds() noexcept {
+    return core::fixed_console_time != 0 ? static_cast<int64_t>(core::fixed_console_time)
+        : static_cast<int64_t>(std::time(nullptr));
+}
+
+uint32_t ReadLe32(const uint8_t* data) noexcept {
+    return static_cast<uint32_t>(data[0]) | (static_cast<uint32_t>(data[1]) << 8) |
+        (static_cast<uint32_t>(data[2]) << 16) | (static_cast<uint32_t>(data[3]) << 24);
+}
+
+void AppendLe32(std::vector<uint8_t>& out, uint32_t value) {
+    out.push_back(static_cast<uint8_t>(value));
+    out.push_back(static_cast<uint8_t>(value >> 8));
+    out.push_back(static_cast<uint8_t>(value >> 16));
+    out.push_back(static_cast<uint8_t>(value >> 24));
+}
+} // namespace
+
+bool Cartridge::ValidSaveSize(bool rtc, size_t ram_size, size_t file_size) noexcept {
+    if (ram_size == 0) { return false; }
+    if (file_size == ram_size) { return true; }
+    return rtc && (file_size == ram_size + kRtcFooter32 || file_size == ram_size + kRtcFooter64);
+}
+
 bool Cartridge::LoadBattery(const std::filesystem::path& path, std::string& error) {
     if (!header_.battery || path.empty()) { return true; }
+    rtc_footer_bytes_ = 0;
+    std::vector<uint8_t> footer;
+    if (!ram_.empty()) {
+        std::error_code ec;
+        const bool exists = std::filesystem::exists(path, ec);
+        if (ec) { error = "Cannot check GB save file: " + ec.message(); return false; }
+        if (exists) {
+            std::vector<uint8_t> bytes;
+            const size_t limit = ram_.size() + (header_.rtc ? kRtcFooter64 : 0);
+            if (!core::ReadWholeFile(path, bytes, error, 1, limit)) { return false; }
+            if (!ValidSaveSize(header_.rtc, ram_.size(), bytes.size())) {
+                error = "GB save size does not match cartridge RAM"; return false;
+            }
+            if (bytes.size() > ram_.size()) {
+                footer.assign(bytes.begin() + static_cast<std::ptrdiff_t>(ram_.size()), bytes.end());
+                rtc_footer_bytes_ = static_cast<uint8_t>(footer.size());
+                bytes.resize(ram_.size());
+            }
+            ram_ = std::move(bytes);
+        }
+        file_ = core::BatteryFile(path);
+    }
     if (header_.rtc) {
-        // Keep the shared clock file's first line, with frozen counter seconds on a second line for halt.
-        rtc_path_ = path; rtc_path_.replace_extension(".rtc");
-        rtc_control_ = clock_.Load(rtc_path_);
-        std::ifstream rtc(rtc_path_);
+        // Keep the shared clock file if one is already next to the ROM; otherwise honor an embedded
+        // mGBA/VBA/SameBoy RTC footer inside the .sav so saves from other emulators work as-is.
+        auto sidecar = path; sidecar.replace_extension(".rtc");
+        std::ifstream rtc(sidecar);
         std::string line;
         if (std::getline(rtc, line)) {
-            if (!(rtc >> halted_seconds_) || halted_seconds_ < 0 || halted_seconds_ >= 512LL * 86400) { halted_seconds_ = 0; }
+            rtc_path_ = std::move(sidecar);
+            rtc_control_ = clock_.Load(rtc_path_);
+            if (!(rtc >> halted_seconds_) || halted_seconds_ < 0 || halted_seconds_ >= kRtcPeriod) { halted_seconds_ = 0; }
             rtc_control_ &= 0xC0;
-        } else { clock_.Reset(); }
+        } else if (!footer.empty()) {
+            rtc_path_.clear();
+            clock_.DetachFile();
+            LoadRtcFooter(footer.data(), footer.size());
+        } else {
+            rtc_path_ = std::move(sidecar);
+            rtc_control_ = clock_.Load(rtc_path_);
+            clock_.Reset();
+        }
     }
-    if (ram_.empty()) { return true; }
-    std::error_code ec;
-    const bool exists = std::filesystem::exists(path, ec);
-    if (ec) { error = "Cannot check GB save file: " + ec.message(); return false; }
-    if (exists) {
-        std::vector<uint8_t> bytes;
-        if (!core::ReadWholeFile(path, bytes, error, 1, ram_.size())) { return false; }
-        if (bytes.size() != ram_.size()) { error = "GB save size does not match cartridge RAM"; return false; }
-        ram_ = std::move(bytes);
-    }
-    file_ = core::BatteryFile(path);
     return true;
 }
 
@@ -180,13 +236,56 @@ void Cartridge::Write8(uint16_t address, uint8_t value) {
     }
 }
 
-namespace {
-constexpr int64_t kRtcPeriod = 512LL * 86400;
-// MBC3 counts elapsed days rather than calendar dates. A fixed origin lets the shared clock keep that count.
-int64_t RtcEpoch() noexcept {
-    std::tm epoch{}; epoch.tm_year = 100; epoch.tm_mon = 0; epoch.tm_mday = 1;
-    return core::CivilSeconds(epoch);
+void Cartridge::LoadRtcFooter(const uint8_t* data, size_t size) noexcept {
+    const int64_t sec = static_cast<int64_t>(ReadLe32(data) % 60);
+    const int64_t min = static_cast<int64_t>(ReadLe32(data + 4) % 60);
+    const int64_t hour = static_cast<int64_t>(ReadLe32(data + 8) % 24);
+    const int64_t dl = static_cast<int64_t>(ReadLe32(data + 12) & 0xFF);
+    const uint8_t dh = static_cast<uint8_t>(ReadLe32(data + 16) & 0xC1);
+    rtc_latched_ = {
+        static_cast<uint8_t>(ReadLe32(data + 20) & 0x3F),
+        static_cast<uint8_t>(ReadLe32(data + 24) & 0x3F),
+        static_cast<uint8_t>(ReadLe32(data + 28) & 0x1F),
+        static_cast<uint8_t>(ReadLe32(data + 32) & 0xFF),
+        static_cast<uint8_t>(ReadLe32(data + 36) & 0xC1),
+    };
+    rtc_latched_valid_ = true;
+    rtc_control_ = dh & 0xC0;
+    int64_t seconds = sec + min * 60 + hour * 3600 + (dl + ((dh & 1) << 8)) * 86400LL;
+    int64_t saved_ts = static_cast<int64_t>(ReadLe32(data + 40));
+    if (size == kRtcFooter64) {
+        const uint64_t hi = ReadLe32(data + 44);
+        saved_ts = static_cast<int64_t>((hi << 32) | static_cast<uint64_t>(ReadLe32(data + 40)));
+    }
+    if ((rtc_control_ & 0x40) == 0 && saved_ts > 0) {
+        const int64_t now = CurrentUnixSeconds();
+        if (now > saved_ts) {
+            seconds += now - saved_ts;
+            if (seconds >= kRtcPeriod) {
+                rtc_control_ |= 0x80;
+                seconds %= kRtcPeriod;
+            }
+        }
+    }
+    halted_seconds_ = seconds % kRtcPeriod;
+    SetRtcSeconds(halted_seconds_);
 }
+
+std::vector<uint8_t> Cartridge::SaveBytes() const {
+    if (!header_.rtc || rtc_footer_bytes_ == 0) { return ram_; }
+    std::vector<uint8_t> out;
+    out.reserve(ram_.size() + rtc_footer_bytes_);
+    out.insert(out.end(), ram_.begin(), ram_.end());
+    const auto current = RtcRegisters();
+    const auto latched = rtc_latched_valid_ ? rtc_latched_ : current;
+    for (uint8_t v : current) { AppendLe32(out, v); }
+    for (uint8_t v : latched) { AppendLe32(out, v); }
+    const uint64_t now = static_cast<uint64_t>(std::max<int64_t>(0, CurrentUnixSeconds()));
+    AppendLe32(out, static_cast<uint32_t>(now & 0xFFFFFFFFu));
+    if (rtc_footer_bytes_ == kRtcFooter64) {
+        AppendLe32(out, static_cast<uint32_t>(now >> 32));
+    }
+    return out;
 }
 
 std::array<uint8_t, 5> Cartridge::RtcRegisters() const noexcept {
@@ -213,16 +312,21 @@ void Cartridge::WriteRtc(uint8_t value) {
     rtc_control_ = registers[4] & 0xC0;
     halted_seconds_ = seconds;
     SetRtcSeconds(seconds);
+    if (rtc_footer_bytes_ != 0) { file_.Changed(); }
 }
 
 bool Cartridge::Flush(std::string& error) {
     if (!header_.battery) { return true; }
-    if (!file_.Flush(ram_, error)) { return false; }
-    if (!header_.rtc || rtc_path_.empty()) { return true; }
-    const auto previous_control = rtc_control_;
-    RtcRegisters();
-    if (rtc_control_ != previous_control) { clock_.MarkChanged(); }
-    if (!clock_.changed()) { return true; }
+    if (header_.rtc) {
+        const auto previous_control = rtc_control_;
+        RtcRegisters();
+        if (rtc_control_ != previous_control) {
+            clock_.MarkChanged();
+            if (rtc_footer_bytes_ != 0) { file_.Changed(); }
+        }
+    }
+    if (!file_.Flush(SaveBytes(), error)) { return false; }
+    if (!header_.rtc || rtc_path_.empty() || !clock_.changed()) { return true; }
     if (!clock_.Flush(error, rtc_control_)) { return false; }
     std::vector<uint8_t> bytes;
     if (!core::ReadWholeFile(rtc_path_, bytes, error)) { clock_.MarkChanged(); return false; }

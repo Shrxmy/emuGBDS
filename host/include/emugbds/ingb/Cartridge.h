@@ -34,6 +34,8 @@ public:
     const core::BatteryFile& file() const noexcept { return file_; }
     const GbCartridgeHeaderInfo& header() const noexcept { return header_; }
     const std::vector<uint8_t>& ram() const noexcept { return ram_; }
+    std::vector<uint8_t> SaveBytes() const;
+    static bool ValidSaveSize(bool rtc, size_t ram_size, size_t file_size) noexcept;
     bool rumble_active() const noexcept { return rumble_active_; }
     void SyncState(core::StateStream& s);
 
@@ -41,6 +43,7 @@ private:
     enum class Mapper : uint8_t { Rom, Mbc1, Mbc2, Mbc3, Mbc5 };
     size_t RamOffset(uint16_t address) const noexcept;
     std::array<uint8_t, 5> RtcRegisters() const noexcept;
+    void LoadRtcFooter(const uint8_t* data, size_t size) noexcept;
     void WriteRtc(uint8_t value);
     void SetRtcSeconds(int64_t seconds) noexcept;
     GbCartridgeHeaderInfo header_;
@@ -48,7 +51,7 @@ private:
     core::BatteryFile file_;
     Mapper mapper_ = Mapper::Rom;
     uint16_t rom_bank_ = 1;
-    uint8_t upper_bank_ = 0, mode_ = 0, latch_write_ = 0xFF;
+    uint8_t upper_bank_ = 0, mode_ = 0, latch_write_ = 0xFF, rtc_footer_bytes_ = 0;
     mutable uint8_t rtc_control_ = 0;
     std::array<uint8_t, 5> rtc_latched_{};
     core::SettableClock clock_;

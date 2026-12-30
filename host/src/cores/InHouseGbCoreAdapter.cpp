@@ -74,7 +74,7 @@ bool InHouseGbCoreAdapter::LoadState(const std::vector<uint8_t>& data, std::stri
 std::vector<core::UnsavedFile> InHouseGbCoreAdapter::UnsavedSaves() const {
     if (core_) {
         const auto& cart = core_->bus().cartridge();
-        if (cart.file().dirty() && !cart.file().path().empty()) return {{cart.file().path(), cart.ram()}};
+        if (cart.file().dirty() && !cart.file().path().empty()) return {{cart.file().path(), cart.SaveBytes()}};
     }
     return {};
 }

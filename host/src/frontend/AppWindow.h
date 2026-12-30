@@ -555,6 +555,7 @@ private:
     std::filesystem::path vault_save_;
     int64_t vault_save_time_ = 0;
     std::optional<size_t> vault_gb_ram_;
+    bool vault_gb_rtc_ = false;
     std::optional<ingba::BackupType> vault_chip_; // of a GBA game whose ROM could be read
     std::string vault_now_;                       // the current save in words
     uint64_t vault_now_size_ = 0;

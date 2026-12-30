@@ -160,6 +160,65 @@ void Rtc(TestContext& t) {
     running.Write8(0, 10); running.Write8(0x4000, 8);
     t.Expect(running.Read8(0xA000) == 6, "running RTC includes elapsed offline seconds");
     running.Write8(0x4000, 9); t.Expect(running.Read8(0xA000) == 2, "running RTC includes elapsed offline minutes");
+
+    // Embedded 48-byte (64-bit timestamp) and 44-byte (32-bit timestamp) mGBA/VBA/SameBoy RTC footers.
+    auto append32 = [](std::vector<uint8_t>& out, uint32_t v) {
+        out.push_back(static_cast<uint8_t>(v)); out.push_back(static_cast<uint8_t>(v >> 8));
+        out.push_back(static_cast<uint8_t>(v >> 16)); out.push_back(static_cast<uint8_t>(v >> 24));
+    };
+    const auto dir = MakeTempRoot() / "gb-rtc-footer";
+    const auto rom64 = dir / "crystal64.gbc";
+    const auto sav64 = dir / "crystal64.sav";
+    WriteFile(rom64, Rom(0x10, 0, 3));
+    std::vector<uint8_t> save64(0x8000, 0xAA);
+    save64[0] = 0x42;
+    const int64_t saved_ts = 1800000000;
+    for (uint32_t v : {50u, 59u, 23u, 255u, 1u}) { append32(save64, v); } // 10s before day-512 carry
+    for (uint32_t v : {11u, 22u, 3u, 4u, 0u}) { append32(save64, v); }    // latched snapshot
+    append32(save64, static_cast<uint32_t>(saved_ts & 0xFFFFFFFFu));
+    append32(save64, static_cast<uint32_t>(static_cast<uint64_t>(saved_ts) >> 32));
+    WriteFile(sav64, save64);
+    core::fixed_console_time = saved_ts + 25;
+    ingb::Cartridge c64;
+    t.Expect(c64.Load(rom64, error), "48-byte MBC3 RTC save loads");
+    c64.Write8(0, 10);
+    t.Expect(c64.Read8(0xA000) == 0x42 && !c64.file().dirty(), "48-byte save loads SRAM without marking dirty");
+    c64.Write8(0x4000, 8); t.Expect(c64.Read8(0xA000) == 11, "48-byte save restores latched seconds");
+    c64.Write8(0x6000, 0); c64.Write8(0x6000, 1);
+    c64.Write8(0x4000, 8); t.Expect(c64.Read8(0xA000) == 15, "48-byte save advances offline seconds across wrap");
+    c64.Write8(0x4000, 12); t.Expect(c64.Read8(0xA000) == 0x80, "48-byte save sets carry bit on 512-day wrap");
+    c64.Write8(0x4000, 0); c64.Write8(0xA000, 0x99);
+    core::fixed_console_time = saved_ts + 40;
+    t.Expect(c64.Flush(error), "48-byte MBC3 save flushes");
+    t.Expect(std::filesystem::file_size(sav64) == 0x8000 + 48 && !std::filesystem::exists(dir / "crystal64.rtc"),
+        "48-byte save preserves footer size without creating an extra .rtc sidecar");
+    core::fixed_console_time = saved_ts + 50;
+    ingb::Cartridge c64_reload;
+    t.Expect(c64_reload.Load(rom64, error), "flushed 48-byte save reloads");
+    c64_reload.Write8(0, 10);
+    t.Expect(c64_reload.Read8(0xA000) == 0x99, "flushed 48-byte save keeps SRAM");
+    c64_reload.Write8(0x6000, 0); c64_reload.Write8(0x6000, 1);
+    c64_reload.Write8(0x4000, 8); t.Expect(c64_reload.Read8(0xA000) == 40, "flushed 48-byte timestamp advances on reload");
+
+    const auto rom32 = dir / "gold32.gbc";
+    const auto sav32 = dir / "gold32.sav";
+    WriteFile(rom32, Rom(0x10, 0, 3));
+    std::vector<uint8_t> save32(0x8000, 0x55);
+    for (uint32_t v : {5u, 10u, 2u, 1u, 0u}) { append32(save32, v); }
+    for (uint32_t v : {5u, 10u, 2u, 1u, 0u}) { append32(save32, v); }
+    append32(save32, static_cast<uint32_t>(saved_ts));
+    WriteFile(sav32, save32);
+    core::fixed_console_time = saved_ts + 7;
+    ingb::Cartridge c32;
+    t.Expect(c32.Load(rom32, error), "44-byte MBC3 RTC save loads");
+    c32.Write8(0, 10); c32.Write8(0x6000, 0); c32.Write8(0x6000, 1);
+    c32.Write8(0x4000, 8); t.Expect(c32.Read8(0xA000) == 12, "44-byte save advances offline seconds");
+    c32.Write8(0x4000, 8); c32.Write8(0xA000, 33);
+    t.Expect(c32.file().dirty() && c32.Flush(error) && std::filesystem::file_size(sav32) == 0x8000 + 44,
+        "44-byte save flushes on RTC write and preserves 44-byte footer");
+
+    t.Expect(!ingb::Cartridge::ValidSaveSize(false, 0x8000, 0x8000 + 48) &&
+        !ingb::Cartridge::ValidSaveSize(true, 0x8000, 0x8000 + 12), "invalid GB save sizes are rejected");
     core::fixed_console_time = previous_time;
 }
 void CgbBanksAndDma(TestContext& t) {

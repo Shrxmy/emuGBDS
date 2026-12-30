@@ -40,12 +40,16 @@ void App::OpenVault(const std::filesystem::path& rom) {
     vault_save_.replace_extension(".sav");
     vault_chip_.reset();
     vault_gb_ram_.reset();
+    vault_gb_rtc_ = false;
     const auto extension = Lower(rom.extension().u8string());
     if (extension == ".gb" || extension == ".gbc") {
         std::vector<uint8_t> bytes;
         std::string error;
         ingb::Cartridge cart;
-        if (core::ReadWholeFile(rom, bytes, error, 1, 0x800000) && cart.Load(bytes, error)) vault_gb_ram_ = cart.ram().size();
+        if (core::ReadWholeFile(rom, bytes, error, 1, 0x800000) && cart.Load(bytes, error)) {
+            vault_gb_ram_ = cart.ram().size();
+            vault_gb_rtc_ = cart.header().rtc;
+        }
     }
     if (Lower(rom.extension().u8string()) == ".gba") {
         core::RomImage image;
@@ -65,7 +69,10 @@ std::string App::VaultProblem(const std::vector<uint8_t>& bytes) const {
         return "This file cannot be read";
     }
     const std::string size = std::to_string(bytes.size()) + " bytes";
-    if (vault_gb_ram_) return bytes.size() == *vault_gb_ram_ ? std::string() : size + " do not fit this GB cartridge";
+    if (vault_gb_ram_) {
+        return ingb::Cartridge::ValidSaveSize(vault_gb_rtc_, *vault_gb_ram_, bytes.size())
+            ? std::string() : size + " do not fit this GB cartridge";
+    }
     if (vault_chip_) {
         return ingba::Backup::ValidSize(*vault_chip_, bytes.size()) ? std::string()
             : size + " do not fit this game's " + ChipName(*vault_chip_) + " save chip";
