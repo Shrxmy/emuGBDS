@@ -192,6 +192,10 @@ void App::DrawMenuBar() {
             StartDs(true);
         }
         ImGui::SetItemTooltip("Boots the DS menu with the cartridges in both slots");
+        if (ImGui::MenuItem("Start DSi menu (experimental)")) {
+            StartDsiMenu();
+        }
+        ImGui::SetItemTooltip("Boots the Nintendo DSi Launcher from your read-only NAND image");
         ImGui::Separator();
         if (ImGui::MenuItem("Settings...", HotkeyLabel(Hotkey::Settings))) {
             OpenSettings(settings_page_);

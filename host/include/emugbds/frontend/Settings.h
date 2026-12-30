@@ -82,6 +82,10 @@ struct Settings {
     std::string nds_bios7;
     std::string nds_bios9;
     std::string nds_firmware;
+    std::string dsi_bios7;
+    std::string dsi_bios9;
+    std::string dsi_firmware;
+    std::string dsi_nand;
     std::string last_directory;
     std::string last_bios_directory;
     std::vector<std::string> recent_roms; // most recent first
@@ -100,6 +104,7 @@ struct Settings {
     int fast_forward_speed = 4; // emulated frames per shown frame; 0 = unlimited
     bool fast_forward_toggles = false; // its key switches it on and off instead of being held
     bool gba_via_ds_firmware = false;
+    bool prefer_dsi_mode = false; // run .nds games in experimental Nintendo DSi mode when DSi files are available
     int sunlight = 0; // percent, on the solar sensor of the Boktai cartridges; dark, as the game first asks for it
     int volume = 100; // percent
     bool muted = false;

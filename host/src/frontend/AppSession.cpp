@@ -39,7 +39,15 @@ void App::OpenRom(const std::filesystem::path& rom) {
         config.gba_rom_path = rom;
     }
     std::vector<std::string> problems = ResolvePaths(config);
-    if (!slot2_problem.empty()) {
+    if (extension == ".nds" && settings_.prefer_dsi_mode) {
+        if (MissingDsiFiles(config).empty()) {
+            config.dsi_mode = true;
+            config.slot2_rom_path.reset(); // Nintendo DSi has no GBA Slot-2
+        } else {
+            problems.push_back("Nintendo DSi mode needs DSi BIOS, firmware and NAND in Settings > BIOS files. Running in DS mode instead.");
+        }
+    }
+    if (!slot2_problem.empty() && !config.dsi_mode) {
         problems.push_back("Slot-2 is empty this time. " + slot2_problem);
     }
     Boot(config, problems);
@@ -61,6 +69,10 @@ std::vector<std::string> App::ResolvePaths(runtime::BootConfig& config) const {
     fill(config.nds_bios7_path, settings_.nds_bios7);
     fill(config.nds_bios9_path, settings_.nds_bios9);
     fill(config.nds_firmware_path, settings_.nds_firmware);
+    fill(config.dsi_bios7_path, settings_.dsi_bios7);
+    fill(config.dsi_bios9_path, settings_.dsi_bios9);
+    fill(config.dsi_firmware_path, settings_.dsi_firmware);
+    fill(config.dsi_nand_path, settings_.dsi_nand);
     // Besides the working folder, look for bios/ next to the executable and two folders up
     // (a build folder such as build/Release inside the project).
     std::filesystem::path base = BasePath();
@@ -70,7 +82,9 @@ std::vector<std::string> App::ResolvePaths(runtime::BootConfig& config) const {
     std::vector<std::string> problems;
     boot::ResolveDefaultBootPaths(config, {base, base.parent_path(), base.parent_path().parent_path()}, &problems);
     for (std::string& problem : problems) {
-        problem += " The built-in replacement is used.";
+        if (problem.rfind("DSi ", 0) != 0) {
+            problem += " The built-in replacement is used.";
+        }
     }
     if (options_.no_gba_bios) {
         config.gba_bios_path.reset();
@@ -99,6 +113,38 @@ void App::ShowMissingDsFiles(const std::string& missing) {
     ShowError("The DS menu needs files from a real DS, and these are missing or unusable: " + missing +
         ".\n\nPut them in bios\\nds-bios\\ next to emugbds.exe, or choose them in Settings > BIOS files. "
         "DS games also start without them, straight from File > Open ROM.", ErrorAction::BiosSettings);
+}
+
+
+std::string App::MissingDsiFiles(const runtime::BootConfig& config) {
+    std::string missing;
+    for (const auto& [path, name] : {
+             std::make_pair(&config.dsi_bios7_path, "DSi ARM7 BIOS (biosdsi7.bin)"),
+             std::make_pair(&config.dsi_bios9_path, "DSi ARM9 BIOS (biosdsi9.bin)"),
+             std::make_pair(&config.dsi_firmware_path, "DSi firmware (dsifirmware.bin)"),
+             std::make_pair(&config.dsi_nand_path, "DSi NAND (dsinand.bin)")}) {
+        if (!path->has_value()) {
+            missing += (missing.empty() ? "" : ", ") + std::string(name);
+        }
+    }
+    return missing;
+}
+
+
+void App::ShowMissingDsiFiles(const std::string& missing) {
+    ShowError("Nintendo DSi mode needs files from a real DSi, and these are missing or unusable: " + missing +
+        ".\n\nPut them in bios\\dsi-bios\\ next to emugbds.exe, or choose them in Settings > BIOS files. "
+        "Your original NAND file is opened read-only and never modified.", ErrorAction::BiosSettings);
+}
+
+
+void App::StartDsiMenu() {
+    runtime::BootConfig config;
+    config.mode_hint = core::ModeHint::DS;
+    config.dsi_mode = true;
+    config.dsi_menu = true;
+    ResolvePaths(config);
+    Boot(config);
 }
 
 
@@ -140,7 +186,12 @@ void App::EndSession() {
 
 void App::Boot(const runtime::BootConfig& config, const std::vector<std::string>& problems, core::SaveLocks keep) {
     const bool ds_boot = runtime::RuntimeKernel::ResolveMode(config) == core::EmuMode::DS;
-    if (ds_boot && (config.ds_menu || config.ds_boot_mode == core::DsBootMode::DsFirmware)) {
+    if (ds_boot && config.dsi_mode) {
+        if (const std::string missing = MissingDsiFiles(config); !missing.empty()) {
+            ShowMissingDsiFiles(missing);
+            return;
+        }
+    } else if (ds_boot && (config.ds_menu || config.ds_boot_mode == core::DsBootMode::DsFirmware)) {
         if (const std::string missing = MissingDsFiles(config); !missing.empty()) {
             ShowMissingDsFiles(missing);
             return;
@@ -151,15 +202,20 @@ void App::Boot(const runtime::BootConfig& config, const std::vector<std::string>
     std::vector<std::string> notices;
     std::copy_if(problems.begin(), problems.end(), std::back_inserter(notices), [&](const std::string& problem) {
         if (problem.rfind("GBA BIOS", 0) == 0) return uses_gba_bios;
-        if (problem.rfind("DS ", 0) == 0) return ds_boot;
+        if (problem.rfind("DSi ", 0) == 0) return ds_boot && config.dsi_mode;
+        if (problem.rfind("DS ", 0) == 0) return ds_boot && !config.dsi_mode;
         if (problem.rfind("GB boot ROM", 0) == 0 || problem.rfind("GBC boot ROM", 0) == 0) return config.gb_rom_path.has_value();
         return true;
     });
     using boot::SystemFile;
     for (const auto& [file, used, kind] : {std::make_tuple(&config.gba_bios_path, uses_gba_bios, SystemFile::GbaBios),
-             std::make_tuple(&config.nds_bios7_path, ds_boot, SystemFile::DsBios),
-             std::make_tuple(&config.nds_bios9_path, ds_boot, SystemFile::DsBios),
-             std::make_tuple(&config.nds_firmware_path, ds_boot, SystemFile::DsFirmware)}) {
+             std::make_tuple(&config.nds_bios7_path, ds_boot && !config.dsi_mode, SystemFile::DsBios),
+             std::make_tuple(&config.nds_bios9_path, ds_boot && !config.dsi_mode, SystemFile::DsBios),
+             std::make_tuple(&config.nds_firmware_path, ds_boot && !config.dsi_mode, SystemFile::DsFirmware),
+             std::make_tuple(&config.dsi_bios7_path, ds_boot && config.dsi_mode, SystemFile::DsiBios),
+             std::make_tuple(&config.dsi_bios9_path, ds_boot && config.dsi_mode, SystemFile::DsiBios),
+             std::make_tuple(&config.dsi_firmware_path, ds_boot && config.dsi_mode, SystemFile::DsiFirmware),
+             std::make_tuple(&config.dsi_nand_path, ds_boot && config.dsi_mode, SystemFile::DsiNand)}) {
         if (used && *file) {
             if (const boot::RomCheck check = boot::CheckSystemFile(**file, kind); !check.error.empty()) {
                 notices.push_back(check.error + " Games may not start (Settings > BIOS files).");
@@ -236,7 +292,7 @@ void App::Boot(const runtime::BootConfig& config, const std::vector<std::string>
         carts_ = inserted(config);
     }
     carts_stale_ = true;
-    if (!config.ds_menu) {
+    if (!config.ds_menu && !config.dsi_menu) {
         game_key_ = rom ? AbsoluteKey(*rom) : std::string();
     }
     RebuildBindings();
@@ -254,7 +310,7 @@ void App::Boot(const runtime::BootConfig& config, const std::vector<std::string>
     if (started.slot2_save_in_memory && started.slot2_rom_path && boot::SharedSaveWarning(*started.slot2_rom_path).empty()) {
         unkept.push_back("the Slot-2 cartridge's save");
     }
-    if (started.firmware_save_in_memory) {
+    if (started.firmware_save_in_memory && !started.dsi_mode) {
         unkept.push_back("the DS firmware's settings");
     }
     if (!unkept.empty()) {
@@ -382,6 +438,9 @@ std::string App::GameName() const {
         return {};
     }
     const std::optional<std::filesystem::path> rom = GameRom();
+    if (session_->config().dsi_menu && session_->kernel().active_mode() == core::EmuMode::DS) {
+        return "DSi menu";
+    }
     const bool menu = session_->config().ds_menu && session_->kernel().active_mode() == core::EmuMode::DS;
     return menu || !rom ? "DS menu" : rom->stem().u8string();
 }

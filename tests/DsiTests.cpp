@@ -1,7 +1,12 @@
 #include "TestSupport.h"
+#include "emugbds/boot/BootPolicy.h"
+#include "emugbds/cores/InHouseDsCoreAdapter.h"
+#include "emugbds/cores/InHouseGbCoreAdapter.h"
+#include "emugbds/cores/InHouseGbaCoreAdapter.h"
 #include "emugbds/inds/DsiCrypto.h"
 #include "emugbds/inds/DsiNand.h"
 #include "emugbds/inds/DsiNandFs.h"
+#include "emugbds/runtime/RuntimeKernel.h"
 
 namespace emugbds::tests {
 namespace {
@@ -941,6 +946,24 @@ void TestNandFat16Title(TestContext& t) {
             "NAND boot selects 16 MiB and fast clock and copies SCFG_EXT7 boot information");
         std::vector<uint8_t> state;
         t.Expect(machine->SaveState(state, error) && machine->LoadState(state, error), "NAND title state round trip retains executable identity");
+
+        // Exercise Milestone 4 BootPolicy + RuntimeKernel + InHouseDsCoreAdapter DSi menu direct boot.
+        t.Expect(boot::CheckSystemFile(path, boot::SystemFile::DsiNand).error.empty(),
+            "BootPolicy accepts a valid encrypted synthetic DSi NAND read-only");
+        runtime::BootConfig cfg;
+        cfg.mode_hint = core::ModeHint::DS;
+        cfg.dsi_mode = true;
+        cfg.dsi_menu = true;
+        cfg.dsi_nand_path = path;
+        runtime::RuntimeKernel kernel(
+            std::make_unique<cores::InHouseDsCoreAdapter>(),
+            std::make_unique<cores::InHouseGbaCoreAdapter>(),
+            std::make_unique<cores::InHouseGbCoreAdapter>());
+        runtime::TickResult tick{};
+        t.Expect(kernel.Boot(cfg, error) && kernel.Tick(tick, error) && kernel.Tick(tick, error) &&
+            tick.output.video.has_value() && tick.output.video->width == 256u && tick.output.video->height == 384u,
+            "RuntimeKernel boots DSi menu directly via InHouseDsCoreAdapter and outputs dual-screen frames");
+        kernel.Shutdown();
     }
     // Corrupt encrypted sectors only in the disposable image's in-memory overlay.
     const auto overlay = [&](uint32_t sector) {

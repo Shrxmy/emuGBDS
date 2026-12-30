@@ -39,7 +39,7 @@ std::unique_ptr<Session> Session::Start(runtime::BootConfig config, std::string&
     };
     config.save_in_memory = protected_save(config.gb_rom_path ? config.gb_rom_path : ds ? config.nds_rom_path : config.gba_rom_path);
     config.slot2_save_in_memory = (ds || !config.gba_rom_path.has_value()) && protected_save(config.slot2_rom_path);
-    config.firmware_save_in_memory = ds && config.nds_firmware_path && !locks.Claim(*config.nds_firmware_path, keep);
+    config.firmware_save_in_memory = config.dsi_mode || (ds && config.nds_firmware_path && !locks.Claim(*config.nds_firmware_path, keep));
     std::unique_ptr<Session> session(new Session(
         std::make_unique<cores::InHouseDsCoreAdapter>(), std::make_unique<cores::InHouseGbaCoreAdapter>(), std::make_unique<cores::InHouseGbCoreAdapter>(), config));
     session->locks_ = std::move(locks);

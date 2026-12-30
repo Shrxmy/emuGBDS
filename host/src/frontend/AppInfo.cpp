@@ -259,12 +259,17 @@ void App::ExportReport() {
 // Looks at the files the next game would start with.
 void App::RefreshBios() {
     using boot::SystemFile;
-    constexpr std::array kinds{SystemFile::GbaBios, SystemFile::DsBios, SystemFile::DsBios, SystemFile::DsFirmware, SystemFile::GbBoot, SystemFile::GbcBoot};
+    constexpr std::array kinds{
+        SystemFile::GbaBios, SystemFile::DsBios, SystemFile::DsBios, SystemFile::DsFirmware,
+        SystemFile::GbBoot, SystemFile::GbcBoot,
+        SystemFile::DsiBios, SystemFile::DsiBios, SystemFile::DsiFirmware, SystemFile::DsiNand};
     bios_stale_ = false;
     runtime::BootConfig config;
     const std::vector<std::string> problems = ResolvePaths(config);
-    const std::array<const std::optional<std::filesystem::path>*, 6> paths = {
-        &config.gba_bios_path, &config.nds_bios7_path, &config.nds_bios9_path, &config.nds_firmware_path, &config.gb_boot_rom_path, &config.gbc_boot_rom_path};
+    const std::array<const std::optional<std::filesystem::path>*, 10> paths = {
+        &config.gba_bios_path, &config.nds_bios7_path, &config.nds_bios9_path, &config.nds_firmware_path,
+        &config.gb_boot_rom_path, &config.gbc_boot_rom_path,
+        &config.dsi_bios7_path, &config.dsi_bios9_path, &config.dsi_firmware_path, &config.dsi_nand_path};
     for (size_t i = 0; i < bios_.size(); ++i) {
         BiosView& view = bios_[i];
         view = {};
@@ -278,14 +283,17 @@ void App::RefreshBios() {
         } else if (problem != problems.end()) {
             view.text = "Not used: " + problem->substr(refused.size());
             view.bad = true;
-            view.summary = "file refused, built in";
+            view.summary = i >= 6u ? "file refused" : "file refused, built in";
         } else {
-            view.text = i >= 4u ? "No file: the game starts after the boot animation." : i != 0u ? "No file: the built-in replacement is used."
+            view.text = i >= 6u ? "No file: optional, needed for Nintendo DSi mode (original NAND is never modified)."
+                : i >= 4u ? "No file: the game starts after the boot animation."
+                : i != 0u ? "No file: the built-in replacement is used."
                 : options_.no_gba_bios ? "Turned off with --no-bios-gba." : "No file: the built-in replacement is used. The music of some games needs the file.";
-            view.summary = "built in";
+            view.summary = i >= 6u ? "not set" : "built in";
         }
     }
     ds_menu_missing_ = MissingDsFiles(config);
+    dsi_missing_ = MissingDsiFiles(config);
 }
 
 } // namespace emugbds::frontend

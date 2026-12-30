@@ -104,7 +104,9 @@ constexpr std::array<SaveChip, 7> kSaveChips = {{
 }};
 
 // In the order of App::PathSetting; boot::ResolveDefaultBootPaths names them the same way.
-constexpr std::array<const char*, 6> kBiosNames = {"GBA BIOS", "DS ARM7 BIOS", "DS ARM9 BIOS", "DS firmware", "GB boot ROM", "GBC boot ROM"};
+constexpr std::array<const char*, 10> kBiosNames = {
+    "GBA BIOS", "DS ARM7 BIOS", "DS ARM9 BIOS", "DS firmware", "GB boot ROM", "GBC boot ROM",
+    "DSi ARM7 BIOS", "DSi ARM9 BIOS", "DSi firmware", "DSi NAND"};
 
 const char* ChipName(ingba::BackupType type);
 
@@ -138,7 +140,7 @@ public: // the tests look at and set everything
 #else
 private:
 #endif
-    enum class Browse { Rom, GbaBios, Bios7, Bios9, Firmware, GbBoot, GbcBoot, Slot1, Slot2 };
+    enum class Browse { Rom, GbaBios, Bios7, Bios9, Firmware, GbBoot, GbcBoot, DsiBios7, DsiBios9, DsiFirmware, DsiNand, Slot1, Slot2 };
     enum class Page { General, Video, Sound, Controls, Saves, Ds, Bios, Game }; // of the Settings window
     enum class SlotAction { Overwrite, Rename, Delete, LoadLegacy };                 // that a dialog asks about
     enum class ErrorAction { None, BiosSettings, SaveBackups };           // a button besides OK
@@ -239,6 +241,9 @@ private:
     // The console's DS files that `config` lacks for starting the DS menu; empty: none.
     static std::string MissingDsFiles(const runtime::BootConfig& config);
     void ShowMissingDsFiles(const std::string& missing);
+    static std::string MissingDsiFiles(const runtime::BootConfig& config);
+    void ShowMissingDsiFiles(const std::string& missing);
+    void StartDsiMenu();
     std::optional<std::filesystem::path> GameRom() const; // the one whose battery save is in use
     void ResetGame();
     // The running game's save states: states/<game>-<id>.state next to the executable is slot 1
@@ -547,7 +552,7 @@ private:
     uint32_t stick_mask_ = 0u;          // the left stick as the D-pad
     bool trigger_fast_forward_ = false; // right trigger held
     bool auto_paused_ = false;          // paused because the window lost focus
-    std::array<std::array<char, 1024>, 6> path_edit_{};
+    std::array<std::array<char, 1024>, 10> path_edit_{};
     bool show_vault_ = false;
     bool vault_stale_ = true;
     std::filesystem::path vault_rom_;
@@ -571,9 +576,10 @@ private:
     bool report_names_game_ = false;
     std::string report_; // as shown, copied and saved
     std::filesystem::path report_path_; // where it was saved; empty: not yet
-    std::array<BiosView, 6> bios_{};
+    std::array<BiosView, 10> bios_{};
     bool bios_stale_ = true;
     std::string ds_menu_missing_;
+    std::string dsi_missing_;
     bool bios_calls_warned_ = false;
     int save_chip_choice_ = 4;
     bool confirm_save_chip_ = false;

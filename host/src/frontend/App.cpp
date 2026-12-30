@@ -582,7 +582,11 @@ std::string* App::PathSetting(int index) {
     case 2: return &settings_.nds_bios9;
     case 3: return &settings_.nds_firmware;
     case 4: return &settings_.gb_boot_rom;
-    default: return &settings_.gbc_boot_rom;
+    case 5: return &settings_.gbc_boot_rom;
+    case 6: return &settings_.dsi_bios7;
+    case 7: return &settings_.dsi_bios9;
+    case 8: return &settings_.dsi_firmware;
+    default: return &settings_.dsi_nand;
     }
 }
 

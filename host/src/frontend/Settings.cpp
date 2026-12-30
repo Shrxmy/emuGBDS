@@ -18,11 +18,12 @@ constexpr size_t kMaxListed = 64u; // recent games read back: eight, and any num
 constexpr int kFarAway = 100000;   // no screen reaches here
 constexpr std::array<const char*, 3> kThemeNames = {"system", "dark", "light"};
 
-constexpr std::array<std::pair<const char*, bool Settings::*>, 12> kFlags = {{
+constexpr std::array<std::pair<const char*, bool Settings::*>, 13> kFlags = {{
     {"ds_swap", &Settings::ds_swap},
     {"integer_scaling", &Settings::integer_scaling},
     {"fast_forward_toggles", &Settings::fast_forward_toggles},
     {"gba_via_ds_firmware", &Settings::gba_via_ds_firmware},
+    {"prefer_dsi_mode", &Settings::prefer_dsi_mode},
     {"muted", &Settings::muted},
     {"pause_on_focus_loss", &Settings::pause_on_focus_loss},
     {"use_microphone", &Settings::use_microphone},
@@ -200,6 +201,14 @@ bool Settings::Load(const std::filesystem::path& path, std::string& error, bool*
             nds_bios9 = value;
         } else if (key == "nds_firmware") {
             nds_firmware = value;
+        } else if (key == "dsi_bios7") {
+            dsi_bios7 = value;
+        } else if (key == "dsi_bios9") {
+            dsi_bios9 = value;
+        } else if (key == "dsi_firmware") {
+            dsi_firmware = value;
+        } else if (key == "dsi_nand") {
+            dsi_nand = value;
         } else if (key == "last_directory") {
             last_directory = value;
         } else if (key == "last_bios_directory") {
@@ -295,6 +304,10 @@ bool Settings::Save(const std::filesystem::path& path, std::string& error) const
            << "nds_bios7=" << nds_bios7 << "\n"
            << "nds_bios9=" << nds_bios9 << "\n"
            << "nds_firmware=" << nds_firmware << "\n"
+           << "dsi_bios7=" << dsi_bios7 << "\n"
+           << "dsi_bios9=" << dsi_bios9 << "\n"
+           << "dsi_firmware=" << dsi_firmware << "\n"
+           << "dsi_nand=" << dsi_nand << "\n"
            << "last_directory=" << last_directory << "\n"
            << "last_bios_directory=" << last_bios_directory << "\n";
     for (const std::string& rom : recent_roms) {

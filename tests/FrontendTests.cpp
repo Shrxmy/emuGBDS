@@ -301,6 +301,21 @@ void TestFileChecks(TestContext& t) {
     WriteFile(bios, image);
     t.Expect(boot::CheckSystemFile(bios, boot::SystemFile::GbaBios).error.empty() && !boot::CheckSystemFile(bios, boot::SystemFile::GbaBios).warning.empty() && boot::CheckSystemFile(bios, boot::SystemFile::DsBios).error.empty(),
         "another BIOS may be used, with a word about it");
+    const auto dsi_bios = dir / "biosdsi7.bin";
+    WriteFile(dsi_bios, std::vector<uint8_t>(0x10000u, 0xA5u));
+    t.Expect(boot::CheckSystemFile(dsi_bios, boot::SystemFile::DsiBios).error.find("blank") != std::string::npos,
+        "a blank DSi BIOS is rejected");
+    {
+        std::vector<uint8_t> dsi_bytes(0x10000u, 0xEAu);
+        dsi_bytes[0] = 0x12u;
+        WriteFile(dsi_bios, dsi_bytes);
+        t.Expect(boot::CheckSystemFile(dsi_bios, boot::SystemFile::DsiBios).error.empty(),
+            "a 64 KiB non-blank DSi BIOS passes validation");
+    }
+    const auto bad_nand = dir / "bad_nand.bin";
+    WriteFile(bad_nand, std::vector<uint8_t>(128u, 0x00u));
+    t.Expect(!boot::CheckSystemFile(bad_nand, boot::SystemFile::DsiNand).error.empty(),
+        "a truncated DSi NAND image is rejected without crashing");
 
     // Too large to be what they say they are: refused by their size alone, before memory is taken for them.
     const auto huge = dir / "huge";
@@ -476,6 +491,12 @@ void TestFrontendSettings(TestContext& t) {
 
     settings.gba_bios = "D:/bios/gba bios.bin";
     settings.nds_firmware = "fw.bin";
+    settings.dsi_bios7 = "D:/dsi/biosdsi7.bin";
+    settings.dsi_bios9 = "D:/dsi/biosdsi9.bin";
+    settings.dsi_firmware = "D:/dsi/dsifirmware.bin";
+    settings.dsi_nand = "D:/dsi/dsinand.bin";
+    t.Expect(!Settings{}.prefer_dsi_mode, "DSi mode defaults to off so DS stays the default");
+    settings.prefer_dsi_mode = true;
     settings.last_directory = "D:/roms";
     settings.ds_scale = 4;
     settings.ds_layout = DsLayout::Horizontal;
@@ -518,6 +539,9 @@ void TestFrontendSettings(TestContext& t) {
     Settings reloaded;
     t.Expect(reloaded.Load(path, error), "saved settings load");
     t.Expect(reloaded.gba_bios == settings.gba_bios && reloaded.nds_firmware == "fw.bin" &&
+        reloaded.dsi_bios7 == settings.dsi_bios7 && reloaded.dsi_bios9 == settings.dsi_bios9 &&
+        reloaded.dsi_firmware == settings.dsi_firmware && reloaded.dsi_nand == settings.dsi_nand &&
+        reloaded.prefer_dsi_mode &&
         reloaded.nds_bios7.empty() && reloaded.last_directory == "D:/roms" &&
         reloaded.recent_roms == settings.recent_roms && reloaded.ds_scale == 4 &&
         reloaded.ds_layout == DsLayout::Horizontal && reloaded.fast_forward_speed == 0 &&

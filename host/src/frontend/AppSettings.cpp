@@ -342,6 +342,12 @@ void App::DrawDsPage() {
         SaveSettings();
     }
     ImGui::TextDisabled("Needs the DS BIOS and firmware; pick \"Start GBA game\" there.");
+    ImGui::SeparatorText("Nintendo DSi (experimental)");
+    if (ImGui::Checkbox("Run DS games in Nintendo DSi mode", &settings_.prefer_dsi_mode)) {
+        SaveSettings();
+    }
+    ImGui::TextWrapped("Uses your DSi BIOS, firmware and NAND from Settings > BIOS files when available. "
+                       "Your original NAND image is opened read-only and never modified.");
     ImGui::SeparatorText("Save chip");
     const std::optional<std::filesystem::path> save = DsSavePath();
     if (!save.has_value()) {
@@ -394,8 +400,18 @@ void App::DrawBiosPage() {
         ImGui::TextDisabled("DS games run without files. The DS menu still needs: %s.", ds_menu_missing_.c_str());
         ImGui::PopTextWrapPos();
     }
+    if (dsi_missing_.empty()) {
+        ImGui::TextDisabled("Nintendo DSi mode has all four system files ready (NAND is read-only).");
+    } else {
+        ImGui::PushTextWrapPos(0.0f);
+        ImGui::TextDisabled("Nintendo DSi mode is optional and needs: %s.", dsi_missing_.c_str());
+        ImGui::PopTextWrapPos();
+    }
     ImGui::Spacing();
     for (int i = 0; i < static_cast<int>(kBiosNames.size()); ++i) {
+        if (i == 6) {
+            ImGui::SeparatorText("Nintendo DSi (optional, read-only)");
+        }
         ImGui::PushID(i);
         ImGui::TextUnformatted(kBiosNames[static_cast<size_t>(i)]);
         ImGui::SetNextItemWidth(-Px(90.0f));
@@ -414,7 +430,7 @@ void App::DrawBiosPage() {
                 kBiosNames[static_cast<size_t>(i)],
                 current.empty() ? std::filesystem::path{} : current.parent_path(),
                 {
-                    {"BIOS and firmware images", "*.bin;*.rom"},
+                    {"BIOS, firmware and NAND images", "*.bin;*.rom;*.nand"},
                     {"All files", "*.*"},
                 },
                 {});
