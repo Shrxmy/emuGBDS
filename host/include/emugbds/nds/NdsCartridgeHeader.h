@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <string>
@@ -44,6 +45,10 @@ struct NdsCartridgeHeaderInfo {
 
     bool has_dual_arm_payload = false;
 };
+
+// Inspect a caller-owned executable without making a temporary host file.
+bool InspectNdsCartridgeHeader(const uint8_t* bytes, size_t size,
+    NdsCartridgeHeaderInfo& info, std::string& error);
 
 bool InspectNdsCartridgeHeader(
     const std::filesystem::path& rom_path,

@@ -43,6 +43,10 @@ public:
         std::string& error);
     bool Initialize(std::string& error);
     bool LoadDsiNand(const std::filesystem::path& path, std::string& error) { return bus_.LoadDsiNand(path, error); }
+    // Explicit executable direct boot; does not execute or replace firmware bootloaders.
+    bool LoadNandTitle(const std::string& path, std::string& error);
+    bool BootDsiMenuDirect(std::string& error) { return LoadNandTitle({}, error); }
+    const std::string& nand_title_path() const noexcept;
     bool LoadPrimaryRom(const std::filesystem::path& rom_path, std::string& error);
     bool LoadSlot2Rom(const std::filesystem::path& rom_path, std::string& error);
     bool RunFrame(std::string& error);
@@ -125,6 +129,9 @@ private:
     };
 
     bool DirectBoot(std::string& error);
+    bool DirectBootBinary(const core::RomImage& rom, const nds::NdsCartridgeHeaderInfo& header,
+                          bool nand_title, std::string& error);
+    bool DirectBootTwlTitle(std::string& error);
     bool HleDsiStage1(std::string& error);
     // Runs the CPU for `cycles` of its own clock unless it halts; IRQs are taken between instructions.
     template <int Index>
@@ -140,6 +147,9 @@ private:
     void DumpFrameIfRequested() const;
     void FlushSaveWhenIdle();
 
+    // Allocated only when explicitly selecting a NAND title. DS allocates nothing extra.
+    struct NandTitleBoot { std::string path; uint64_t hash = 0; };
+    std::unique_ptr<NandTitleBoot> nand_title_boot_;
     MemoryBus bus_{};
     std::unique_ptr<UdpWifiLink> wifi_link_; // after bus_: the wifi model points at it
     CpuHost arm9_host_{*this, true};

@@ -112,6 +112,7 @@ public:
     void TriggerNdma(int cpu, uint32_t mode);
     uint64_t dsi_sectors_read() const noexcept { return dsi_ ? dsi_->sdmmc.sectors_read() + dsi_->boot_sectors : 0; }
     void RecordDsiBootRead(uint32_t sectors) noexcept { if (dsi_) dsi_->boot_sectors += sectors; }
+    void PrepareDsiNandDirectBoot() { if (dsi_) dsi_->sdmmc.PrepareDirectBoot(); }
     uint64_t dsi_aes_operations() const noexcept { return dsi_ ? dsi_->aes.operations() : 0; }
     uint64_t dsi_i2c_transactions() const noexcept { return dsi_ ? dsi_->i2c.transactions() : 0; }
     bool arm9_fast_clock() const noexcept { return arm9_clock_shift_ == 2u; }

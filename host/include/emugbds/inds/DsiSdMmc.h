@@ -7,6 +7,8 @@ class DsiNand;
 class DsiSdMmc {
 public:
     void Reset();
+    // Executable direct boot inherits an already selected eMMC in transfer state.
+    void PrepareDirectBoot();
     void AttachNand(DsiNand* nand) noexcept { nand_ = nand; }
     uint32_t ReadWord(uint32_t offset, uint32_t mask);
     void WriteWord(uint32_t offset, uint32_t value, uint32_t mask, DsiNand* nand);

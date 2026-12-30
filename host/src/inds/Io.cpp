@@ -538,7 +538,9 @@ bool Io::ReadWord(int cpu, uint32_t address, uint32_t mask, uint32_t& value) {
     }
     switch (address) {
     case kDispStat:
-        value = self.dispstat | (static_cast<uint32_t>(vcount_) << 16u);
+        // GBATEK: DSi DISPSTAT bit6 is read-only LCD initialization ready.
+        // Our LCD has no asynchronous power-up delay; it is ready at reset.
+        value = self.dispstat | (dsi_ ? 0x40u : 0u) | (static_cast<uint32_t>(vcount_) << 16u);
         return true;
     case kKeyInput:
         value = (kKeysReleased & ~held_keys_) | (static_cast<uint32_t>(self.keycnt) << 16u); // 0 = pressed

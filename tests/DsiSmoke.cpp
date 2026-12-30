@@ -60,9 +60,11 @@ void Trace(const emugbds::inds::Core& core, uint32_t frame) {
 int main(int argc, char** argv) {
     std::filesystem::path bios9, bios7, firmware, nand, dump, nds;
     uint32_t frames = 300;
+    bool direct_launcher = false;
     try {
         for (int i = 1; i < argc; ++i) {
             const std::string option = argv[i];
+            if (option == "--direct-launcher" || option == "--boot-nand-launcher") { direct_launcher = true; continue; }
             if (i + 1 >= argc) throw std::runtime_error("missing value for " + option);
             const std::string value = argv[++i];
             if (option == "--bios9") bios9 = value;
@@ -75,7 +77,7 @@ int main(int argc, char** argv) {
             else throw std::runtime_error("unknown option " + option);
         }
         if (bios9.empty() || bios7.empty() || firmware.empty() || nand.empty())
-            throw std::runtime_error("required: --bios9 PATH --bios7 PATH --firmware PATH --nand PATH [--nds PATH] [--frames N] [--dump-frame PATH]");
+            throw std::runtime_error("required: --bios9 PATH --bios7 PATH --firmware PATH --nand PATH [--nds PATH | --direct-launcher] [--frames N] [--dump-frame PATH]");
         if (!dump.empty()) {
             for (const auto& input : {bios9, bios7, firmware, nand, nds}) {
                 if (input.empty()) continue;
@@ -93,7 +95,8 @@ int main(int argc, char** argv) {
         if (!core->Configure(bios7, bios9, firmware, emugbds::core::DsBootMode::DsFirmware, false, error) ||
             !core->LoadDsiNand(nand, error)) throw std::runtime_error(error);
         if (!nds.empty() && !core->LoadPrimaryRom(nds, error)) throw std::runtime_error(error);
-        const bool initialized = core->Initialize(error);
+        if (direct_launcher && !nds.empty()) throw std::runtime_error("--direct-launcher and --nds are mutually exclusive");
+        const bool initialized = direct_launcher ? core->BootDsiMenuDirect(error) : core->Initialize(error);
         if (!initialized) std::cerr << error << "; stopped before CPU execution\n";
         if (!nds.empty()) {
             emugbds::nds::NdsCartridgeHeaderInfo header;
@@ -130,6 +133,16 @@ int main(int argc, char** argv) {
             for (unsigned i = 0; i < 8; ++i) std::cout << " " << memory.Read32((state.r[15] & ~3u) + i * 4);
             std::cout << std::dec << "\n";
         }
+        auto& diagnostic_bus = const_cast<emugbds::inds::MemoryBus&>(bus).arm7();
+        std::cout << "TMIO registers:" << std::hex;
+        for (uint32_t offset : {0u, 4u, 8u, 0xCu, 0x10u, 0x14u, 0x18u, 0x1Cu, 0x20u, 0x24u, 0x28u, 0xD8u, 0x100u})
+            std::cout << " [" << offset << "]=" << diagnostic_bus.Read32(0x04004800u + offset);
+        std::cout << " AES_CNT=" << diagnostic_bus.Read32(0x04004400u) << " NDMA:";
+        for (unsigned ch = 0; ch < 4; ++ch) {
+            std::cout << " ch" << ch << ":";
+            for (unsigned word = 0; word < 7; ++word) std::cout << " " << diagnostic_bus.Read32(0x04004104u + ch * 0x1Cu + word * 4);
+        }
+        std::cout << std::dec << "\n";
         if (!dump.empty()) {
             std::ofstream out(dump, std::ios::binary);
             out << "P6\n256 384\n255\n";

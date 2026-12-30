@@ -90,8 +90,10 @@ public:
     void ClearNdsRom();
     void ClearSlot2Rom();
 
-    bool HasBios7() const noexcept { return use_bios7_ && !bios7_.empty(); }
-    bool HasBios9() const noexcept { return use_bios9_ && !bios9_.empty(); }
+    // SCFG_ROM switches to a separate NTR ROM, not another page of the TWL
+    // dump. Use our existing NTR BIOS replacement when that ROM is selected.
+    bool HasBios7() const noexcept { return use_bios7_ && !bios7_.empty() && (!dsi_ || !(dsi_->rom & 0x200u)); }
+    bool HasBios9() const noexcept { return use_bios9_ && !bios9_.empty() && (!dsi_ || !(dsi_->rom & 2u)); }
     bool HasBlankDsiStage1() const noexcept;
     bool HasFirmware() const noexcept { return has_real_firmware_; }
     bool HasNdsRom() const noexcept { return !nds_rom_.empty(); }

@@ -1,6 +1,7 @@
 #include "TestSupport.h"
 #include "emugbds/inds/DsiCrypto.h"
 #include "emugbds/inds/DsiNand.h"
+#include "emugbds/inds/DsiNandFs.h"
 
 namespace emugbds::tests {
 namespace {
@@ -203,6 +204,10 @@ void TestSdMmc(TestContext& t) {
     t.Expect(cpu.Read32(0x0400481C) & (1u << 22), "uninserted port0 returns command timeout");
     cpu.Write16(0x04004802, 0x401); cpu.Write32(0x04004820, 0);
     command(0);
+    command(0x408, 0x1AA);
+    t.Expect((cpu.Read32(0x0400481C) & (1u << 22)) && !(cpu.Read32(0x0400481C) & (1u << 24)),
+        "MMC rejects manual SD CMD8 probe without starting a spurious data transfer");
+    t.Expect(command(55) & (1u << 22), "MMC rejects the SD APP_CMD prefix instead of pretending to be SD");
     t.Expect(command(1) & 0x80000000, "MMC OCR reports ready");
     command(2);
     bool matches = true;
@@ -649,6 +654,10 @@ void TestHleStage1(TestContext& t) {
 void TestDsiBringupPorts(TestContext& t) {
     MemoryBus memory(ConsoleModel::Dsi);
     auto& cpu = memory.arm7();
+    cpu.Write16(0x04000004, 0);
+    memory.arm9().Write16(0x04000004, 0);
+    t.Expect((cpu.Read16(0x04000004) & 0x40) && (memory.arm9().Read16(0x04000004) & 0x40),
+        "DSi LCD initialization-ready bit is read-only and present on both CPUs");
     t.Expect(cpu.Read8(0x04004C00) == 0xD7, "GPIO reflects idle inputs with headphones absent");
     cpu.Write8(0x04004C01, 0x80); cpu.Write8(0x04004C00, 0);
     t.Expect(cpu.Read8(0x04004C00) == 0x57, "GPIO output-low drives sound enable low");
@@ -672,6 +681,8 @@ void TestDsiBringupPorts(TestContext& t) {
     t.Expect(reader.ok() && reader.at_end() && cpu.Read16(0x04004700) == 0x8008 && cpu.Read8(0x04004C01) == 0x80,
         "DSi peripheral controls survive save/load");
     MemoryBus ds;
+    t.Expect(!(ds.arm7().Read16(0x04000004) & 0x40) && !(ds.arm9().Read16(0x04000004) & 0x40),
+        "DS retains reserved DISPSTAT bit6 as zero");
     t.Expect(ds.model() == ConsoleModel::Ds && ds.arm7().Read16(0x04004700) == 0, "new ports remain DSi-only");
 }
 
@@ -722,6 +733,188 @@ void TestTwlDirectBoot(TestContext& t) {
         !machine->LoadPrimaryRom(root / "truncated.nds", error), "short TWL images remain inspectable but cannot direct boot");
 }
 
+// Original, small executable shared by FAT16 and stripped-cartridge fixtures.
+std::vector<uint8_t> M3bExecutable() {
+    std::vector<uint8_t> rom(0x2400);
+    rom[0x12] = 3; rom[0x1AF] = 3;
+    for (unsigned cpu = 0; cpu < 2; ++cpu) {
+        const uint32_t addr = 0x02010000 + cpu * 0x10000;
+        const unsigned base = 0x20 + cpu * 16, ext = 0x1C0 + cpu * 16;
+        WriteLe32(rom, base, 0x1000 + cpu * 0x200);
+        WriteLe32(rom, base + 4, addr); WriteLe32(rom, base + 8, addr); WriteLe32(rom, base + 12, 8);
+        WriteLe32(rom, 0x1000 + cpu * 0x200, 0xE3A00009u - cpu * 2);
+        WriteLe32(rom, 0x1004 + cpu * 0x200, 0xEAFFFFFE);
+        WriteLe32(rom, ext, 0x2000 + cpu * 0x200);
+        WriteLe32(rom, ext + 8, addr + 0x100); WriteLe32(rom, ext + 12, 32);
+        WriteLe32(rom, 0x2000 + cpu * 0x200, 0xEAFFFFFEu - cpu);
+    }
+    WriteLe32(rom, 0x230, 0x484E4145); WriteLe32(rom, 0x234, 0x00030017);
+    return rom;
+}
+
+void TestStrippedTwl(TestContext& t) {
+    const auto root = MakeTempRoot() / "dsi" / "m3b-fallback";
+    // The supplied TWL BIOS must not service NTR exceptions after fallback.
+    // This sentinel image cannot run either payload successfully as a BIOS.
+    const auto bios = root / "twl-bios.bin";
+    WriteFile(bios, std::vector<uint8_t>(0x10000, 0xFE));
+    for (unsigned variant = 0; variant < 6; ++variant) {
+        auto rom = M3bExecutable(); rom[0x12] = 2;
+        if (variant < 2) std::fill(rom.begin() + 0x2000, rom.end(), variant ? 0xFF : 0);
+        if (variant == 2) std::copy_n(rom.begin() + 0x2000, 32, rom.begin() + 0x2200);
+        if (variant == 3) WriteLe32(rom, 0x1D0, 0xFFFFFF00);
+        if (variant == 4) WriteLe32(rom, 0x1CC, 0);
+        if (variant == 5) rom.resize(0x1400); // extension outside image
+        const auto path = root / (std::to_string(variant) + ".nds");
+        WriteFile(path, rom);
+        auto machine = std::make_unique<Core>(ConsoleModel::Dsi);
+        machine->set_save_in_memory(true); machine->set_firmware_save_in_memory(true);
+        std::string error;
+        const bool loaded = machine->Configure(bios, bios, {}, core::DsBootMode::Auto, false, error) && machine->LoadPrimaryRom(path, error);
+        t.Expect(loaded, "stripped enhanced executable selects NTR: " + error);
+        if (loaded) {
+            auto& bus = const_cast<MemoryBus&>(machine->memory());
+            t.Expect(!bus.HasBios7() && !bus.HasBios9() && (bus.ReadDsiMemoryControl(1, 0x04004000) & 0x303) == 0x303,
+                "NTR BIOS selection uses existing replacement instead of the incompatible TWL dump");
+            bus.arm9().Write32(0x02300000, 0x12345678);
+            t.Expect(bus.arm7().Read32(0x02F00000) == 0x12345678 && !bus.io().arm9_fast_clock(), "fallback selects 4 MiB mirrors and NTR clock");
+            t.Expect(machine->RunFrame(error) && machine->arm9().r[0] == 9 && machine->arm7().r[0] == 7, "both NTR payloads run after stripped TWL fallback");
+        }
+        machine.reset();
+        rom[0x12] = 3; WriteFile(path, rom);
+        auto only = std::make_unique<Core>(ConsoleModel::Dsi);
+        only->set_save_in_memory(true); only->set_firmware_save_in_memory(true);
+        t.Expect(only->Configure({}, {}, {}, core::DsBootMode::Auto, false, error) && !only->LoadPrimaryRom(path, error) &&
+            error.find("stripped") != std::string::npos, "DSi-only stripped executable gives explicit error");
+    }
+}
+
+void TestNandFat16Title(TestContext& t) {
+    constexpr uint32_t partition = 32, total = 8192, fat = partition + 1, root = fat + 32, data = root + 2;
+    auto app = M3bExecutable();
+    WriteLe32(app, 0x1CC, 4);
+    WriteLe32(app, 0x2000, 0); // valid installed-title data; not cartridge dumper filler
+    std::vector<uint8_t> plain((partition + total) * 512);
+    plain[450] = 6; WriteLe32(plain, 454, partition); WriteLe32(plain, 458, total);
+    plain[510] = 0x55; plain[511] = 0xAA;
+    const size_t bpb = partition * 512;
+    WriteLe16(plain, bpb + 11, 512); plain[bpb + 13] = 1;
+    WriteLe16(plain, bpb + 14, 1); plain[bpb + 16] = 1; WriteLe16(plain, bpb + 17, 32);
+    WriteLe16(plain, bpb + 19, total); WriteLe16(plain, bpb + 22, 32);
+    plain[bpb + 510] = 0x55; plain[bpb + 511] = 0xAA;
+    const auto cluster_pos = [&](unsigned cluster) { return size_t(data + cluster - 2) * 512; };
+    const auto entry = [&](size_t at, const char* name, uint8_t attr, uint16_t cluster, uint32_t size = 0) {
+        std::copy_n(name, 11, plain.begin() + at); plain[at + 11] = attr;
+        WriteLe16(plain, at + 26, cluster); WriteLe32(plain, at + 28, size);
+    };
+    WriteLe16(plain, fat * 512, 0xFFF8); WriteLe16(plain, fat * 512 + 2, 0xFFFF);
+    for (unsigned c = 2; c <= 8; ++c) WriteLe16(plain, fat * 512 + c * 2, 0xFFFF);
+    entry(root * 512, "TITLE      ", 16, 2); entry(root * 512 + 32, "SYS        ", 16, 6);
+    entry(cluster_pos(2), "00030017   ", 16, 3); entry(cluster_pos(3), "484E4145   ", 16, 4);
+    entry(cluster_pos(4), "CONTENT    ", 16, 5);
+    entry(cluster_pos(5), "TITLE   TMD", 0x20, 7, 0x22C);
+    // TMD spans two clusters; boot index 3 selects the second record, not the first .app.
+    WriteLe16(plain, fat * 512 + 7 * 2, 8);
+    std::vector<uint8_t> tmd(0x22C);
+    tmd[0x1DF] = 2; tmd[0x1E1] = 3; tmd[0x1E7] = 1;
+    tmd[0x20B] = 0x42; tmd[0x20D] = 3;
+    std::copy_n(tmd.begin(), 512, plain.begin() + cluster_pos(7));
+    std::copy(tmd.begin() + 512, tmd.end(), plain.begin() + cluster_pos(8));
+    entry(cluster_pos(5) + 32, "00000001APP", 0x20, 10, 1);
+    entry(cluster_pos(5) + 64, "00000042APP", 0x20, 10, static_cast<uint32_t>(app.size()));
+    // Fragmented chain exercises FAT traversal rather than contiguous host reads.
+    for (unsigned i = 0; i < app.size() / 512; ++i) {
+        const unsigned cluster = 10 + i * 2;
+        WriteLe16(plain, fat * 512 + cluster * 2, i + 1 == app.size() / 512 ? 0xFFFF : static_cast<uint16_t>(cluster + 2));
+        std::copy_n(app.begin() + i * 512, 512, plain.begin() + cluster_pos(cluster));
+    }
+    entry(cluster_pos(6), "HWINFO_NDAT", 0x20, 60, 0x9C);
+    entry(cluster_pos(6) + 32, "HWINFO_SDAT", 0x20, 61, 0xA0);
+    for (unsigned c : {60, 61}) {
+        WriteLe16(plain, fat * 512 + c * 2, 0xFFFF);
+        for (unsigned i = 0x88; i < 0xA0; ++i) plain[cluster_pos(c) + i] = static_cast<uint8_t>(i + c);
+    }
+    DsiNand::Identity id{Hex<16>("01aabbccddeeff112233445566778899"), Hex<8>("1122334455667708")};
+    const auto keys = DsiCrypto::DeriveNandKeys(id.console, id.cid);
+    auto encrypted = plain;
+    DsiCrypto::CryptCtrDsi(keys.key, keys.iv, encrypted.data(), encrypted.data(), encrypted.size());
+    encrypted.resize(encrypted.size() + 64);
+    const size_t footer = plain.size();
+    std::copy_n("DSi eMMC CID/CPU", 16, encrypted.begin() + footer);
+    std::copy(id.cid.begin(), id.cid.end(), encrypted.begin() + footer + 16);
+    std::copy(id.console.begin(), id.console.end(), encrypted.begin() + footer + 32);
+    const auto path = MakeTempRoot() / "dsi" / "m3b-fat.bin";
+    WriteFile(path, encrypted);
+    DsiNand nand; std::string error, launcher;
+    t.Expect(nand.Open(path, error), "opens encrypted synthetic FAT16 NAND");
+    DsiNandFs fs(nand); std::vector<DsiNandFs::Entry> entries; std::vector<uint8_t> bytes, normal, serial;
+    t.Expect(fs.Mount(error) && fs.ListDirectory("/TiTlE/00030017/484e4145/content", entries, error) && entries.size() == 3,
+        "FAT16 nested case-insensitive 8.3 directory listing: " + error);
+    const std::string expected = "/title/00030017/484e4145/content/00000042.app";
+    t.Expect(fs.FindLauncherContent(launcher, error) && launcher == expected, "TMD selects boot content ID by big-endian index: " + error);
+    t.Expect(fs.ReadFile(launcher, bytes, error) && bytes == app, "FAT16 reads exact file through fragmented chain");
+    t.Expect(fs.ReadHardwareInfo(normal, serial, error) && normal.size() == 0x9C && serial.size() == 0xA0, "optional hardware info helper reads both files");
+    t.Expect(!fs.ReadFile("/title/../sys", bytes, error) && bytes.empty(), "rejects dot traversal");
+    t.Expect(!fs.ListDirectory(expected, entries, error), "file cannot be listed as directory");
+    auto machine = std::make_unique<Core>(ConsoleModel::Dsi);
+    machine->set_save_in_memory(true); machine->set_firmware_save_in_memory(true);
+    const bool booted = machine->Configure({}, {}, {}, core::DsBootMode::Auto, false, error) && machine->LoadDsiNand(path, error) && machine->BootDsiMenuDirect(error);
+    t.Expect(booted, "end-to-end encrypted TWLN title direct boot: " + error);
+    if (booted) {
+        auto& bus = const_cast<MemoryBus&>(machine->memory());
+        t.Expect(machine->nand_title_path() == expected && machine->arm9().r[15] == 0x02010000 && machine->arm7().r[15] == 0x02020000,
+            "NAND executable starts at both header entrypoints");
+        t.Expect(bus.arm7().Read8(0x02FFD7BC) == id.cid[0] && bus.arm7().Read8(0x02000600) == normal[0x88] &&
+            bus.arm7().Read8(0x02FFFD68) == serial[0x88] && bus.arm7().Read16(0x02FFFC40) == 3 &&
+            bus.arm7().Read16(0x04004000) == 0x101, "documented CID, HWINFO, NAND boot indicator and BIOS locks");
+        t.Expect(bus.arm9().Read32(0x02010100) == 0 && bus.arm7().Read32(0x02020100) == 0xEAFFFFFD,
+            "NAND executable loads TWL extensions, including a legitimate four-byte zero data region");
+        bus.arm7().Write32(0x04004804, 0x10000); bus.arm7().Write16(0x04004800, 13);
+        t.Expect((bus.arm7().Read16(0x04004802) & 1) && bus.arm7().Read32(0x0400480C) == 0x900,
+            "direct boot leaves the eMMC controller in the documented selected transfer state");
+        t.Expect(machine->RunFrame(error) && machine->arm9().r[0] == 9 && machine->arm7().r[0] == 7, "both NAND title CPU programs execute");
+        WriteAesBlock(bus.arm7(), 0x04004420, {});
+        bus.arm7().Write32(0x04004404, 1u << 16);
+        WriteAesBlock(bus.arm7(), 0x04004408, {}, true);
+        bus.arm7().Write32(0x04004400, 0xAD000000); // apply seeded slot3, CTR
+        t.Expect(ReadAesBlock(bus.arm7()) == DsiCrypto::EncryptBlock(DsiCrypto::Reverse(keys.key), {}),
+            "NAND direct boot seeds slot3 with the identity-derived normal NAND key");
+        t.Expect((bus.arm9().Read32(0x04004008) & 0xC000) == 0x8000 && bus.io().arm9_fast_clock() &&
+            bus.arm7().Read32(0x02FFFDF0) == bus.arm7().Read32(0x04004008) &&
+            bus.arm7().Read32(0x0380FFC4) == bus.arm7().Read32(0x04004008),
+            "NAND boot selects 16 MiB and fast clock and copies SCFG_EXT7 boot information");
+        std::vector<uint8_t> state;
+        t.Expect(machine->SaveState(state, error) && machine->LoadState(state, error), "NAND title state round trip retains executable identity");
+    }
+    // Corrupt encrypted sectors only in the disposable image's in-memory overlay.
+    const auto overlay = [&](uint32_t sector) {
+        DsiNand::Sector b{}; std::copy_n(plain.begin() + size_t(sector) * 512, 512, b.begin());
+        auto ctr = DsiCrypto::Reverse(keys.iv); DsiCrypto::AddCounter(ctr, uint64_t(sector) * 32);
+        DsiCrypto::CryptCtrDsi(keys.key, DsiCrypto::Reverse(ctr), b.data(), b.data(), b.size());
+        return nand.WriteSectors(sector, 1, b.data());
+    };
+    WriteLe16(plain, fat * 512 + 12 * 2, 10);
+    t.Expect(overlay(fat) && fs.Mount(error) && !fs.ReadFile(expected, bytes, error) && bytes.empty(), "cyclic file chain fails without returning partial data");
+    WriteLe16(plain, fat * 512 + 12 * 2, 0xFFF7);
+    t.Expect(overlay(fat) && fs.Mount(error) && !fs.ReadFile(expected, bytes, error), "bad cluster fails");
+    WriteLe16(plain, fat * 512 + 12 * 2, 0xFFFF);
+    t.Expect(overlay(fat) && fs.Mount(error) && !fs.ReadFile(expected, bytes, error), "short file chain fails");
+    // Missing TMD has a deterministic fallback; an invalid present TMD does not.
+    plain[cluster_pos(5)] = 0xE5;
+    t.Expect(overlay(data + 3) && fs.Mount(error) && fs.FindLauncherContent(launcher, error) &&
+        launcher == "/title/00030017/484e4145/content/00000001.app", "absent TMD uses sorted content fallback");
+    plain[cluster_pos(5)] = 'T';
+    plain[cluster_pos(7) + 0x1DE] = 0xFF;
+    t.Expect(overlay(data + 3) && overlay(data + 5) && fs.Mount(error) && !fs.FindLauncherContent(launcher, error),
+        "truncated TMD record table is rejected without silently selecting stale content");
+    WriteLe16(plain, bpb + 11, 1024);
+    t.Expect(overlay(partition) && !fs.Mount(error) && !fs.ListDirectory("/", entries, error), "unsupported BPB cannot leave mounted stale filesystem");
+    nand.Close();
+    std::ifstream original(path, std::ios::binary);
+    const std::vector<uint8_t> after{std::istreambuf_iterator<char>(original), std::istreambuf_iterator<char>()};
+    t.Expect(after == encrypted, "filesystem, direct boot and corrupt-chain tests never modify backing NAND");
+}
+
 } // namespace
 
 std::vector<NamedTest> DsiTests() {
@@ -740,7 +933,9 @@ std::vector<NamedTest> DsiTests() {
         {"DSi conditional memory and I/O save state", TestDsiState},
         {"DSi HLE Stage-1 plaintext boot and encrypted input diagnostic", TestHleStage1},
         {"DSi GPIO, sound, microphone, camera, DSP and SDIO probes", TestDsiBringupPorts},
-        {"DSi TWL header, modcrypt and dual-CPU direct boot", TestTwlDirectBoot}};
+        {"DSi TWL header, modcrypt and dual-CPU direct boot", TestTwlDirectBoot},
+        {"DSi stripped TWL fallback and DSi-only rejection", TestStrippedTwl},
+        {"DSi encrypted FAT16 TWLN and direct title boot", TestNandFat16Title}};
 }
 
 } // namespace emugbds::tests

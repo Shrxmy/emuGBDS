@@ -1,6 +1,7 @@
 #include "emugbds/inds/Core.h"
 #include "emugbds/core/StateStream.h"
 #include "emugbds/inds/HleBios.h"
+#include "emugbds/inds/DsiNandFs.h"
 
 #include "emugbds/core/SaveFile.h"
 
@@ -186,6 +187,7 @@ bool Core::LoadPrimaryRom(const std::filesystem::path& rom_path, std::string& er
         nds_rom_loaded_ = false;
     }
 
+    nand_title_boot_.reset();
     if (!initialized_ && !Initialize(error)) {
         return false;
     }
@@ -569,12 +571,15 @@ bool Core::Reset(std::string& error) {
     const bool dsi_boot = bus_.model() == ConsoleModel::Dsi;
     const bool can_run_firmware = (dsi_boot || boot_mode_ == core::DsBootMode::DsFirmware) && bus_.HasBios9() && bus_.HasBios7() &&
         bus_.HasFirmware() && (!dsi_boot || (bus_.dsi_nand() && bus_.dsi_nand()->sector_count()));
-    if (menu_boot_ && !can_run_firmware) {
+    if (!nand_title_boot_ && menu_boot_ && !can_run_firmware) {
         error = "The DS menu needs both DS BIOS files and the DS firmware";
         running_ = false;
         return false;
     }
-    if (nds_header_.has_value() && nds_rom_loaded_ && !(menu_boot_ && can_run_firmware)) {
+    if (nand_title_boot_) {
+        if (!DirectBootTwlTitle(error)) { running_ = false; return false; }
+        cpus_active_ = true;
+    } else if (nds_header_.has_value() && nds_rom_loaded_ && !(menu_boot_ && can_run_firmware)) {
         // A loaded cartridge is direct-booted unless the DS menu was asked for.
         if (!DirectBoot(error)) {
             running_ = false;
@@ -660,12 +665,104 @@ bool Core::HleDsiStage1(std::string& error) {
     return true;
 }
 
+const std::string& Core::nand_title_path() const noexcept {
+    static const std::string empty;
+    return nand_title_boot_ ? nand_title_boot_->path : empty;
+}
+
+bool Core::LoadNandTitle(const std::string& path, std::string& error) {
+    if (bus_.model() != ConsoleModel::Dsi || !bus_.dsi_nand() || !bus_.dsi_nand()->sector_count()) {
+        error = "TWL title direct boot requires DSi mode and a loaded NAND"; return false;
+    }
+    if (!configured_) { error = "Configure the core before selecting a NAND title"; return false; }
+    nand_title_boot_ = std::make_unique<NandTitleBoot>();
+    nand_title_boot_->path = path;
+    return initialized_ ? Reset(error) : Initialize(error);
+}
+
+bool Core::DirectBootTwlTitle(std::string& error) {
+    DsiNandFs fs(*bus_.dsi_nand());
+    std::vector<uint8_t> bytes, normal, serial;
+    if (!fs.Mount(error) || (nand_title_boot_->path.empty() && !fs.FindLauncherContent(nand_title_boot_->path, error)) ||
+        !fs.ReadFile(nand_title_boot_->path, bytes, error) || !fs.ReadHardwareInfo(normal, serial, error)) return false;
+    nds::NdsCartridgeHeaderInfo header;
+    if (!nds::InspectNdsCartridgeHeader(bytes.data(), bytes.size(), header, error)) return false;
+    if (header.unit_code != 2 && header.unit_code != 3) { error = "NAND title is not a TWL executable"; return false; }
+    core::RomImage image(std::move(bytes));
+    std::cout << "[inds] TWLN candidate title=0x" << std::hex << header.title_id
+        << " ARM9i offset=0x" << header.arm9i_rom_offset << " size=0x" << header.arm9i_size
+        << " ARM7i offset=0x" << header.arm7i_rom_offset << " size=0x" << header.arm7i_size
+        << std::dec << " path=" << nand_title_boot_->path << "\n";
+    if (!DirectBootBinary(image, header, true, error)) return false;
+    nand_title_boot_->hash = image.Hash();
+    const auto put = [&](uint32_t dest, const uint8_t* source, size_t size) {
+        for (size_t i = 0; i < size; ++i) bus_.arm7().Write8(dest + static_cast<uint32_t>(i), source[i]);
+    };
+    auto& cpu = bus_.arm7();
+    if (bus_.dsi_nand()->identity()) {
+        const auto& identity = *bus_.dsi_nand()->identity();
+        const auto keys = DsiCrypto::DeriveNandKeys(identity.console, identity.cid);
+        put(0x040044D0u, keys.key.data(), 16); // AES slot 3 normal NAND key
+        put(0x02FFD7BCu, identity.cid.data(), 16);
+    }
+    // GBATEK DSi Main RAM handoff: HWINFO data belongs to these two
+    // documented fields, not the unrelated scratch buffer at 02FFF000h.
+    if (normal.size() >= 0x9C) put(0x02000600u, normal.data() + 0x88, 0x14);
+    if (serial.size() >= 0xA0) put(0x02FFFD68u, serial.data() + 0x88, 0x18);
+    cpu.Write16(0x02FFFC40u, 3u); // SD/MMC title boot
+    cpu.Write32(0x02FFFDFCu, 0x02000400u);
+    // Firmware MAC and channel mask; settings themselves were copied by the shared loader.
+    const auto& firmware = bus_.firmware_image();
+    if (firmware.size() >= 0x3E) put(0x02FFFCF4u, firmware.data() + 0x36, 8);
+    // Preserve the documented eMMC transfer state for software reusing the boot handle.
+    cpu.Write16(0x02FFD7E8u, 1); cpu.Write16(0x02FFD7EAu, 1); // RCA and MMC type
+    cpu.Write32(0x02FFD7F4u, 0x900); // ready, transfer state
+    cpu.Write16(0x02FFD7F8u, 0x100); cpu.Write16(0x02FFD7FAu, 0x40E0);
+    cpu.Write16(0x02FFD7FEu, 1); // internal eMMC port
+    bus_.io().PrepareDsiNandDirectBoot(); // keep the real controller consistent with the RAM boot handle
+    // Host filesystem traffic is reported separately from guest TMIO transfers.
+    std::cout << "[inds] TWLN direct title=0x" << std::hex << header.title_id << std::dec
+              << " path=" << nand_title_boot_->path << " host FAT16 sectors read=" << fs.sectors_read() << "\n";
+    return true;
+}
+
 bool Core::DirectBoot(std::string& error) {
     bus_.io().card().EnterMainDataMode(); // where the BIOS card boot would have left it
-    const core::RomImage& rom = bus_.nds_rom();
-    const nds::NdsCartridgeHeaderInfo& header = *nds_header_;
-    const bool twl = bus_.model() == ConsoleModel::Dsi && (header.unit_code == 2 || header.unit_code == 3);
-    if (twl && !header.has_dsi_header) { error = "DSi direct boot requires a complete extended header"; return false; }
+    return DirectBootBinary(bus_.nds_rom(), *nds_header_, false, error);
+}
+
+bool Core::DirectBootBinary(const core::RomImage& rom, const nds::NdsCartridgeHeaderInfo& header,
+                            bool nand_title, std::string& error) {
+    bool twl = bus_.model() == ConsoleModel::Dsi && (header.unit_code == 2 || header.unit_code == 3);
+    if (twl) {
+        const auto missing = [&](uint32_t offset, uint32_t size) {
+            if (!size || offset > rom.size() || size > rom.size() - offset) return true;
+            const auto* begin = rom.data() + offset;
+            return std::all_of(begin, begin + size, [](uint8_t b) { return b == 0; }) ||
+                   std::all_of(begin, begin + size, [](uint8_t b) { return b == 0xFF; });
+        };
+        // Cartridge filler heuristics do not apply to installed executables:
+        // a NAND title can legitimately have a small zero-filled data extension.
+        // The shared copy routine still checks every NAND source/RAM range.
+        const bool stripped = !header.has_dsi_header ||
+            (!nand_title && missing(header.arm9i_rom_offset, header.arm9i_size)) ||
+            (!nand_title && missing(header.arm7i_rom_offset, header.arm7i_size)) ||
+            (!nand_title && header.arm9i_size >= 32 && header.arm7i_size >= 32 &&
+             std::memcmp(rom.data() + header.arm9i_rom_offset, rom.data() + header.arm7i_rom_offset, 32) == 0);
+        if (stripped) {
+            if (header.unit_code == 3 || nand_title) {
+                error = "DSi-only executable has stripped, missing or corrupt TWL regions"; return false;
+            }
+            twl = false;
+            std::cout << "[inds] stripped TWL regions: using NTR direct boot (4 MiB RAM)\n";
+        }
+    }
+    if (bus_.model() == ConsoleModel::Dsi && !twl) {
+        bus_.arm9().Write16(0x04004004u, 0x84u);       // NTR ARM9 clock
+        bus_.arm7().Write16(0x04004000u, 0x0703u);   // select separate NTR BIOSes and lock TWL BIOS/identity
+        bus_.arm9().Write32(0x04004008u, 0x03003000u); // 4 MiB mirrors, NTR hardware, SCFG locked
+        bus_.arm7().Write32(0x04004008u, 0x12A03000u);
+    }
     DsiCrypto::Block modcrypt_key{};
     if (twl) {
         bus_.arm9().Write32(0x04004008u, 0x8307B100u);
@@ -823,6 +920,13 @@ void Core::SyncState(core::StateStream& s) {
     arm9_.SyncState(s);
     arm7_.SyncState(s);
     bus_.SyncState(s);
+    if (bus_.model() == ConsoleModel::Dsi) {
+        s.Tag("DTIT");
+        uint64_t title = nand_title_boot_ ? nand_title_boot_->hash : 0;
+        const uint64_t expected = title;
+        s.Value(title);
+        s.Require(title == expected); // NAND executables are not attached to the Slot-1 ROM hash.
+    }
     s.Value(cpus_active_);
     s.Value(firmware_running_);
     s.Value(arm9_halted_);

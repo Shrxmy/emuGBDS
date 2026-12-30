@@ -27,6 +27,12 @@ void DsiSdMmc::Reset() {
     ext_csd_[194] = 2; ext_csd_[196] = 1;
 }
 bool DsiSdMmc::Data32() const noexcept { return (regs_[0xD8 / 2] & regs_[0x100 / 2] & 2) != 0; }
+void DsiSdMmc::PrepareDirectBoot() {
+    rca_ = 1; card_state_ = 4;
+    regs_[2 / 2] = 0x201; // internal eMMC port
+    regs_[0x24 / 2] = 0x100;
+    regs_[0x28 / 2] = 0x40E0;
+}
 uint32_t DsiSdMmc::Status() const noexcept {
     return flags_ | 0x20800400u;
 }
@@ -178,6 +184,10 @@ void DsiSdMmc::Command(DsiNand* nand) {
     }
     case 7: card_state_ = (arg >> 16) == rca_ ? 4 : 3; Response(CardStatus()); break;
     case 8:
+        // Manual CMD8 without a data phase is the SD SEND_IF_COND probe.
+        // The attached device is MMC: it must not answer with an EXT_CSD
+        // transfer, or generic initialization incorrectly chooses the SD path.
+        if ((regs_[0] & 0x700) && !(regs_[0] & 0x800)) { Fail(1u << 22); break; }
         for (unsigned i = 0; i < 4; ++i) ext_csd_[212 + i] = static_cast<uint8_t>(nand->sector_count() >> (i * 8));
         fifo_ = ext_csd_; Response(CardStatus()); BeginData(nand, false, 1, false); length_ = 512; break;
     case 9: {
@@ -203,7 +213,9 @@ void DsiSdMmc::Command(DsiNand* nand) {
         Response(CardStatus());
         BeginData(nand, cmd == 24 || cmd == 25, count); break;
     }
-    case 55: app_ = true; Response(CardStatus() | 0x20); break;
+    case 55:
+        // eMMC does not implement the SD APP_CMD prefix.
+        app_ = false; Response(CardStatus() | (1u << 22)); break;
     default: Response(CardStatus() | (1u << 22)); break;
     }
     UpdateIrq();

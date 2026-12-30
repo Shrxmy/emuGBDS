@@ -109,6 +109,7 @@ set(EMUGBDS_INHOUSE_DS_SOURCES
     host/src/inds/DsiSdMmc.cpp
     host/src/inds/DsiCrypto.cpp
     host/src/inds/DsiNand.cpp
+    host/src/inds/DsiNandFs.cpp
     host/src/inds/Core.cpp
     host/src/inds/DefaultFirmware.cpp
     host/src/inds/HleBios.cpp

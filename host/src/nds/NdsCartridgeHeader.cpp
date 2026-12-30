@@ -48,10 +48,24 @@ bool InspectNdsCartridgeHeader(
         return false;
     }
 
-    info = {};
     std::array<uint8_t, 0x1000> header{};
     if (!input.read(reinterpret_cast<char*>(header.data()), kHeaderReadSize)) {
+        info = {};
         error = "NDS ROM is too small to contain a valid header: " + rom_path.u8string();
+        return false;
+    }
+    size_t size = kHeaderReadSize;
+    if ((header[0x12] == 2 || header[0x12] == 3) &&
+        input.read(reinterpret_cast<char*>(header.data() + size), header.size() - size)) size = header.size();
+    return InspectNdsCartridgeHeader(header.data(), size, info, error);
+}
+
+bool InspectNdsCartridgeHeader(const uint8_t* header, size_t size,
+    NdsCartridgeHeaderInfo& info, std::string& error) {
+    info = {};
+    error.clear();
+    if (!header || size < kHeaderReadSize) {
+        error = "NDS image is too small to contain a valid header";
         return false;
     }
 
@@ -79,7 +93,7 @@ bool InspectNdsCartridgeHeader(
     // Inspection still identifies short images for the frontend's DSi warning.
     // Direct boot separately requires a complete extended header.
     if ((info.unit_code == 2 || info.unit_code == 3) &&
-        input.read(reinterpret_cast<char*>(header.data() + kHeaderReadSize), header.size() - kHeaderReadSize)) {
+        size >= 0x1000) {
         info.has_dsi_header = true;
         info.dsi_flags = header[0x1C];
         info.dsi_application_flags = header[0x1BF];
