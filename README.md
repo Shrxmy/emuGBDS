@@ -13,9 +13,10 @@ A Game Boy, Game Boy Color, Game Boy Advance and Nintendo DS emulator for Window
 </div>
 
 <p align="center">
-  <img src="docs/images/gba-fire-emblem.png" width="40%" alt="Fire Emblem on Game Boy Advance">
-  <img src="docs/images/ds-fire-emblem-shadow-dragon.png" width="18%" alt="Fire Emblem: Shadow Dragon on Nintendo DS">
-  <img src="docs/images/ds-devil-survivor.png" width="18%" alt="Devil Survivor on Nintendo DS">
+  <img src="docs/images/gb-pokemon-red.png" height="190" alt="Pokémon Red on Game Boy">
+  <img src="docs/images/gbc-pokemon-crystal.png" height="190" alt="Pokémon Crystal on Game Boy Color">
+  <img src="docs/images/gba-pokemon-emerald.png" height="190" alt="Pokémon Emerald on Game Boy Advance">
+  <img src="docs/images/ds-pokemon-black.png" height="190" alt="Pokémon Black on Nintendo DS">
 </p>
 
 ## Play a game
@@ -152,7 +153,27 @@ The executable is `build\Release\emugbds.exe`. Run it with `--help` for command-
 
 [Architecture](docs/ARCHITECTURE.md) · [Contributing](CONTRIBUTING.md) · [Clean-room policy](CLEAN_ROOM_POLICY.md)
 
+## Credits and acknowledgements
+
+emuGBDS is developed from scratch under a [clean-room policy](CLEAN_ROOM_POLICY.md) using public hardware documentation and community test suites.
+
+- **Libraries**
+  - [SDL2](https://github.com/libsdl-org/SDL) — windowing, input, gamepads and audio (zlib License)
+  - [Dear ImGui](https://github.com/ocornut/imgui) — interface and debug panels (MIT License)
+- **Hardware documentation**
+  - [GBATEK](https://problemkaputt.de/gbatek.htm) by Martin Korth (nocash) — Game Boy Advance and Nintendo DS hardware specification
+  - [Pan Docs](https://gbdev.io/pandocs/) by the gbdev community — Game Boy and Game Boy Color hardware specification
+  - ARMv4T / ARMv5TE Architecture Reference Manuals — ARM7TDMI and ARM946E-S instruction sets
+- **Hardware test suites used during verification**
+  - [jsmolka's `gba-tests`](https://github.com/jsmolka/gba-tests), `armwrestler-gba`, `rockwrestler`, [nba-emu hardware tests](https://github.com/nba-emu/hw-test), and the [mGBA test suite](https://github.com/mgba-emu/suite)
+
+See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for full license attribution.
+
 ## License
 
 emuGBDS is [MIT licensed](LICENSE). SDL2 and Dear ImGui retain their
 [original licenses](THIRD_PARTY_NOTICES.md).
+
+Game Boy, Game Boy Color, Game Boy Advance, Nintendo DS, and all games shown are trademarks of
+Nintendo Co., Ltd. and their respective owners. emuGBDS is an independent project and is not
+affiliated with or endorsed by Nintendo.
