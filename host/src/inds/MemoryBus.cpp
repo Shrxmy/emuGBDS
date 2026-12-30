@@ -28,8 +28,10 @@ bool LoadWords(const std::filesystem::path& path, std::vector<uint8_t>& out_byte
 
 } // namespace
 
-MemoryBus::MemoryBus()
-    : main_ram_(kMainRamSize, 0u),
+MemoryBus::MemoryBus(ConsoleModel model)
+    : model_(model),
+      dsi_(model == ConsoleModel::Dsi ? std::make_unique<DsiMemory>() : nullptr),
+      main_ram_(model == ConsoleModel::Dsi ? kDsiMainRamSize : kMainRamSize, 0u),
       shared_wram_(kSharedWramSize, 0u),
       arm7_wram_(kArm7WramSize, 0u),
       itcm_(Cp15::kItcmPhysicalSize, 0u),
@@ -51,22 +53,138 @@ MemoryBus::MemoryBus()
 }
 
 bool MemoryBus::LoadBios7(const std::filesystem::path& bios_path, std::string& error) {
-    const bool loaded = LoadWords(bios_path, bios7_, error, core::kMaxBiosSize);
+    const bool loaded = LoadWords(bios_path, bios7_, error, dsi_ ? kMaxDsiBiosSize : core::kMaxBiosSize);
     RefreshDirectRegions();
+    RefreshCpuMaps();
     return loaded;
 }
 
 bool MemoryBus::LoadBios9(const std::filesystem::path& bios_path, std::string& error) {
-    const bool loaded = LoadWords(bios_path, bios9_, error, core::kMaxBiosSize);
+    const bool loaded = LoadWords(bios_path, bios9_, error, dsi_ ? kMaxDsiBiosSize : core::kMaxBiosSize);
     RefreshDirectRegions();
+    RefreshCpuMaps();
     return loaded;
+}
+
+void MemoryBus::SetDsiRamMode(uint32_t mode) {
+    if (!dsi_) {
+        return;
+    }
+    // GBATEK: values 0/1 select 4 MiB, 2 selects 16 MiB. Retail has no
+    // second 16 MiB chip; keep debugger mode safely aliased to our real RAM.
+    main_ram_mask_ = mode >= 2u ? kDsiMainRamSize - 1u : kMainRamSize - 1u;
+    RefreshDirectRegions();
+    RefreshCpuMaps();
+}
+
+void MemoryBus::SetDsiWramEnabled(bool enabled) {
+    if (dsi_ && dsi_->wram_enabled != enabled) {
+        dsi_->wram_enabled = enabled;
+        RefreshWramPages();
+    }
+}
+
+uint32_t MemoryBus::ReadDsiMemoryControl(int cpu, uint32_t address) const {
+    if (!dsi_) {
+        return 0;
+    }
+    if (address == 0x04004000u) {
+        return cpu == 0 ? dsi_->rom & 3u : dsi_->rom;
+    }
+    const uint32_t index = (address - 0x04004040u) / 4u;
+    return index < 5 ? dsi_->slots[index] : index < 8 ? dsi_->windows[cpu][index - 5] : index == 8 ? dsi_->protect : 0;
+}
+
+void MemoryBus::WriteDsiMemoryControl(int cpu, uint32_t address, uint32_t value, uint32_t mask) {
+    if (!dsi_) {
+        return;
+    }
+    if (address == 0x04004000u) {
+        if (cpu == 1) {
+            dsi_->rom |= value & mask & 0x703u; // Both BIOS locks are set-only, controlled by ARM7.
+            RefreshDirectRegions();
+            RefreshCpuMaps();
+        }
+        return;
+    }
+    const uint32_t index = (address - 0x04004040u) / 4u;
+    if (index < 5 && cpu == 0) {
+        for (unsigned lane = 0; lane < 4; ++lane) {
+            const unsigned protect_bit = index == 0 ? lane : 8u + (index - 1u) * 4u + lane;
+            const uint32_t writable = (index == 0 ? 0x8Du : 0x9Fu) << (lane * 8u);
+            if (!(dsi_->protect & (1u << protect_bit))) {
+                const uint32_t allowed = mask & writable;
+                dsi_->slots[index] = (dsi_->slots[index] & ~allowed) | (value & allowed);
+            }
+        }
+    } else if (index >= 5 && index < 8) {
+        const uint32_t allowed = mask & (index == 5 ? 0x1FF03FF0u : 0x1FF83FF8u);
+        auto& window = dsi_->windows[cpu][index - 5];
+        window = (window & ~allowed) | (value & allowed);
+    } else if (index == 8 && cpu == 1) {
+        const uint32_t allowed = mask & 0x00FFFF0Fu;
+        dsi_->protect = (dsi_->protect & ~allowed) | (value & allowed);
+    }
+    RefreshWramPages();
+}
+
+bool MemoryBus::DsiWramPointer(int cpu, uint32_t address, uint8_t*& out) {
+    if (!dsi_ || !dsi_->wram_enabled || address < 0x03000000u || address >= 0x03800000u) {
+        return false;
+    }
+    // A wins over B, B over C. A selected window hides old WRAM even when
+    // its selected slot is disabled or belongs to the other processor.
+    for (unsigned bank = 0; bank < 3; ++bank) {
+        const uint32_t window = dsi_->windows[cpu][bank];
+        const unsigned shift = bank == 0 ? 16 : 15;
+        const uint32_t start = 0x03000000u + ((window & (bank == 0 ? 0xFF0u : 0xFF8u)) << 12u);
+        const uint32_t end = 0x03000000u + ((window >> (bank == 0 ? 20u : 19u)) & (bank == 0 ? 0x1FFu : 0x3FFu)) * (1u << shift);
+        if (address < start || address >= end) {
+            continue;
+        }
+        const unsigned size_code = (window >> 12u) & 3u;
+        const unsigned slots = bank == 0 ? (1u << (size_code == 0 ? 0 : size_code - 1)) : 1u << size_code;
+        const unsigned slot = (address >> shift) & (slots - 1u);
+        const unsigned physical_count = bank == 0 ? 4 : 8;
+        out = nullptr;
+        for (unsigned physical = 0; physical < physical_count; ++physical) {
+            const unsigned byte = bank == 0 ? physical : 4 + (bank - 1) * 8 + physical;
+            const uint32_t control = (dsi_->slots[byte / 4] >> ((byte % 4) * 8u)) & 0xFFu;
+            if ((control & 0x80u) && (control & (bank == 0 ? 1u : 3u)) == static_cast<unsigned>(cpu) &&
+                ((control >> 2u) & (physical_count - 1u)) == slot) {
+                out = dsi_->wram.data() + bank * 0x40000u + (physical << shift) + (address & ((1u << shift) - 1u));
+                break;
+            }
+        }
+        return true;
+    }
+    return false;
+}
+
+void MemoryBus::OverlayDsiWramPages(int cpu) {
+    if (!dsi_) {
+        return;
+    }
+    auto& reads = cpu == 0 ? arm9_read_pages_ : arm7_read_pages_;
+    auto& writes = cpu == 0 ? arm9_write_pages_ : arm7_write_pages_;
+    constexpr unsigned shift = arm::FastMemory::kPageShift;
+    for (uint32_t page = 0x03000000u >> shift; page < (0x03800000u >> shift); ++page) {
+        uint8_t* pointer = nullptr;
+        if (DsiWramPointer(cpu, page << shift, pointer)) {
+            reads[page] = writes[page] = pointer;
+        }
+    }
+    for (uint32_t page = 0x0C000000u >> shift; page < (0x0E000000u >> shift); ++page) {
+        reads[page] = writes[page] = main_ram_mask_ == kDsiMainRamSize - 1u ?
+            main_ram_.data() + ((page << shift) & main_ram_mask_) : nullptr;
+    }
 }
 
 
 void MemoryBus::RefreshDirectRegions() {
     direct_ = {};
     for (auto& cpu : direct_) {
-        cpu[0x02u] = {main_ram_.data(), kMainRamBase, 0x01000000u, kMainRamSize - 1u, true};
+        cpu[0x02u] = {main_ram_.data(), kMainRamBase, 0x01000000u, main_ram_mask_, true};
     }
     direct_[1][0x03u] = {arm7_wram_.data(), 0x03800000u, 0x00800000u, kArm7WramSize - 1u, true};
     const uint8_t* bios7_ptr = !HasBios7() ? HleBios::Arm7Image() : bios7_.data();
@@ -76,6 +194,20 @@ void MemoryBus::RefreshDirectRegions() {
     const size_t bios9_size = !HasBios9() ? HleBios::kArm9ImageSize : bios9_.size();
     if (bios9_size != 0u && (bios9_size & (bios9_size - 1u)) == 0u) { // mirrors by masking
         direct_[0][0xFFu] = {const_cast<uint8_t*>(bios9_ptr), kArm9BiosBase, kArm9BiosRegionSize, static_cast<uint32_t>(bios9_size - 1u), false};
+    }
+    if (dsi_) {
+        direct_[1][0].size = std::min(direct_[1][0].size, (dsi_->rom & 0x100u) ? 0x8000u : 0x10000u);
+        if (direct_[0][0xFF].base) {
+            direct_[0][0xFF].size = (dsi_->rom & 1u) ? 0x8000u : 0x10000u;
+        }
+        for (auto& cpu : direct_) {
+            if (main_ram_mask_ == kDsiMainRamSize - 1u) {
+                cpu[0x0C] = cpu[0x02];
+                cpu[0x0C].start = 0x0C000000u;
+                cpu[0x0D] = cpu[0x02];
+                cpu[0x0D].start = 0x0D000000u;
+            }
+        }
     }
     RefreshArm7Pages();
 }
@@ -92,7 +224,7 @@ void MemoryBus::RefreshArm9Pages() {
 
     // Main RAM: 0x02000000..0x02FFFFFF (4 MiB mirrored across 16 MiB).
     for (uint32_t p = 0x02000000u >> kShift; p < (0x03000000u >> kShift); ++p) {
-        uint8_t* ptr = main_ram_.data() + ((p & 0xFFu) << kShift);
+        uint8_t* ptr = main_ram_.data() + ((p << kShift) & main_ram_mask_);
         arm9_read_pages_[p] = ptr;
         arm9_write_pages_[p] = ptr;
     }
@@ -112,6 +244,8 @@ void MemoryBus::RefreshArm9Pages() {
             arm9_write_pages_[p] = ptr;
         }
     }
+
+    OverlayDsiWramPages(0);
 
     // DTCM overlays RAM/WRAM underneath; ITCM has priority over DTCM.
     if (cp15_.dtcm_enabled()) {
@@ -174,14 +308,15 @@ void MemoryBus::RefreshArm7Pages() {
     // BIOS7: 0x00000000..size (read-only).
     const uint8_t* bios7_ptr = !HasBios7() ? HleBios::Arm7Image() : bios7_.data();
     const size_t bios7_size = !HasBios7() ? HleBios::kArm7ImageSize : bios7_.size();
-    const uint32_t bios7_pages = static_cast<uint32_t>(std::min<size_t>(bios7_size / kSize, 0x01000000u >> kShift));
+    const size_t visible_bios7 = dsi_ && (dsi_->rom & 0x100u) ? std::min<size_t>(bios7_size, 0x8000u) : bios7_size;
+    const uint32_t bios7_pages = static_cast<uint32_t>(std::min<size_t>(visible_bios7 / kSize, 0x01000000u >> kShift));
     for (uint32_t p = 0u; p < bios7_pages; ++p) {
         arm7_read_pages_[p] = bios7_ptr + (p << kShift);
     }
 
     // Main RAM: 0x02000000..0x02FFFFFF.
     for (uint32_t p = 0x02000000u >> kShift; p < (0x03000000u >> kShift); ++p) {
-        uint8_t* ptr = main_ram_.data() + ((p & 0xFFu) << kShift);
+        uint8_t* ptr = main_ram_.data() + ((p << kShift) & main_ram_mask_);
         arm7_read_pages_[p] = ptr;
         arm7_write_pages_[p] = ptr;
     }
@@ -205,11 +340,17 @@ void MemoryBus::RefreshArm7Pages() {
         arm7_read_pages_[p] = ptr;
         arm7_write_pages_[p] = ptr;
     }
+    OverlayDsiWramPages(1);
     ++arm7_fast_.revision;
 }
 
 
 void MemoryBus::RefreshWramPages() {
+    if (dsi_) {
+        RefreshArm9Pages();
+        RefreshArm7Pages();
+        return;
+    }
     RefreshArm9Pages();
     constexpr uint32_t kShift = arm::FastMemory::kPageShift;
     for (uint32_t p = 0x03000000u >> kShift; p < (0x03800000u >> kShift); ++p) {
@@ -295,6 +436,14 @@ void MemoryBus::ResetMemory() {
     for (auto* region : {&main_ram_, &shared_wram_, &arm7_wram_, &itcm_, &dtcm_}) {
         std::fill(region->begin(), region->end(), 0u);
     }
+    if (dsi_) {
+        std::fill(dsi_->wram.begin(), dsi_->wram.end(), 0u);
+        dsi_->slots = {};
+        dsi_->windows = {};
+        dsi_->protect = dsi_->rom = 0;
+        dsi_->wram_enabled = true;
+        main_ram_mask_ = kMainRamSize - 1u;
+    }
     wramcnt_ = 3u; // Power-on: all shared WRAM belongs to the ARM7.
     cp15_.Reset();
     use_bios7_ = use_bios9_ = true;
@@ -321,9 +470,18 @@ uint8_t* MemoryBus::Arm9Pointer(uint32_t address, bool write, bool use_tcm) {
         static_cast<uint32_t>(address - cp15_.dtcm_base()) < cp15_.dtcm_size()) {
         return &dtcm_[(address - cp15_.dtcm_base()) & (Cp15::kDtcmPhysicalSize - 1u)];
     }
+    if (dsi_) {
+        uint8_t* pointer = nullptr;
+        if (DsiWramPointer(0, address, pointer)) {
+            return pointer;
+        }
+        if ((address >> 24u) == 0x0Cu || (address >> 24u) == 0x0Du) {
+            return main_ram_mask_ == kDsiMainRamSize - 1u ? &main_ram_[address & main_ram_mask_] : nullptr;
+        }
+    }
     switch (address >> 24u) {
     case 0x02u:
-        return &main_ram_[address & (kMainRamSize - 1u)];
+        return &main_ram_[address & main_ram_mask_];
     case 0x03u:
         switch (wramcnt_) {
         case 0u: return &shared_wram_[address & 0x7FFFu];
@@ -339,7 +497,7 @@ uint8_t* MemoryBus::Arm9Pointer(uint32_t address, bool write, bool use_tcm) {
     case 0x09u:
         return !write && !slot2_rom_.empty() && io_.Slot2Owner() == 0 ? const_cast<uint8_t*>(&slot2_rom_[(address - kSlot2Base) % slot2_rom_.size()]) : nullptr; // never for writes: the image may be a read-only mapping
     case 0xFFu: { // The 32 KiB BIOS region is not mirrored beyond itself.
-        if (write || address - kArm9BiosBase >= kArm9BiosRegionSize) {
+        if (write || address - kArm9BiosBase >= (dsi_ ? ((dsi_->rom & 1u) ? 0x8000u : 0x10000u) : kArm9BiosRegionSize)) {
             return nullptr;
         }
         const uint8_t* base = !HasBios9() ? HleBios::Arm9Image() : bios9_.data();
@@ -353,6 +511,15 @@ uint8_t* MemoryBus::Arm9Pointer(uint32_t address, bool write, bool use_tcm) {
 
 
 uint8_t* MemoryBus::Arm7Pointer(uint32_t address, bool write) {
+    if (dsi_) {
+        uint8_t* pointer = nullptr;
+        if (DsiWramPointer(1, address, pointer)) {
+            return pointer;
+        }
+        if ((address >> 24u) == 0x0Cu || (address >> 24u) == 0x0Du) {
+            return main_ram_mask_ == kDsiMainRamSize - 1u ? &main_ram_[address & main_ram_mask_] : nullptr;
+        }
+    }
     switch (address >> 24u) {
     case 0x00u: {
         if (write) {
@@ -360,10 +527,10 @@ uint8_t* MemoryBus::Arm7Pointer(uint32_t address, bool write) {
         }
         const uint8_t* base = !HasBios7() ? HleBios::Arm7Image() : bios7_.data();
         const size_t size = !HasBios7() ? HleBios::kArm7ImageSize : bios7_.size();
-        return address < size ? const_cast<uint8_t*>(&base[address]) : nullptr;
+        return address < size && (!dsi_ || !(dsi_->rom & 0x100u) || address < 0x8000u) ? const_cast<uint8_t*>(&base[address]) : nullptr;
     }
     case 0x02u:
-        return &main_ram_[address & (kMainRamSize - 1u)];
+        return &main_ram_[address & main_ram_mask_];
     case 0x03u:
         if (address >= 0x03800000u) {
             return &arm7_wram_[address & (kArm7WramSize - 1u)];
@@ -567,6 +734,17 @@ void MemoryBus::SyncState(core::StateStream& s) {
     engines_[1].SyncState(s);
     io_.SyncState(s);
     slot2_backup_.SyncState(s);
+    if (dsi_) {
+        s.Tag("TWLM");
+        s.Buffer(dsi_->wram);
+        s.Value(dsi_->slots);
+        s.Value(dsi_->windows);
+        s.Value(dsi_->protect);
+        s.Value(dsi_->rom);
+        s.Value(dsi_->wram_enabled);
+        s.Value(main_ram_mask_);
+        s.Require(main_ram_mask_ == kMainRamSize - 1u || main_ram_mask_ == kDsiMainRamSize - 1u);
+    }
     if (s.loading()) {
         RefreshDirectRegions();
         RefreshCpuMaps();

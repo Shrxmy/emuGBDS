@@ -113,7 +113,213 @@ uint32_t LoopBytes(const arm::CpuState& state, const arm::IBus& code, uint32_t v
 
 } // namespace
 
+bool Io::ReadDsiWord(int cpu, uint32_t address, uint32_t& value) {
+    if (cpu == 1 && (address == 0x04000218u || address == 0x0400021Cu)) {
+        value = address == 0x04000218u ? dsi_->ie2 : dsi_->if2;
+        return true;
+    }
+    if (address >= 0x04004000u && address <= 0x04004060u) {
+        value = 0;
+        const bool unlocked = (dsi_->scfg[cpu][2] & 0x80000000u) != 0;
+        if (!unlocked) {
+            return true;
+        }
+        if (address == 0x04004000u || address >= 0x04004040u) {
+            value = memory_.ReadDsiMemoryControl(cpu, address);
+        } else if (address <= 0x04004024u) {
+            const unsigned index = (address - 0x04004000u) / 4u;
+            value = dsi_->scfg[cpu][index];
+            if (index == 1 && cpu == 0) {
+                value = (value & ~0x80u) | (dsi_->scfg[1][1] & 0x80u);
+            } else if (index == 2) {
+                const uint32_t shared = cpu == 0 ? 0x03000000u : 0x0000F080u;
+                value = (value & ~shared) | (dsi_->scfg[1 - cpu][index] & shared);
+            } else if (index == 4) {
+                value = (dsi_->scfg[1][4] & ~0x11u) | (memory_.HasNdsRom() ? 0x10u : 0x11u);
+                if (cpu == 0) {
+                    value &= 0xFFFFu;
+                }
+            }
+        }
+        return true;
+    }
+    if (address >= 0x04004100u && address <= 0x04004170u) {
+        value = 0;
+        if (!(dsi_->scfg[cpu][2] & (1u << 16))) {
+            return true;
+        }
+        if (address == 0x04004100u) {
+            value = dsi_->ndmagcnt[cpu];
+        } else {
+            const unsigned offset = address - 0x04004104u;
+            value = dsi_->ndma[cpu][offset / 0x1Cu].regs[(offset % 0x1Cu) / 4];
+        }
+        return true;
+    }
+    return false;
+}
+
+bool Io::WriteDsiWord(int cpu, uint32_t address, uint32_t value, uint32_t mask) {
+    if (cpu == 1 && (address == 0x04000218u || address == 0x0400021Cu)) {
+        if (address == 0x04000218u) {
+            dsi_->ie2 = Merge(dsi_->ie2, value, mask);
+        } else {
+            dsi_->if2 &= ~(value & mask);
+        }
+        irq2_pending_ = dsi_->ie2 & dsi_->if2;
+        return true;
+    }
+    if (address >= 0x04004000u && address <= 0x04004060u) {
+        if (!(dsi_->scfg[cpu][2] & 0x80000000u)) {
+            return true;
+        }
+        if (address == 0x04004000u || address >= 0x04004040u) {
+            memory_.WriteDsiMemoryControl(cpu, address, value, mask);
+        } else if (address <= 0x04004024u) {
+            const unsigned index = (address - 0x04004000u) / 4u;
+            auto& reg = dsi_->scfg[cpu][index];
+            switch (index) {
+            case 1: // ARM9: CLK/RST; ARM7: CLK/JTAG. Shared WRAM clock is ARM7-owned.
+                mask &= cpu == 0 ? 0x00010107u : 0x01030187u;
+                reg = Merge(reg, value, mask);
+                if (cpu == 0) {
+                    arm9_clock_shift_ = (reg & 1u) ? 2u : 1u;
+                }
+                break;
+            case 2:
+                mask &= cpu == 0 ? 0x8007F19Fu : 0x93FF0F07u;
+                reg = Merge(reg, value, mask);
+                if (cpu == 0) {
+                    memory_.SetDsiRamMode((reg >> 14u) & 3u);
+                } else {
+                    memory_.SetDsiWramEnabled((reg & (1u << 25)) != 0);
+                }
+                break;
+            case 4: // Gamecard power and insertion delay are controlled by ARM7.
+                if (cpu == 1) {
+                    reg = Merge(reg, value, mask & 0xFFFF800Cu);
+                    if ((reg & 0xCu) == 0xCu) {
+                        reg &= ~0xCu;
+                    }
+                }
+                break;
+            case 8: // Wifi control is shared; firmware programs it from ARM7.
+                if (cpu == 1) {
+                    dsi_->scfg[0][8] = reg = Merge(reg, value, mask & 1u);
+                }
+                break;
+            default: break; // SCFG_OP is the hardware's read-only operating mode.
+            }
+        }
+        return true;
+    }
+    if (address >= 0x04004100u && address <= 0x04004170u) {
+        if (!(dsi_->scfg[cpu][2] & (1u << 16))) {
+            return true;
+        }
+        if (address == 0x04004100u) {
+            dsi_->ndmagcnt[cpu] = Merge(dsi_->ndmagcnt[cpu], value, mask & 0x800F0000u);
+        } else {
+            const unsigned offset = address - 0x04004104u;
+            const unsigned index = offset / 0x1Cu, field = (offset % 0x1Cu) / 4u;
+            auto& channel = dsi_->ndma[cpu][index];
+            constexpr std::array<uint32_t, 7> masks{0xFFFFFFFCu, 0xFFFFFFFCu, 0x0FFFFFFFu,
+                0x00FFFFFFu, 0x0003FFFFu, 0xFFFFFFFFu, 0xFF0FFC00u};
+            const uint32_t old = channel.regs[field];
+            channel.regs[field] = Merge(old, value, mask & masks[field]);
+            if (field == 6 && !(old & 0x80000000u) && (channel.regs[6] & 0x80000000u)) {
+                channel.source = channel.regs[0];
+                channel.destination = channel.regs[1];
+                channel.remaining = channel.regs[2] ? channel.regs[2] : 0x10000000u;
+                if ((channel.regs[6] >> 24u) & 0x10u) {
+                    RunNdma(cpu, index);
+                }
+            }
+        }
+        return true;
+    }
+    return false;
+}
+
+void Io::RequestIrq2(uint32_t bits) noexcept {
+    if (dsi_) {
+        dsi_->if2 |= bits;
+        irq2_pending_ = dsi_->ie2 & dsi_->if2;
+    }
+}
+
+void Io::TriggerNdma(int cpu, uint32_t mode) {
+    if (!dsi_ || cpu < 0 || cpu > 1 || !(dsi_->scfg[cpu][2] & (1u << 16))) {
+        return;
+    }
+    for (unsigned index = 0; index < 4; ++index) {
+        const auto control = dsi_->ndma[cpu][index].regs[6];
+        if ((control & 0x80000000u) && ((control >> 24u) & 0x1Fu) == mode) {
+            RunNdma(cpu, index);
+        }
+    }
+}
+
+void Io::RunNdma(int cpu, unsigned index) {
+    if (running_ndma_) {
+        return;
+    }
+    running_ndma_ = true;
+    auto& channel = dsi_->ndma[cpu][index];
+    // Latch the programmed settings: a write into I/O may change the registers.
+    const auto regs = channel.regs;
+    const uint32_t control = regs[6];
+    const bool immediate = (control & 0x10000000u) != 0;
+    const bool infinite = !immediate && (control & 0x20000000u) != 0;
+    uint32_t count = regs[3] ? regs[3] : 0x1000000u;
+    if (!immediate && !infinite) {
+        count = std::min(count, channel.remaining);
+    }
+    const uint32_t source_mode = (control >> 13u) & 3u;
+    const uint32_t dest_mode = (control >> 10u) & 3u;
+    const uint32_t source_step = source_mode == 0 ? 4u : source_mode == 1 ? uint32_t(-4) : 0u;
+    const uint32_t dest_step = dest_mode == 0 ? 4u : dest_mode == 1 ? uint32_t(-4) : 0u;
+    const uint32_t source = channel.source, dest = channel.destination;
+    for (uint32_t i = 0; i < count; ++i) {
+        const uint32_t word = source_mode == 3 ? regs[5] : memory_.DmaRead(cpu == 0, channel.source, 4);
+        memory_.DmaWrite(cpu == 0, channel.destination, word, 4);
+        channel.source += source_step;
+        channel.destination += dest_step;
+    }
+    ChargeDma(cpu, source, dest, count, true);
+    if (control & (1u << 15)) {
+        channel.source = regs[0];
+    }
+    if (control & (1u << 12)) {
+        channel.destination = regs[1];
+    }
+    if (!immediate && !infinite) {
+        channel.remaining -= count;
+    }
+    if (immediate || (!infinite && channel.remaining == 0)) {
+        channel.regs[6] &= ~0x80000000u;
+    }
+    if ((control & (1u << 30)) && (!infinite ? !(channel.regs[6] & 0x80000000u) : true)) {
+        cpus_[cpu].iflags |= 1u << (8u + index);
+    }
+    running_ndma_ = false;
+}
+
 void Io::Reset() {
+    irq2_pending_ = 0;
+    arm9_clock_shift_ = 1;
+    running_ndma_ = false;
+    if (memory_.model() == ConsoleModel::Dsi) {
+        if (!dsi_) {
+            dsi_ = std::make_unique<DsiIo>();
+        }
+        *dsi_ = {};
+        dsi_->scfg[0][1] = 0x84u;
+        dsi_->scfg[1][1] = 0x180u;
+        dsi_->scfg[0][2] = 0x8307F100u;
+        dsi_->scfg[1][2] = 0x93FFFB06u;
+        memory_.SetDsiRamMode(3u);
+    }
     cpus_ = {};
     for (CpuIo& cpu : cpus_) {
         cpu.timers.Reset();
@@ -155,6 +361,9 @@ void Io::CollectIpcIrqs() noexcept {
 bool Io::ReadWord(int cpu, uint32_t address, uint32_t mask, uint32_t& value) {
     CpuIo& self = cpus_[cpu];
     value = 0u;
+    if (dsi_ && ReadDsiWord(cpu, address, value)) {
+        return true;
+    }
     if (address >= kDmaFirst && address <= kDmaLast) {
         const DmaChannel& channel = self.dma[(address - kDmaFirst) / 12u];
         const uint32_t field = (address - kDmaFirst) % 12u;
@@ -288,6 +497,9 @@ bool Io::ReadWord(int cpu, uint32_t address, uint32_t mask, uint32_t& value) {
 
 bool Io::WriteWord(int cpu, uint32_t address, uint32_t value, uint32_t mask) {
     CpuIo& self = cpus_[cpu];
+    if (dsi_ && WriteDsiWord(cpu, address, value, mask)) {
+        return true;
+    }
     if (address >= kDmaFirst && address <= kDmaLast) {
         WriteDma(cpu, (address - kDmaFirst) / 12u, (address - kDmaFirst) % 12u, value, mask);
         return true;
@@ -454,7 +666,7 @@ uint32_t Io::SlicePosition(int cpu) const noexcept {
         return 0u;
     }
     const int64_t position = std::clamp<int64_t>(static_cast<int64_t>(clock.cycles) - *clock.balance, 0, clock.cycles);
-    return static_cast<uint32_t>(position) >> (cpu == 0 ? 1u : 0u);
+    return static_cast<uint32_t>(position) >> clock.shift;
 }
 
 
@@ -536,7 +748,7 @@ void Io::ChargeDma(int cpu, uint32_t source, uint32_t destination, uint32_t unit
         const auto& cost = times.cost[(address >> 24u) & 0xFu][0];
         cycles += cost[0][wide ? 1 : 0] + (units - 1u) * cost[both_main ? 0 : 1][wide ? 1 : 0];
     }
-    dma_cycles_[cpu] += cpu == 0 ? cycles * 2u : cycles;
+    dma_cycles_[cpu] += cpu == 0 ? cycles * Arm9ClockScale() : cycles;
 }
 
 
@@ -721,7 +933,7 @@ void Io::SkipCardPolls(int cpu, uint32_t romctrl) noexcept {
     if ((romctrl & (GameCard::kBusy | GameCard::kDataReady)) != GameCard::kBusy || clock.balance == nullptr) {
         return;
     }
-    const uint32_t shift = cpu == 0 ? 1u : 0u;
+    const uint32_t shift = clock.shift;
     const int64_t now = static_cast<int64_t>(time_ << shift) + clock.cycles - *clock.balance;
     const uint32_t pc = attached_cpus_[cpu]->state().r[15];
     CardPoll& poll = card_polls_[cpu];
@@ -886,6 +1098,18 @@ void Io::SyncState(core::StateStream& s) {
         s.Time(math_busy_until_[1], time_);
     } else if (s.loading()) {
         math_busy_until_ = {};
+    }
+    if (dsi_) {
+        s.Tag("TWLI");
+        s.Value(dsi_->scfg);
+        s.Value(dsi_->ndmagcnt);
+        s.Value(dsi_->ndma);
+        s.Value(dsi_->ie2);
+        s.Value(dsi_->if2);
+        if (s.loading()) {
+            irq2_pending_ = dsi_->ie2 & dsi_->if2;
+            arm9_clock_shift_ = (dsi_->scfg[0][1] & 1u) ? 2u : 1u;
+        }
     }
     if (s.loading()) {
         timer_batches_ = {};

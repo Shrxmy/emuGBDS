@@ -462,6 +462,7 @@ std::vector<NamedTest> GbTests();
 std::vector<NamedTest> GbaTests();
 std::vector<NamedTest> GbaVideoTests();
 std::vector<NamedTest> DsTests();
+std::vector<NamedTest> DsiTests();
 std::vector<NamedTest> DsVideoTests();
 std::vector<NamedTest> DsDevicesTests();
 std::vector<NamedTest> RuntimeTests();

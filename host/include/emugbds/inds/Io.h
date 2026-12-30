@@ -18,6 +18,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <memory>
 
 namespace emugbds::core {
 class StateStream;
@@ -58,13 +59,15 @@ public:
     void AdvanceTimers(uint32_t cycles, bool cpus_idle = false);
     // A CPU is about to run `cycles` of its own clock, counting `balance` down to 0: timer accesses until the
     // next AdvanceTimers see the time within that slice.
-    void BeginSlice(int cpu, const int64_t& balance, uint32_t cycles) noexcept { slice_clocks_[cpu] = {&balance, cycles, 0u}; }
+    void BeginSlice(int cpu, const int64_t& balance, uint32_t cycles) noexcept {
+        slice_clocks_[cpu] = {&balance, cycles, 0u, cpu == 0 ? arm9_clock_shift_ : 0u};
+    }
     void EndSlice(int cpu) noexcept { slice_clocks_[cpu].balance = nullptr; }
     void AttachCpus(arm::ArmCpu& arm9, arm::ArmCpu& arm7) noexcept { attached_cpus_ = {&arm9, &arm7}; }
     // ARM7 cycles for which `cpu`, at `pc`, certainly does nothing but ask whether the cartridge's next word is there.
     uint32_t CardWait(int cpu, uint32_t pc) const noexcept {
         const CardPoll& poll = card_polls_[cpu];
-        const bool waits = pc - poll.pc < poll.loop_bytes && (time_ << (cpu == 0 ? 1u : 0u)) <= poll.at + poll.period &&
+        const bool waits = pc - poll.pc < poll.loop_bytes && (time_ << (cpu == 0 ? arm9_clock_shift_ : 0u)) <= poll.at + poll.period &&
             !IrqAsserted(cpu) && card_.event_at() > time_;
         return waits ? static_cast<uint32_t>(std::min<uint64_t>(card_.event_at() - time_, 1u << 26)) : 0u;
     }
@@ -95,13 +98,17 @@ public:
 
     // IME && (IE & IF): the CPU takes an IRQ unless CPSR.I is set.
     bool IrqAsserted(int cpu) const noexcept {
-        return (cpus_[cpu].ie & cpus_[cpu].iflags) != 0u && (cpus_[cpu].ime & 1u) != 0u; // the rarer one first
+        return ((cpus_[cpu].ie & cpus_[cpu].iflags) | (cpu == 1 ? irq2_pending_ : 0u)) != 0u && (cpus_[cpu].ime & 1u) != 0u; // the rarer one first
     }
     // Halt release: any enabled request (the ARM9's CP15 halt also needs IME).
     bool WakeRequested(int cpu) const noexcept {
-        return (cpus_[cpu].ie & cpus_[cpu].iflags) != 0u && (cpu == 1 || (cpus_[cpu].ime & 1u) != 0u);
+        return ((cpus_[cpu].ie & cpus_[cpu].iflags) | (cpu == 1 ? irq2_pending_ : 0u)) != 0u && (cpu == 1 || (cpus_[cpu].ime & 1u) != 0u);
     }
     void RequestIrq(int cpu, uint32_t bits) noexcept { cpus_[cpu].iflags |= bits; }
+    void RequestIrq2(uint32_t bits) noexcept;
+    void TriggerNdma(int cpu, uint32_t mode);
+    bool arm9_fast_clock() const noexcept { return arm9_clock_shift_ == 2u; }
+    uint32_t Arm9ClockScale() const noexcept { return 1u << arm9_clock_shift_; }
     bool ConsumeArm7HaltRequest() noexcept { return Consume(arm7_halt_requested_); }
     // The ARM7 wrote HALTCNT power-down mode 3: both CPUs, video and sound stop until an ARM7 IRQ.
     bool sleeping() const noexcept { return sleeping_; }
@@ -153,6 +160,26 @@ public:
     uint32_t iflags(int cpu) const noexcept { return cpus_[cpu].iflags; }
 
 private:
+    bool ReadDsiWord(int cpu, uint32_t address, uint32_t& value);
+    bool WriteDsiWord(int cpu, uint32_t address, uint32_t value, uint32_t mask);
+    void RunNdma(int cpu, unsigned channel);
+    struct NdmaChannel {
+        std::array<uint32_t, 7> regs{};
+        uint32_t source = 0;
+        uint32_t destination = 0;
+        uint32_t remaining = 0;
+    };
+    struct DsiIo {
+        std::array<std::array<uint32_t, 10>, 2> scfg{};
+        std::array<std::array<NdmaChannel, 4>, 2> ndma{};
+        std::array<uint32_t, 2> ndmagcnt{};
+        uint32_t ie2 = 0;
+        uint32_t if2 = 0;
+    };
+    std::unique_ptr<DsiIo> dsi_;
+    uint32_t irq2_pending_ = 0;
+    uint32_t arm9_clock_shift_ = 1;
+    bool running_ndma_ = false; // A DMA write may target DMA registers.
     struct DmaChannel {
         uint32_t source = 0;      // SAD register
         uint32_t destination = 0; // DAD register
@@ -243,6 +270,7 @@ private:
         const int64_t* balance = nullptr; // null between slices
         uint32_t cycles = 0u;
         uint32_t timers_done = 0u;        // ARM7 cycles of this slice the timers already counted
+        uint32_t shift = 0u;              // A clock switch takes effect at the next slice.
     };
     std::array<SliceClock, 2> slice_clocks_{};
     // The last time a CPU asked for a word that had not come, in its own cycles.

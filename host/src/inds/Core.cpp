@@ -236,13 +236,13 @@ bool Core::RunFrame(std::string& error) {
         Io& io = bus_.io();
         io.StartLine(0u);
         uint32_t next_lcd_event = kHBlankStartCycle;
-        // Both CPUs at the fixed 2:1 clock ratio, interleaved in short slices of ARM7 cycles.
+        // Short slices of ARM7 cycles; ARM9 runs at twice that clock, or four times in DSi fast mode.
         uint32_t slice = 0u;
         for (uint32_t done = 0u; done < kArm7CyclesPerFrame; done += slice) {
             // A slice never runs past an event, so what the LCD, timers, cartridge and SPI do comes on its exact cycle.
             const bool idle = Idle(0) && Idle(1);
             slice = std::max(std::min({NextSlice(idle), next_lcd_event - done, io.CyclesUntilEvent()}), 1u);
-            if (!RunCpu<0>(arm9_, slice * 2u, error) ||
+            if (!RunCpu<0>(arm9_, slice * io.Arm9ClockScale(), error) ||
                 (!io.gba_mode_requested() && !RunCpu<1>(arm7_, slice, error))) {
                 return false;
             }
@@ -699,7 +699,7 @@ void Core::SyncState(core::StateStream& s) {
     s.Value(firmware_menu_frame_counter_);
     s.Value(cycle_balance_);
     for (const int64_t balance : cycle_balance_) { // far ahead, a CPU would run for hours before the next frame
-        s.Require(balance <= int64_t{kArm7CyclesPerFrame} * 2 && balance >= -(int64_t{1} << 40));
+        s.Require(balance <= int64_t{kArm7CyclesPerFrame} * bus_.io().Arm9ClockScale() && balance >= -(int64_t{1} << 40));
     }
     s.Buffer(frame_);
     bus_.SyncBios(s, arm9_.state().r[15], arm7_.state().r[15]);

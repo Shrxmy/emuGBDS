@@ -20,6 +20,7 @@ int Run(const std::vector<std::string_view>& wanted) {
         {"gba", GbaTests()},
         {"gba-video", GbaVideoTests()},
         {"ds", DsTests()},
+        {"dsi", DsiTests()},
         {"ds-video", DsVideoTests()},
         {"ds-devices", DsDevicesTests()},
         {"runtime", RuntimeTests()},

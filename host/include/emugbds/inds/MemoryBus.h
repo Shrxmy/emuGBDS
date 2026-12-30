@@ -6,6 +6,7 @@
 #include "emugbds/arm/Bus.h"
 #include "emugbds/core/RomImage.h"
 #include "emugbds/inds/Cp15.h"
+#include "emugbds/inds/ConsoleModel.h"
 #include "emugbds/inds/Engine2d.h"
 #include "emugbds/inds/Gpu3d.h"
 #include "emugbds/inds/Io.h"
@@ -17,6 +18,7 @@
 #include <cstring>
 #include <filesystem>
 #include <map>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -62,7 +64,15 @@ public:
     static constexpr uint32_t kArm9BiosBase = 0xFFFF0000u;
     static constexpr uint32_t kArm9BiosRegionSize = 0x8000u;
 
-    MemoryBus();
+    static constexpr uint32_t kMaxDsiBiosSize = 0x10000u;
+    static constexpr uint32_t kDsiMainRamSize = 0x01000000u;
+    explicit MemoryBus(ConsoleModel model = ConsoleModel::Ds);
+    ConsoleModel model() const noexcept { return model_; }
+    // Called by DSi SCFG/MBK writes; these rebuild both CPU views together.
+    void SetDsiRamMode(uint32_t mode);
+    void SetDsiWramEnabled(bool enabled);
+    uint32_t ReadDsiMemoryControl(int cpu, uint32_t address) const;
+    void WriteDsiMemoryControl(int cpu, uint32_t address, uint32_t value, uint32_t mask);
     // The bus views refer back to this object.
     MemoryBus(const MemoryBus&) = delete;
     MemoryBus& operator=(const MemoryBus&) = delete;
@@ -226,6 +236,9 @@ private:
     void RefreshArm9Pages();
     void RefreshArm7Pages();
     void RefreshWramPages();
+    // Returns true for a selected new-WRAM window, even for an unallocated slot.
+    bool DsiWramPointer(int cpu, uint32_t address, uint8_t*& out);
+    void OverlayDsiWramPages(int cpu);
 
     uint32_t Read(bool arm9, uint32_t address, uint32_t size, bool use_tcm = true) const;
     // GBATEK "DS Memory Timings", in the CPU's own clock: ARM7 cycles, or ARM9 cycles (twice the bus clock).
@@ -237,6 +250,17 @@ private:
     uint8_t* Arm9Pointer(uint32_t address, bool write, bool use_tcm);
     uint8_t* Arm7Pointer(uint32_t address, bool write);
 
+    ConsoleModel model_ = ConsoleModel::Ds;
+    uint32_t main_ram_mask_ = kMainRamSize - 1u;
+    struct DsiMemory {
+        std::vector<uint8_t> wram = std::vector<uint8_t>(0xC0000u, 0u);
+        std::array<uint32_t, 5> slots{};
+        std::array<std::array<uint32_t, 3>, 2> windows{};
+        uint32_t protect = 0;
+        uint32_t rom = 0;
+        bool wram_enabled = true;
+    };
+    std::unique_ptr<DsiMemory> dsi_;
     std::vector<uint8_t> bios7_;
     std::vector<uint8_t> bios9_;
     // Off after loading a state that ran in the built-in BIOS, until the next reset.

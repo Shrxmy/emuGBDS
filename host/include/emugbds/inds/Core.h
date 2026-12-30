@@ -29,7 +29,7 @@ public:
     // A failed load leaves the machine unchanged.
     bool SaveState(std::vector<uint8_t>& out, std::string& error);
     bool LoadState(const std::vector<uint8_t>& data, std::string& error);
-    Core() { bus_.io().AttachCpus(arm9_, arm7_); }
+    explicit Core(ConsoleModel model = ConsoleModel::Ds) : bus_(model) { bus_.io().AttachCpus(arm9_, arm7_); }
     // The CPUs are bound to this object's buses and hosts.
     Core(const Core&) = delete;
     Core& operator=(const Core&) = delete;
