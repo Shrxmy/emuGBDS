@@ -359,7 +359,6 @@ bool App::InitSdl(std::string& error) {
         glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, kLogoPixels, kLogoPixels, 0, GL_RGBA, GL_UNSIGNED_BYTE, icon.data());
         glBindTexture(GL_TEXTURE_2D, 0);
     }
-    greeting_ = std::random_device{}();
     WatchFileDrags(window_);
     cover_thread_ = std::thread([this] { CoverStalls(); });
     return true;

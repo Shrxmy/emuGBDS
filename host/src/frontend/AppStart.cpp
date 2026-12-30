@@ -1,27 +1,11 @@
 #include "AppWindow.h"
 
 #include <cmath>
-#include <cstdlib>
-#include <ctime>
 
 namespace emugbds::frontend {
 namespace {
 
-// By the hour on this PC's clock.
-const char* Greeting(size_t pick) {
-    const std::string hour_text = LocalTime(static_cast<int64_t>(std::time(nullptr)), "%H");
-    const int hour = std::atoi(hour_text.c_str());
-    static constexpr std::array<std::array<const char*, 3>, 4> kGreetings = {{
-        {"Good morning. What are we playing?", "Good morning. One screen or two today?", "Morning. Got a cartridge for me?"},
-        {"Good afternoon. Where to today?", "Good afternoon. Ready when you are.", "Afternoon. One screen or two?"},
-        {"Good evening. What are we playing?", "Good evening. Got a cartridge for me?", "Evening. Ready when you are."},
-        {"Still up? Just one more level.", "A quiet hour for a good game.", "Late one tonight. Where to?"},
-    }};
-    const auto& now = kGreetings[hour >= 5 && hour < 12 ? 0u : hour >= 12 && hour < 18 ? 1u : hour >= 18 && hour < 23 ? 2u : 3u];
-    return now[pick % now.size()];
-}
-
-// Quiet 4-generation cartridge lineup below the icon: GB, GBC, GBA, DS in minimal line-and-tint style.
+// Quiet 4-generation cartridge lineup below the icon: GB, GBC, GBA, DS in deeper muted flat style.
 void DrawPlatformLineup(float width, float em, bool light) {
     static constexpr std::array<CartridgeKind, 4> kOrder = {
         CartridgeKind::Gb, CartridgeKind::Gbc, CartridgeKind::Gba, CartridgeKind::Ds,
@@ -81,7 +65,7 @@ void App::DrawStartPage() {
     const float list = count > 0 ? 2.0f * em + static_cast<float>(rows) * row : 0.0f;
     const bool show_lineup = area.x >= 20.0f * em && area.y >= 19.0f * em;
     const float lineup_h = show_lineup ? 3.2f * em + spacing.y : 0.0f;
-    const float rest = 5.4f * em + 4.0f * spacing.y; // greeting, Open ROM button and drop hint
+    const float rest = 4.0f * em + 3.0f * spacing.y; // Open ROM button and drop hint
     // The logo gives way first when the window is small.
     const float logo = logo_ != 0u ? std::clamp(area.y - lineup_h - rest - list - 2.0f * em, 2.4f * em, 5.6f * em) : 0.0f;
     const float height = logo + lineup_h + rest + list;
@@ -108,12 +92,10 @@ void App::DrawStartPage() {
     if (show_lineup) {
         ImGui::Dummy(ImVec2(0.0f, 0.35f * em));
         DrawPlatformLineup(width, em, light_);
-        ImGui::Dummy(ImVec2(0.0f, 0.25f * em));
+        ImGui::Dummy(ImVec2(0.0f, 0.45f * em));
+    } else {
+        ImGui::Dummy(ImVec2(0.0f, 0.35f * em));
     }
-    const char* greeting = Greeting(greeting_);
-    centered(ImGui::CalcTextSize(greeting).x);
-    ImGui::TextDisabled("%s", greeting);
-    ImGui::Dummy(ImVec2(0.0f, 0.2f * em));
 
     const ImVec2 button(11.0f * em, 2.1f * em);
     centered(button.x);

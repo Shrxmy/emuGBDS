@@ -439,7 +439,6 @@ private:
     SDL_GLContext gl_context_ = nullptr;
     GLuint texture_ = 0u;
     GLuint logo_ = 0u;    // the program's icon, for the start page; 0 where it could not be read
-    size_t greeting_ = 0; // which of the hour's greetings, a new one each launch
     Clock::time_point sparkle_time_{}; // when the pointer reached the logo
     bool logo_hovered_ = false;
     std::vector<RecentGame> recents_;
