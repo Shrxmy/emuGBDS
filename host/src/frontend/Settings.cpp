@@ -18,7 +18,7 @@ constexpr size_t kMaxListed = 64u; // recent games read back: eight, and any num
 constexpr int kFarAway = 100000;   // no screen reaches here
 constexpr std::array<const char*, 3> kThemeNames = {"system", "dark", "light"};
 
-constexpr std::array<std::pair<const char*, bool Settings::*>, 11> kFlags = {{
+constexpr std::array<std::pair<const char*, bool Settings::*>, 12> kFlags = {{
     {"ds_swap", &Settings::ds_swap},
     {"integer_scaling", &Settings::integer_scaling},
     {"fast_forward_toggles", &Settings::fast_forward_toggles},
@@ -30,6 +30,7 @@ constexpr std::array<std::pair<const char*, bool Settings::*>, 11> kFlags = {{
     {"show_status_bar", &Settings::show_status_bar},
     {"show_fps", &Settings::show_fps},
     {"show_frame_times", &Settings::show_frame_times},
+    {"show_console", &Settings::show_console},
 }};
 
 template <typename T>

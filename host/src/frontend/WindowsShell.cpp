@@ -20,7 +20,9 @@
 #include <intrin.h>
 
 #include <algorithm>
+#include <cstdio>
 #include <filesystem>
+#include <iostream>
 #include <string>
 #include <utility>
 
@@ -106,6 +108,16 @@ private:
 
 DropTarget g_target;
 bool g_ole_ready = false;
+bool g_own_console = false;
+
+void RebindStdStreams(const char* out_path, const char* in_path) {
+    std::freopen(out_path, "w", stdout);
+    std::freopen(out_path, "w", stderr);
+    std::freopen(in_path, "r", stdin);
+    std::cout.clear();
+    std::cerr.clear();
+    std::cin.clear();
+}
 
 } // namespace
 
@@ -288,6 +300,37 @@ bool OpenWebPage(const std::string& url) {
     return reinterpret_cast<INT_PTR>(ShellExecuteW(nullptr, L"open", wide.c_str(), nullptr, nullptr, SW_SHOWNORMAL)) > 32;
 }
 
+
+void SetConsoleVisible(bool show) {
+    if (show) {
+        if (GetConsoleWindow() == nullptr) {
+            if (AllocConsole() == FALSE) {
+                return;
+            }
+            g_own_console = true;
+            SetConsoleTitleW(L"emuGBDS Console");
+            // Keep the Close button disabled so closing the console cannot kill a running game without saving.
+            if (const HWND console = GetConsoleWindow()) {
+                if (const HMENU menu = GetSystemMenu(console, FALSE)) {
+                    DeleteMenu(menu, SC_CLOSE, MF_BYCOMMAND);
+                }
+            }
+            RebindStdStreams("CONOUT$", "CONIN$");
+            std::cerr << "[emugbds] Debug console opened (uncheck \"Show debug console\" in Settings > General to close it)\n";
+        } else if (g_own_console) {
+            ShowWindow(GetConsoleWindow(), SW_SHOW);
+        }
+        return;
+    }
+    if (g_own_console && GetConsoleWindow() != nullptr) {
+        std::cout.flush();
+        std::cerr.flush();
+        FreeConsole();
+        g_own_console = false;
+        RebindStdStreams("NUL", "NUL");
+    }
+}
+
 } // namespace emugbds::frontend
 
 #else
@@ -310,6 +353,7 @@ bool AnimationsEnabled() { return true; }
 void SetDarkTitleBar(SDL_Window*, bool) {}
 bool ShowInFolder(const std::filesystem::path&) { return false; }
 bool OpenWebPage(const std::string&) { return false; }
+void SetConsoleVisible(bool) {}
 
 } // namespace emugbds::frontend
 

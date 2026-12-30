@@ -107,6 +107,14 @@ void App::DrawGeneralPage() {
         SaveSettings();
     }
     ImGui::TextDisabled("Otherwise it runs fast while the key is held. The right trigger is always held.");
+    ImGui::SeparatorText("Debugging");
+    if (ImGui::Checkbox("Show debug console", &settings_.show_console)) {
+        if (!options_.hidden) {
+            SetConsoleVisible(settings_.show_console);
+        }
+        SaveSettings();
+    }
+    ImGui::TextDisabled("Opens a Windows console for live log output. Off by default unless debugging.");
 }
 
 

@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <charconv>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -49,6 +50,7 @@ struct CliOptions {
     GbaBackend gba_backend = GbaBackend::Auto;
     bool interactive = false;
     bool uncapped = false;
+    bool show_console = false;
     bool debug_stats = false;
     bool no_gba_bios = false;
     bool no_gb_bios = false;
@@ -254,6 +256,10 @@ bool ParseArgs(const std::vector<std::string>& argv, CliOptions& options, std::s
             options.uncapped = true;
             continue;
         }
+        if (arg == "--console") {
+            options.show_console = true;
+            continue;
+        }
         if (arg == "--debug-stats") {
             options.debug_stats = true;
             continue;
@@ -403,6 +409,7 @@ static int Main(const std::vector<std::string>& argv) {
         app.no_gb_bios = options.no_gb_bios;
         app.frame_limit = options.frames_explicit ? options.frames : 0u;
         app.uncapped = options.uncapped;
+        app.show_console = options.show_console;
         app.frame_stats = options.frame_stats;
         if (!emugbds::frontend::RunApp(app, session, executed_frames, error)) {
             std::cerr << "Interactive execution failed: " << error << '\n';
@@ -520,9 +527,37 @@ static int Main(const std::vector<std::string>& argv) {
 }
 
 #ifdef _WIN32
+namespace {
+// A GUI-subsystem exe has no console when double-clicked, so attach to a parent terminal only for CLI invocations
+// whose stdout/stderr are not already redirected to a pipe or file.
+void AttachParentConsoleIfCli(int argc) {
+    if (argc <= 1) {
+        return;
+    }
+    const auto needs_stream = [](DWORD id) {
+        const HANDLE h = GetStdHandle(id);
+        return h == nullptr || h == INVALID_HANDLE_VALUE || GetFileType(h) == FILE_TYPE_UNKNOWN;
+    };
+    const bool need_out = needs_stream(STD_OUTPUT_HANDLE);
+    const bool need_err = needs_stream(STD_ERROR_HANDLE);
+    if ((!need_out && !need_err) || AttachConsole(ATTACH_PARENT_PROCESS) == FALSE) {
+        return;
+    }
+    if (need_out) {
+        std::freopen("CONOUT$", "w", stdout);
+        std::cout.clear();
+    }
+    if (need_err) {
+        std::freopen("CONOUT$", "w", stderr);
+        std::cerr.clear();
+    }
+}
+} // namespace
+
 // The plain main() gets names in the PC's old code page, which loses the letters it does not have.
 int wmain(int argc, wchar_t** argv) {
     SetDllDirectoryW(L""); // SDL and drivers load DLLs by name: never from the folder of a ROM the program was opened with
+    AttachParentConsoleIfCli(argc);
     std::vector<std::string> arguments;
     for (int i = 0; i < argc; ++i) {
         arguments.push_back(std::filesystem::path(argv[i]).u8string());

@@ -60,5 +60,7 @@ void SetDarkTitleBar(SDL_Window* window, bool dark);
 // Opens `path`'s folder in Explorer with it selected, or a folder itself. False if that is not possible.
 bool ShowInFolder(const std::filesystem::path& path);
 bool OpenWebPage(const std::string& url); // in the browser
+// Opens or closes the optional Windows debug console window (no-op on consoles we did not create).
+void SetConsoleVisible(bool show);
 
 } // namespace emugbds::frontend

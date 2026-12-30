@@ -16,6 +16,9 @@ bool App::Run(uint64_t& executed_frames, std::string& error) {
     log_.emplace(BasePath() / "emugbds.log");
     std::cerr << "[emugbds] " << kTitle << " started\n";
     LoadSettings();
+    if (!options_.hidden && (settings_.show_console || options_.show_console)) {
+        SetConsoleVisible(true);
+    }
     ResizeWindow(); // the saved GBA scale; a DS game resizes again on its first frame
     PlaceWindow();
     if (!options_.hidden) {
@@ -79,6 +82,9 @@ bool App::Run(uint64_t& executed_frames, std::string& error) {
     }
     ShutdownSdl();
     log_.reset();
+    if (!options_.hidden) {
+        SetConsoleVisible(false);
+    }
     return true;
 }
 
