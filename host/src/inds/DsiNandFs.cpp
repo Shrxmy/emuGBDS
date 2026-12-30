@@ -200,4 +200,32 @@ bool DsiNandFs::ReadHardwareInfo(std::vector<uint8_t>& normal, std::vector<uint8
     }
     return true;
 }
+
+bool DsiNandFs::ReadSystemSettings(std::vector<uint8_t>& twlcfg, std::string& error) {
+    twlcfg.clear();
+    std::vector<Entry> root;
+    if (!ListDirectory("/", root, error)) return false;
+    if (std::none_of(root.begin(), root.end(), [](const Entry& e) { return e.name == "shared1" && e.directory; })) return true;
+    std::vector<Entry> entries;
+    if (!ListDirectory("/shared1", entries, error)) return false;
+    std::vector<uint8_t> cfg0, cfg1;
+    for (const Entry& entry : entries) {
+        if (entry.name == "twlcfg0.dat" || entry.name == "twlcfg1.dat") {
+            if (entry.size > 0x4000) return Fail(error, "TWLCFG exceeds expected size");
+            if (!ReadFile("/shared1/" + entry.name, entry.name == "twlcfg0.dat" ? cfg0 : cfg1, error)) return false;
+        }
+    }
+    const bool valid0 = cfg0.size() >= 0x1B0 && cfg0[0x88] != 0;
+    const bool valid1 = cfg1.size() >= 0x1B0 && cfg1[0x88] != 0;
+    if (valid0 && valid1) {
+        // GBATEK TWLCFGn.dat: byte 0x89 is the wrap-around update counter.
+        const uint8_t diff = static_cast<uint8_t>(cfg1[0x89] - cfg0[0x89]);
+        twlcfg = (diff > 0 && diff < 0x80) ? std::move(cfg1) : std::move(cfg0);
+    } else if (valid0) {
+        twlcfg = std::move(cfg0);
+    } else if (valid1) {
+        twlcfg = std::move(cfg1);
+    }
+    return true;
+}
 } // namespace emugbds::inds

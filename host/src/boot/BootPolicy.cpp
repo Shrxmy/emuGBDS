@@ -191,6 +191,12 @@ RomCheck CheckSystemFile(const std::filesystem::path& file, SystemFile kind) {
         if (!nand.Open(file, check.error)) {
             return check;
         }
+        std::error_code size_error;
+        const uint64_t size = std::filesystem::file_size(file, size_error);
+        if (!nand.has_footer() && (size_error || size < 16ull * 1024ull * 1024ull)) {
+            check.error = file.filename().u8string() + " is not a DSi NAND image (missing NO$GBA footer and smaller than 16 MiB).";
+            return check;
+        }
         if (!nand.identity()) {
             check.warning = file.filename().u8string() + " has no NO$GBA CID/ConsoleID footer; encrypted partitions cannot be unlocked.";
         } else if (!nand.VerifyDecryptedMbr()) {
@@ -217,6 +223,8 @@ RomCheck CheckSystemFile(const std::filesystem::path& file, SystemFile kind) {
             check.error = name + " must have 65536 bytes.";
         } else if (std::all_of(bytes.begin(), bytes.end(), [&](uint8_t b) { return b == bytes[0]; })) {
             check.error = name + " is blank.";
+        } else if (std::all_of(bytes.begin() + 0x8000, bytes.end(), [](uint8_t b) { return b == 0; })) {
+            check.warning = name + " is a post-boot dump (upper 32 KiB Stage-1 area is blank): DSi games work, but the retail DSi menu needs full Stage-1 dumps for signature checks.";
         }
         return check;
     }

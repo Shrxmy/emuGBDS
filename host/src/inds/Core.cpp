@@ -682,9 +682,10 @@ bool Core::LoadNandTitle(const std::string& path, std::string& error) {
 
 bool Core::DirectBootTwlTitle(std::string& error) {
     DsiNandFs fs(*bus_.dsi_nand());
-    std::vector<uint8_t> bytes, normal, serial;
+    std::vector<uint8_t> bytes, normal, serial, twlcfg;
     if (!fs.Mount(error) || (nand_title_boot_->path.empty() && !fs.FindLauncherContent(nand_title_boot_->path, error)) ||
-        !fs.ReadFile(nand_title_boot_->path, bytes, error) || !fs.ReadHardwareInfo(normal, serial, error)) return false;
+        !fs.ReadFile(nand_title_boot_->path, bytes, error) || !fs.ReadHardwareInfo(normal, serial, error) ||
+        !fs.ReadSystemSettings(twlcfg, error)) return false;
     nds::NdsCartridgeHeaderInfo header;
     if (!nds::InspectNdsCartridgeHeader(bytes.data(), bytes.size(), header, error)) return false;
     if (header.unit_code != 2 && header.unit_code != 3) { error = "NAND title is not a TWL executable"; return false; }
@@ -708,8 +709,9 @@ bool Core::DirectBootTwlTitle(std::string& error) {
         put(0x040044F0u, keys.key_y.data(), 16);
         put(0x02FFD7BCu, identity.cid.data(), 16);
     }
-    // GBATEK DSi Main RAM handoff: HWINFO data belongs to these two
-    // documented fields, not the unrelated scratch buffer at 02FFF000h.
+    // GBATEK DSi Main RAM handoff: TWLCFG settings at 02000400h (bytes 088h..287h)
+    // and HWINFO data at 02000600h and 02FFFD68h.
+    if (twlcfg.size() >= 0x1B0) put(0x02000400u, twlcfg.data() + 0x88, std::min<size_t>(0x200u, twlcfg.size() - 0x88));
     if (normal.size() >= 0x9C) put(0x02000600u, normal.data() + 0x88, 0x14);
     if (serial.size() >= 0xA0) put(0x02FFFD68u, serial.data() + 0x88, 0x18);
     cpu.Write16(0x02FFFC40u, 3u); // SD/MMC title boot

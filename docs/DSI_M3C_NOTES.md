@@ -55,9 +55,16 @@ instrumentation removed):
     **257 hardware AES operations**, and **48 I2C transfers** with **zero**
     unmapped ARM9/ARM7 I/O reads or writes.
   - Launcher rendered its real bitmap font (`distinct frame colors=4`) with
-    the generic DSi error screen after attempting AES operations with a
-    non-NAND keyslot (Stage-1 boot ROM keyslots 0/1/2 are absent from post-boot
-    BIOS dumps and are not hardcoded under `CLEAN_ROOM_POLICY.md`).
+    the generic DSi error screen after logging
+    `menuSystem.cpp [l.754] RED FATAL 0000000000000040` into
+    `/sys/log/sysmenu.log` (in-memory overlay). Exact failure point: frame 23
+    during `HNCA` (`0003000f/484e4341` Wi-Fi firmware) header verification at
+    `0x026813F4`, which calls `SVC_RSA_DecryptUnpad` using the RSA-1024 public
+    key expected in ITCM at `0x01FFC480` (normally populated by the upper
+    32 KiB Stage-1 ARM9 BIOS at `0x8000..0xFFFF`, which is zero-filled in
+    post-boot BIOS dumps and is not hardcoded under `CLEAN_ROOM_POLICY.md`).
+  - `TWLCFG0.dat`/`TWLCFG1.dat` settings handoff (`0x02000400`) was also added
+    to `DsiNandFs::ReadSystemSettings` and `Core::DirectBootTwlTitle`.
 - **Pokemon Black disposable copy (`--nds`, 900 frames)**:
   - Stripped-TWL fallback ran 900 frames cleanly (`distinct frame colors=527`,
     zero unmapped I/O).

@@ -20,8 +20,9 @@ public:
     bool ListDirectory(const std::string& path, std::vector<Entry>& entries, std::string& error);
     bool ReadFile(const std::string& path, std::vector<uint8_t>& bytes, std::string& error);
     bool FindLauncherContent(std::string& app_path, std::string& error);
-    // Missing optional HWINFO files yield empty vectors; malformed files report an error.
+    // Missing optional HWINFO / TWLCFG files yield empty vectors; malformed files report an error.
     bool ReadHardwareInfo(std::vector<uint8_t>& normal, std::vector<uint8_t>& serial, std::string& error);
+    bool ReadSystemSettings(std::vector<uint8_t>& twlcfg, std::string& error);
     uint64_t sectors_read() const noexcept { return sectors_read_; }
 
 private:
