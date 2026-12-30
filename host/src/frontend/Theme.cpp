@@ -166,41 +166,46 @@ CartPalette GetCartPalette(CartridgeKind kind, bool light, bool muted) {
     if (muted) {
         const ImVec4 grey = ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled);
         return {
-            ImGui::ColorConvertFloat4ToU32(ImVec4(grey.x, grey.y, grey.z, 0.72f)),
-            ImGui::ColorConvertFloat4ToU32(ImVec4(grey.x, grey.y, grey.z, 0.08f)),
-            ImGui::ColorConvertFloat4ToU32(ImVec4(grey.x, grey.y, grey.z, 0.16f)),
-            ImGui::ColorConvertFloat4ToU32(ImVec4(grey.x, grey.y, grey.z, 0.45f)),
+            ImGui::ColorConvertFloat4ToU32(ImVec4(grey.x, grey.y, grey.z, light ? 0.58f : 0.55f)),
+            ImGui::ColorConvertFloat4ToU32(ImVec4(grey.x, grey.y, grey.z, light ? 0.14f : 0.12f)),
+            ImGui::ColorConvertFloat4ToU32(ImVec4(grey.x, grey.y, grey.z, light ? 0.08f : 0.09f)),
+            ImGui::ColorConvertFloat4ToU32(ImVec4(grey.x, grey.y, grey.z, 0.35f)),
         };
     }
-    uint32_t line = 0x9FA6B8u;
-    uint32_t label = 0x9FA6B8u;
+    // Soft dusty tones pulled directly from assets/branding/crystalarm-icon.svg (matte fill + calm slate outline, no neon glow).
     if (light) {
+        uint32_t line = 0x7A8190u;
+        uint32_t shell = 0xD6DAE2u;
+        uint32_t label = 0xF2F4F7u;
         switch (kind) {
-            case CartridgeKind::Gb: line = 0x5E6575u; label = 0x5E6575u; break;
-            case CartridgeKind::Gbc: line = 0x6E54C8u; label = 0xC9688Eu; break;
-            case CartridgeKind::Gba: line = 0xBC5D85u; label = 0x6E54C8u; break;
-            case CartridgeKind::Ds: line = 0x298BA2u; label = 0x298BA2u; break;
-            case CartridgeKind::Dsi: line = 0x249689u; label = 0x6E54C8u; break;
+            case CartridgeKind::Gb:  line = 0x7A8190u; shell = 0xD6DAE2u; label = 0xF2F4F7u; break;
+            case CartridgeKind::Gbc: line = 0x787B9Cu; shell = 0xCBC7E2u; label = 0xF3F1F8u; break;
+            case CartridgeKind::Gba: line = 0x8D7A89u; shell = 0xDDBACFu; label = 0xF5EDF4u; break;
+            case CartridgeKind::Ds:  line = 0x6E8986u; shell = 0xBEDDD4u; label = 0xF1F6F4u; break;
+            case CartridgeKind::Dsi: line = 0x6F829Bu; shell = 0xC2D5EAu; label = 0xF2F6FAu; break;
         }
         return {
-            ImGui::ColorConvertFloat4ToU32(Rgb(line, 0.92f)),
-            ImGui::ColorConvertFloat4ToU32(Rgb(line, 0.10f)),
-            ImGui::ColorConvertFloat4ToU32(Rgb(label, 0.22f)),
-            ImGui::ColorConvertFloat4ToU32(Rgb(line, 0.48f)),
+            ImGui::ColorConvertFloat4ToU32(Rgb(line, 0.78f)),
+            ImGui::ColorConvertFloat4ToU32(Rgb(shell, 0.78f)),
+            ImGui::ColorConvertFloat4ToU32(Rgb(label, 0.88f)),
+            ImGui::ColorConvertFloat4ToU32(Rgb(line, 0.45f)),
         };
     }
+    uint32_t line = 0x8D93A0u;
+    uint32_t shell = 0x8D93A0u;
+    uint32_t label = 0xC8CDD6u;
     switch (kind) {
-        case CartridgeKind::Gb: line = 0xA4ACBEu; label = 0xA4ACBEu; break;
-        case CartridgeKind::Gbc: line = 0xB29CF2u; label = 0xF0A6C4u; break;
-        case CartridgeKind::Gba: line = 0xE89BB9u; label = 0xB29CF2u; break;
-        case CartridgeKind::Ds: line = 0x7FD6E8u; label = 0x7FD6E8u; break;
-        case CartridgeKind::Dsi: line = 0x97E6DBu; label = 0xB29CF2u; break;
+        case CartridgeKind::Gb:  line = 0x8D93A0u; shell = 0x8D93A0u; label = 0xC8CDD6u; break;
+        case CartridgeKind::Gbc: line = 0x958FA8u; shell = 0x9E93B8u; label = 0xCFC7DEu; break;
+        case CartridgeKind::Gba: line = 0xA68D9Cu; shell = 0xBD9AB0u; label = 0xDECBD7u; break;
+        case CartridgeKind::Ds:  line = 0x85A39Cu; shell = 0x97B9B1u; label = 0xC8DDD8u; break;
+        case CartridgeKind::Dsi: line = 0x889BB0u; shell = 0x9BB0C9u; label = 0xCBD7E6u; break;
     }
     return {
-        ImGui::ColorConvertFloat4ToU32(Rgb(line, 0.92f)),
-        ImGui::ColorConvertFloat4ToU32(Rgb(line, 0.12f)),
-        ImGui::ColorConvertFloat4ToU32(Rgb(label, 0.26f)),
-        ImGui::ColorConvertFloat4ToU32(Rgb(line, 0.45f)),
+        ImGui::ColorConvertFloat4ToU32(Rgb(line, 0.72f)),
+        ImGui::ColorConvertFloat4ToU32(Rgb(shell, 0.24f)),
+        ImGui::ColorConvertFloat4ToU32(Rgb(label, 0.19f)),
+        ImGui::ColorConvertFloat4ToU32(Rgb(line, 0.42f)),
     };
 }
 
