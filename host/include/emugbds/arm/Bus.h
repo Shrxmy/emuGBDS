@@ -73,6 +73,7 @@ struct AccessTimes {
     uint8_t tcm_cost = 1;
     bool cartridge_prefetch = false; // GBA only: WAITCNT bit 14
     CacheModel* caches = nullptr; // ARM9 only
+    bool* main_ram_accessed = nullptr; // optional shared-bus activity for the scheduler
 };
 
 // Direct 16 KiB page tables for [0, 0x10000000), so the CPU can read/write plain memory

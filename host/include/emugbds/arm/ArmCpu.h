@@ -452,6 +452,7 @@ private:
         }
         void ChargeCachedFetch4(uint32_t address, uint32_t seq_cost, uint32_t nonseq_cost) const noexcept {
             loaded_ = false;
+            RecordMainRamAccess(address);
             cycles_ += (address == next_) ? seq_cost : nonseq_cost;
             next_ = address + 4u;
         }
@@ -470,6 +471,7 @@ private:
         }
         void ChargeCachedFetch2(uint32_t address, uint32_t seq_cost, uint32_t nonseq_cost) const noexcept {
             loaded_ = false;
+            RecordMainRamAccess(address);
             cycles_ += (address == next_) ? seq_cost : nonseq_cost;
             next_ = address + 2u;
         }
@@ -764,7 +766,15 @@ private:
                     return times.tcm_cost;
                 }
             }
+            if (times.main_ram_accessed != nullptr && (address >> 24u) == 2u) {
+                *times.main_ram_accessed = true;
+            }
             return times.cost[(address >> 24u) & 0xFu][Code ? 1 : 0][sequential ? 1 : 0][Width == 4u ? 1 : 0];
+        }
+        void RecordMainRamAccess(uint32_t address) const noexcept {
+            if (times_ != nullptr && times_->main_ram_accessed != nullptr && (address >> 24u) == 2u) {
+                *times_->main_ram_accessed = true;
+            }
         }
         // An access to memory the ARM9's caches may hold; returns 0 when it is not cached.
         // shortcut: the write buffer never fills, so writes to cached memory cost one cycle.
@@ -896,6 +906,9 @@ bool ArmCpu::RunNoPrefetch(int64_t& balance, CheckIrq&& check_irq, CheckStop&& c
 
     while (balance > 0) {
         check_irq();
+        if (balance <= 0) {
+            break; // a shared-bus grant may have to wait for the next slice
+        }
 
         const uint32_t pc = cpu_.r[15];
         bool ok = true;

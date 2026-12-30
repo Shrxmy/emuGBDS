@@ -45,6 +45,7 @@ public:
     // Changes whenever the control register, a TCM region or a cacheable region changes (anything that moves the memory map).
     uint32_t map_revision() const noexcept { return map_revision_; }
     arm::CacheModel& caches() noexcept { return caches_; }
+    const arm::CacheModel& caches() const noexcept { return caches_; }
     // Recomputes which memory is cacheable from the control register and the protection unit.
     void RefreshCacheable() noexcept;
     bool ConsumeHaltRequest() noexcept {

@@ -135,6 +135,10 @@ public:
     Cp15& cp15() noexcept { return cp15_; }
     // Rebuilds the CPUs' access cost tables and TCM windows; call after CP15 cache or TCM settings change.
     void RefreshCpuMaps();
+    void BeginMainRamSlice(bool arm7_finishing_access) noexcept {
+        arm7_main_ram_accessed_ = arm7_finishing_access && arm7_main_ram_accessed_;
+    }
+    bool Arm9MainRamCodeBlocked(uint32_t pc) const noexcept;
     const Cp15& cp15() const noexcept { return cp15_; }
     VideoMemory& video() noexcept { return video_; }
     Gpu3d& gpu3d() noexcept { return gpu3d_; }
@@ -291,6 +295,7 @@ private:
     Cp15 cp15_{};
     arm::AccessTimes arm9_times_{};
     arm::AccessTimes arm7_times_{};
+    bool arm7_main_ram_accessed_ = false;
     std::vector<const uint8_t*> arm9_read_pages_;
     std::vector<uint8_t*> arm9_write_pages_;
     std::vector<const uint8_t*> arm7_read_pages_;

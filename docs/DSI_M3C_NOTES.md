@@ -1,5 +1,131 @@
 # DSi Milestone 3c: FIFO sequencing and live Launcher investigation
 
+## December 31 NTR handoff and full Home Menu compatibility pass
+
+**Status: DS Download Play boots; PictoChat is still blocked.** The requested
+PictoChat room-selection result has not been achieved. All 21 launchable app
+tiles were exercised for 2,400 frames each. Eighteen reach usable title/menu
+screens, Sudoku reaches a splash then an SD-card initialization failure, and
+DSi Shop and PictoChat remain blank. These are boot checks, not full-game,
+network, camera-capture or audio-recording compatibility claims.
+
+### Hardware behavior and implementation
+
+Sources consulted: [GBATEK](https://problemkaputt.de/gbatek.htm), SCFG_EXT9/7,
+EXMEMCNT.15, DS memory timings, BIOS CpuFastSet and exception state; synthetic
+programs; read-only runtime observations of the supplied firmware/NAND and
+the existing NDS BIOS files. No upstream emulator implementation was read.
+Copied code: **none**. The replacement BIOS instructions are original code
+assembled from the documented behavior. License impact: none (MIT).
+
+- SCFG_EXT9 bits 14–15 select the **shared** main-RAM limit. SCFG_EXT7 bits
+  7 and 12–15 remain read-only mirrors; the ARM7 write mask stays 93FF0F07h.
+  The temporary independent per-CPU RAM-limit workaround was removed. Modes
+  0/1 map 4 MiB on both CPUs; mode 2 maps 16 MiB on both. Existing debugger-mode
+  open-bus approximations were not expanded in this change.
+- Launcher gives ARM7 main-memory priority through EXMEMCNT.15. Its cleanup
+  at 03FFF75Ch can still be clearing 026C0000h–027FF000h while uncached ARM9
+  code tries to reduce RAM to 4 MiB. Previously that change happened too early
+  and the remaining ARM7 writes mirrored onto the NTR binary at 022C0000h.
+  The scheduler now runs the priority owner first, records its main-RAM
+  accesses, and holds uncached ARM9 instruction fetches while that owner uses
+  RAM. Cache hits and ITCM execution remain available. This is a conservative
+  **32-ARM7-cycle slice approximation**, not cycle-exact bus arbitration or a
+  complete model of data-access/write-buffer contention.
+- Replacement BIOS CpuFastSet now runs an original guest ARM routine instead
+  of completing a large copy/fill atomically on the host. Transfers therefore
+  interleave with the other CPU and interrupts, including the documented NDS
+  behavior in which only the first quarter uses eight-word blocks. The exact
+  requested word count and ARM7 BIOS-source protections are retained.
+  Exception return state uses the small SVC stack; copy temporaries use the
+  thread's system stack, avoiding overlap with the IRQ stack during nested
+  SWIs. Caller registers and CPSR are restored.
+- Save-state version **17** preserves in-progress DSi bus activity. Progressive
+  copies naturally retain their remaining work in CPU registers and memory.
+  Legacy states without BIOS IDs retain their original 204h replacement-BIOS
+  detection boundary, so the larger replacement image does not misidentify
+  old states made with real BIOS files.
+
+Synthetic regressions verify ARM7's read-only RAM-limit bits and shared fast/
+debug mappings, concurrent cleanup followed by a safe shared RAM-size change,
+progressive fills across frames, nested IRQ/SWI register and CPSR restoration,
+resuming an in-flight copy from a save state, block-plus-tail copies and exact
+lengths, and rejected BIOS/wrapping source ranges.
+
+### PictoChat remaining blocker
+
+The earlier ITCM overwrite was downstream of ARM7 clearing an ARM9 heap free
+block, not evidence of a bad BL relocation or a decompression table. ARM7's
+routine at 037F821Ah calls CpuFastSet at 037FB7FCh to scrub main RAM in
+30000h-byte chunks. The free block at 0211C0F8h can be cleared after ARM9
+initializes it; failed allocations then pass a null destination to a guest
+fill, erasing the IRQ/DMA code mirrored at 01FF8000h. Execution subsequently
+falls through into a normal heap header ("HPEX") at 02004000h.
+
+The progressive replacement avoids that early IRQ-handler crash in the final
+observed runs, but PictoChat still stalls later in its font-slot search around
+02326EACh/02326774h with zeroed slot contents. ARM7 remains alive and waits for
+interrupts. A temporary read-only comparison using the existing NDS BIOSes
+also reached this later stall. A speculative data-cache-content model did not
+resolve it and was removed. No retail-PC patches, forced pointers, synthesized
+ready flags, or hardcoded firmware paths remain. Further shared-bus timing/
+memory-coherency investigation is needed; **PictoChat is not fixed**.
+
+### Compatibility matrix and local evidence
+
+Inputs are in `build/dsi-launch/compatibility-inputs/`; the reusable local
+runner is `build/dsi-launch/run-compatibility.ps1`. It only reads system
+images; DSi firmware/NAND guest writes remain in memory. Each case dismisses
+Health & Safety, selects the named tile, launches at frame 1050, captures a
+boot image at 1700, presses A at 1800, and captures another image at 2400.
+
+| App | Observed result | Frame 2400 |
+| --- | --- | --- |
+| Nintendo DSi Shop | Blocked: white screens | [PNG](../build/dsi-launch/out/dsi-shop/later.png) |
+| Paper Airplane Chase | Gameplay / game over | [PNG](../build/dsi-launch/out/paper-airplane-chase/later.png) |
+| Bird & Beans | Gameplay | [PNG](../build/dsi-launch/out/bird-and-beans/later.png) |
+| Aura-Aura Climber | Main menu | [PNG](../build/dsi-launch/out/aura-aura-climber/later.png) |
+| Art Style: PiCTOBiTS | Main menu | [PNG](../build/dsi-launch/out/pictobits/later.png) |
+| Art Style: BOXLIFE | Tutorial selection | [PNG](../build/dsi-launch/out/boxlife/later.png) |
+| Art Style: AQUIA | Main menu | [PNG](../build/dsi-launch/out/aquia/later.png) |
+| Petit Computer | Home menu | [PNG](../build/dsi-launch/out/petit-computer/later.png) |
+| Mario vs. Donkey Kong: Minis March Again! | Owner/guest title menu | [PNG](../build/dsi-launch/out/minis-march-again/later.png) |
+| A Kappa's Trail | Interactive manual | [PNG](../build/dsi-launch/out/a-kappas-trail/later.png) |
+| Dark Void Zero | Title menu (earlier dust-off prompt also renders) | [PNG](../build/dsi-launch/out/dark-void-zero/later.png) |
+| Zelda: Four Swords Anniversary Edition | Begin/help title menu | [PNG](../build/dsi-launch/out/zelda-four-swords/later.png) |
+| Cave Story | Story/jukebox/help title menu | [PNG](../build/dsi-launch/out/cave-story/later.png) |
+| Mighty Flip Champs! | Stage selection; blank earlier boot frame resolves | [PNG](../build/dsi-launch/out/mighty-flip-champs/later.png) |
+| Shantae: Risky's Revenge | Touch-to-start title screen | [PNG](../build/dsi-launch/out/shantae-riskys-revenge/later.png) |
+| EA Sudoku | Partial: splash, then SDMMC/card-initialization diagnostic | [PNG](../build/dsi-launch/out/sudoku/later.png) |
+| Nintendo DSi Sound | Record / play-music menu | [PNG](../build/dsi-launch/out/dsi-sound/later.png) |
+| Nintendo DSi Camera | Calendar / camera / album menu | [PNG](../build/dsi-launch/out/dsi-camera/later.png) |
+| System Settings | Settings pages | [PNG](../build/dsi-launch/out/system-settings/later.png) |
+| DS Download Play | Clock/calendar and wireless download search | [PNG](../build/dsi-launch/out/ds-download-play/later.png) |
+| PictoChat | Blocked: white/gray screens, font-slot loop | [PNG](../build/dsi-launch/out/pictochat/later.png) |
+
+The empty Game Card slot is excluded from the app count. Machine-readable
+results, process exit codes, screenshots and the overview are available in
+`build/dsi-launch/out/`: `compatibility.csv`, `compatibility.json`,
+`run-results.json` and `compatibility-contact-sheet.png`. Exit code zero means
+the frame run completed; it does not imply that the guest app booted.
+The separate Paper Airplane script also still reaches actual gameplay at
+frame 1450 and game over at 1650 (`paper-airplane-start.png` and
+`paper-airplane-live.png`).
+
+### Final verification
+
+- Release application, unit-test and real-window UI-test executables rebuilt
+  through `cmake --build --preset build-msvc-release`.
+- `ctest --test-dir build -C Release --output-on-failure`: **23/23 suites
+  passed in 60.60 seconds**, including `unit_dsi`, legacy save-state checks,
+  real-window `ui_workflows`, packaging and privacy checks.
+- All four DSi inputs match the SHA-256 hashes recorded below. The two NDS
+  BIOS files used for the read-only comparison also match their pre-test
+  hashes; all six results are in `build/dsi-launch/out/firmware-hashes.json`.
+- Temporary trace code, raw retail-memory dumps and diagnostic BIOS switches
+  were removed. Reproducible inputs and screenshot evidence remain under
+  `build/dsi-launch/`. No remote push was performed.
+
 ## December 31 follow-up: Wi-Fi initialization and title launching
 
 Sources consulted: GBATEK's DSi Atheros SDIO/BMI/HTC/WMI tables, BPTWL and

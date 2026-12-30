@@ -245,8 +245,16 @@ bool Core::RunFrame(std::string& error) {
             // A slice never runs past an event, so what the LCD, timers, cartridge and SPI do comes on its exact cycle.
             const bool idle = Idle(0) && Idle(1);
             slice = std::max(std::min({NextSlice(idle), next_lcd_event - done, io.CyclesUntilEvent()}), 1u);
-            if (!RunCpu<0>(arm9_, slice * io.Arm9ClockScale(), error) ||
-                (!io.gba_mode_requested() && !RunCpu<1>(arm7_, slice, error))) {
+            bus_.BeginMainRamSlice(cycle_balance_[1] < 0);
+            if (bus_.model() == ConsoleModel::Dsi && io.MainRamPriority() == 1) {
+                // EXMEMCNT.15: sustained ARM7 main-RAM bursts can starve uncached
+                // ARM9 instruction fetches. Run the priority owner first to observe
+                // its bus requests before granting the other CPU's fetches.
+                if (!RunCpu<1>(arm7_, slice, error) ||
+                    (!io.dsi_reset_requested() && !io.gba_mode_requested() &&
+                     !RunCpu<0>(arm9_, slice * io.Arm9ClockScale(), error))) return false;
+            } else if (!RunCpu<0>(arm9_, slice * io.Arm9ClockScale(), error) ||
+                       (!io.gba_mode_requested() && !RunCpu<1>(arm7_, slice, error))) {
                 return false;
             }
             if (io.dsi_reset_requested()) {
@@ -376,6 +384,11 @@ bool Core::RunCpu(arm::ArmCpu& cpu, uint32_t cycles, std::string& error) {
             if (io.IrqAsserted(Index) && (state.cpsr & arm::kCpsrIrqDisableBit) == 0u) {
                 const uint32_t vector_base = Index == 0 ? cp15.exception_base() : 0u;
                 cpu.EnterException(arm::kCpuModeIrq, vector_base + kIrqVectorOffset, false, state.r[15] + 4u, true);
+            }
+            if constexpr (Index == 0) {
+                if (bus_.Arm9MainRamCodeBlocked(state.r[15])) {
+                    balance = 0; // a denied fetch does not accrue execution credit
+                }
             }
         },
         [&](int64_t& cur_balance) -> bool {

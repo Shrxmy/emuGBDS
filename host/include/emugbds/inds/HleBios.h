@@ -21,7 +21,7 @@ public:
     static constexpr uint32_t kArm9ImageSize = 0x1000u; // mirrors across FFFF0000h..FFFF7FFFh
     static constexpr uint32_t kArm7ImageSize = 0x4000u; // 00000000h..00003FFFh
 
-    static constexpr uint32_t kCodeEnd = 0x204u; // past the last opcode of either
+    static constexpr uint32_t kCodeEnd = 0x310u; // past the last replacement opcode
 
     static const uint8_t* Arm9Image() noexcept;
     static const uint8_t* Arm7Image() noexcept;

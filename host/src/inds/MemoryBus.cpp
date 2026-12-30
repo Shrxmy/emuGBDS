@@ -453,6 +453,7 @@ void MemoryBus::ClearSlot2Rom() {
 }
 
 void MemoryBus::ResetMemory(bool warm) {
+    arm7_main_ram_accessed_ = false;
     for (auto* region : {&main_ram_, &shared_wram_, &arm7_wram_, &itcm_, &dtcm_}) {
         std::fill(region->begin(), region->end(), 0u);
     }
@@ -585,6 +586,7 @@ uint32_t MemoryBus::AccessCycles(bool arm9, uint32_t address, uint32_t width, bo
 
 
 void MemoryBus::RefreshCpuMaps() {
+    arm7_times_.main_ram_accessed = dsi_ ? &arm7_main_ram_accessed_ : nullptr;
     cp15_.RefreshCacheable();
     arm9_times_.caches = &cp15_.caches();
     cp15_.caches().code.last = cp15_.caches().data.last = 0u; // it may be uncached or under a TCM now
@@ -616,6 +618,21 @@ void MemoryBus::RefreshCpuMaps() {
     ++arm7_fast_.revision;
 }
 
+
+bool MemoryBus::Arm9MainRamCodeBlocked(uint32_t pc) const noexcept {
+    if (!dsi_ || !arm7_main_ram_accessed_ || (pc >> 24u) != 2u ||
+        (io_.MainRamPriority() != 1)) {
+        return false;
+    }
+    const auto& cache = cp15_.caches();
+    if ((cache.cacheable[(pc >> 12u) & 0xFFFu] & arm::CacheModel::kCacheCode) != 0u) {
+        const uint32_t tag = (pc & ~31u) | arm::CacheTags<64u>::kValid;
+        for (uint32_t way : cache.code.lines[(pc >> 5u) & 63u]) {
+            if (way == tag) return false;
+        }
+    }
+    return true;
+}
 
 uint32_t MemoryBus::RegionCycles(bool arm9, uint32_t region, bool wide, bool sequential, bool code) const {
     // 8-bit accesses time like 16-bit ones.
@@ -765,6 +782,11 @@ void MemoryBus::SyncState(core::StateStream& s) {
         dsi_->nand.SyncState(s);
         s.Value(main_ram_mask_);
         s.Require(main_ram_mask_ == kMainRamSize - 1u || main_ram_mask_ == kDsiMainRamSize - 1u);
+        if (s.version() >= core::StateStream::kDsiArbitrationVersion) {
+            s.Value(arm7_main_ram_accessed_);
+        } else if (s.loading()) {
+            arm7_main_ram_accessed_ = false;
+        }
     }
     if (s.loading()) {
         RefreshDirectRegions();
@@ -790,8 +812,11 @@ void MemoryBus::SyncBios(core::StateStream& s, uint32_t pc9, uint32_t pc7) {
     } else {
         // Older states do not say. Most often the ARM7 waits in its BIOS, and that settles it: the built-in one ends at 200h,
         // where a console's still has the card encryption's tables. The ARM9's real one has code in both places; people have both files or none.
-        const auto needs_file = [](uint32_t offset, uint32_t size) { return offset >= HleBios::kCodeEnd && offset < size; };
-        const bool built_in = pc7 >= 0x40u && pc7 < HleBios::kCodeEnd;
+        // States without BIOS IDs predate the progressive copy routine. Their
+        // replacement image ended at 204h; retain that boundary for detection.
+        constexpr uint32_t legacy_hle_end = 0x204u;
+        const auto needs_file = [legacy_hle_end](uint32_t offset, uint32_t size) { return offset >= legacy_hle_end && offset < size; };
+        const bool built_in = pc7 >= 0x40u && pc7 < legacy_hle_end;
         file7 = needs_file(pc7, HleBios::kArm7ImageSize) ? std::max<uint64_t>(own7, 1u) : built_in ? 0u : own7;
         file9 = needs_file(pc9 - kArm9BiosBase, kArm9BiosRegionSize) ? std::max<uint64_t>(own9, 1u) : built_in ? 0u : own9;
     }

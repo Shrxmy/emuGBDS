@@ -120,6 +120,7 @@ public:
     uint64_t dsi_i2c_transactions() const noexcept { return dsi_ ? dsi_->i2c.transactions() : 0; }
     bool arm9_fast_clock() const noexcept { return arm9_clock_shift_ == 2u; }
     uint32_t Arm9ClockScale() const noexcept { return 1u << arm9_clock_shift_; }
+    int MainRamPriority() const noexcept { return (exmem_shared_ >> 15u) & 1u; }
     bool ConsumeArm7HaltRequest() noexcept { return Consume(arm7_halt_requested_); }
     // The ARM7 wrote HALTCNT power-down mode 3: both CPUs, video and sound stop until an ARM7 IRQ.
     bool sleeping() const noexcept { return sleeping_; }

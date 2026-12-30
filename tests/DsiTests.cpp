@@ -569,12 +569,21 @@ void TestDsiRamAndBios(TestContext& t) {
     auto& a7 = bus.arm7();
     const uint32_t ext = a9.Read32(0x04004008u);
     a9.Write32(0x04004008u, (ext & ~0xC000u) | 0x8000u);
+    const uint32_t ext7 = a7.Read32(0x04004008u);
+    a7.Write32(0x04004008u, (ext7 & ~0xC000u) | 0xC000u);
+    t.Expect((a7.Read32(0x04004008u) & 0xC000u) == 0x8000u &&
+        (a9.Read32(0x04004008u) & 0xC000u) == 0x8000u,
+        "SCFG_EXT7 RAM limit bits are read-only mirrors of SCFG_EXT9");
     a9.Write32(0x02000100u, 0x11223344u);
     a9.Write32(0x02400100u, 0x55667788u);
     t.Expect(a7.Read32(0x02000100u) == 0x11223344u && a7.Read32(0x02400100u) == 0x55667788u, "DSi has independent RAM above 4 MiB on both CPUs");
     t.Expect(a9.Read32(0x0C400100u) == 0x55667788u && bus.DebugPeek(false, 0x0D400100u) == bus.DebugPeek(true, 0x02400100u), "16 MiB RAM aliases agree in pointer paths");
     a9.Write32(0x04004008u, ext & ~0xC000u);
     t.Expect(a9.Read32(0x02400100u) == 0x11223344u && a7.Read32(0x02C00100u) == 0x11223344u, "SCFG_EXT switches both CPUs to 4 MiB mirrors");
+    t.Expect((a7.Read32(0x04004008u) & 0xC000u) == 0u &&
+        bus.DebugPeek(false, 0x02C00100u) == bus.DebugPeek(true, 0x02000100u) &&
+        a7.fast_memory()->read_pages[0x02C00000u >> 14] == a9.fast_memory()->read_pages[0x02000000u >> 14],
+        "shared RAM limit updates ARM7 register reads, debug pointers and fast pages together");
     a9.Write32(0x04004008u, (ext & ~0xC000u) | 0x4000u);
     t.Expect(a9.Read32(0x02400100u) == 0x11223344u, "RAM mode 1 also selects 4 MiB per GBATEK");
     a9.Write32(0x04004008u, ext | 0xC000u);
@@ -603,6 +612,114 @@ void TestDsiRamAndBios(TestContext& t) {
     MemoryBus ds;
     t.Expect(ds.model() == ConsoleModel::Ds && !ds.LoadBios7(path, error), "DS remains default and rejects 64 KiB BIOS");
     t.Expect(ds.arm9().Read32(0x04004008u) == 0, "DS does not expose DSi registers");
+}
+
+void TestMainRamPriority(TestContext& t) {
+    const auto path = MakeTempRoot() / "dsi" / "ram-priority.nds";
+    WriteFile(path, BuildDualCpuNdsRom({0xEAFFFFFEu}, {0xEAFFFFFEu}));
+    auto machine = std::make_unique<Core>(ConsoleModel::Dsi);
+    if (!BootSyntheticDs(t, *machine, path)) return;
+    auto& bus = const_cast<MemoryBus&>(machine->memory());
+    bus.ResetMemory();
+    auto& a9 = bus.arm9();
+    auto& a7 = bus.arm7();
+    a9.Write32(0x04004008u, 0x83078000u);
+    a9.Write16(0x04000204u, 0x8000u); // ARM7 has main-RAM priority
+    const std::array<uint32_t, 4> code9{0xE5801000u, 0xE3A02001u, 0xE5832000u, 0xEAFFFFFEu};
+    const std::array<uint32_t, 6> code7{0xE8A003FCu, 0xE1500001u, 0x1AFFFFFCu, 0xE3A02001u, 0xE58A2000u, 0xEAFFFFFEu};
+    for (size_t i = 0; i < code9.size(); ++i) a9.Write32(0x02010000u + static_cast<uint32_t>(i) * 4u, code9[i]);
+    for (size_t i = 0; i < code7.size(); ++i) a7.Write32(0x03800000u + static_cast<uint32_t>(i) * 4u, code7[i]);
+    auto& state9 = const_cast<arm::CpuState&>(machine->arm9());
+    auto& state7 = const_cast<arm::CpuState&>(machine->arm7());
+    state9.r[15] = 0x02010000u; state9.r[0] = 0x04004008u; state9.r[1] = 0x03000000u; state9.r[3] = 0x022A0000u;
+    state7.r[15] = 0x03800000u; state7.r[0] = 0x026C0000u; state7.r[1] = 0x027FF000u; state7.r[10] = 0x022B0000u;
+    for (unsigned r = 2; r <= 9; ++r) state7.r[r] = 0u;
+    a9.Write32(0x022C0000u, 0x11223344u);
+    std::string error;
+    t.Expect(machine->RunFrame(error) && a9.Read32(0x022A0000u) == 0u,
+        "priority ARM7 RAM bursts hold uncached ARM9 fetches before a size change");
+    for (unsigned frame = 0; frame < 4u; ++frame) t.Expect(machine->RunFrame(error), "concurrent RAM cleanup runs");
+    t.Expect(a9.Read32(0x022A0000u) == 1u && a7.Read32(0x022B0000u) == 1u &&
+        a7.Read32(0x022C0000u) == 0x11223344u && (a7.Read32(0x04004008u) & 0xC000u) == 0u,
+        "ARM9 switches shared RAM size after ARM7 cleanup without wiping the NTR binary");
+}
+
+void TestNtrProgressiveFastSet(TestContext& t) {
+    const auto path = MakeTempRoot() / "dsi" / "ntr-fastset.nds";
+    WriteFile(path, BuildDualCpuNdsRom({0xEAFFFFFEu}, {
+        0xEF0C0000u, // CpuFastSet, with the registers supplied below
+        0xE5804004u, // save nonvolatile results before an IRQ can use scratch registers
+        0xE580C008u,
+        0xE10FB000u, // mrs r11,cpsr
+        0xE580B00Cu,
+        0xE3A0A001u, // done marker in r10
+        0xEAFFFFFEu,
+    }));
+    auto machine = std::make_unique<Core>(ConsoleModel::Dsi);
+    if (!BootSyntheticDs(t, *machine, path)) return;
+    auto& bus = const_cast<MemoryBus&>(machine->memory());
+    auto& state = const_cast<arm::CpuState&>(machine->arm7());
+    constexpr uint32_t dest = 0x02100000u, bytes = 0x80000u;
+    for (uint32_t at = dest; at < dest + bytes; at += 4u) bus.arm7().Write32(at, 0xDEADBEEFu);
+    bus.arm7().Write32(0x03800000u, 0x12345678u);
+    state.r[0] = 0x03800000u;
+    state.r[1] = dest;
+    state.r[2] = 0x01000000u | (bytes / 4u);
+    state.r[4] = 0x44556677u;
+    state.r[10] = 0u;
+    state.r[12] = 0xAABBCCDDu;
+    // Original VBlank handler: acknowledge, perform a nested WaitByLoop SWI,
+    // and return through the replacement BIOS IRQ dispatcher.
+    const std::array<uint32_t, 11> handler{
+        0xE3A00301u, 0xE3A01001u, 0xE5801214u,
+        0xE3A00001u, 0xEF030000u, 0xE59F000Cu, 0xE5901000u,
+        0xE2811001u, 0xE5801000u, 0xE12FFF1Eu, 0x03800200u,
+    };
+    for (size_t i = 0; i < handler.size(); ++i) bus.arm7().Write32(0x03800100u + static_cast<uint32_t>(i) * 4u, handler[i]);
+    bus.arm7().Write32(0x0380FFFCu, 0x03800100u);
+    bus.arm7().Write16(0x04000004u, 8u);
+    bus.arm7().Write32(0x04000210u, 1u);
+    bus.arm7().Write32(0x04000208u, 1u);
+    state.cpsr &= ~0x80u;
+    const uint32_t cpsr = state.cpsr;
+    std::string error;
+    t.Expect(machine->RunFrame(error) && bus.arm7().Read32(dest) == 0x12345678u &&
+        bus.arm7().Read32(dest + bytes - 4u) == 0xDEADBEEFu,
+        "large NTR CpuFastSet fills progressively across frames");
+    std::vector<uint8_t> saved;
+    t.Expect(machine->SaveState(saved, error), "in-flight BIOS copy can be saved");
+    for (unsigned frame = 0; frame < 8u && state.r[10] != 1u; ++frame) t.Expect(machine->RunFrame(error), "progressive fill runs");
+    t.Expect(state.r[10] == 1u && bus.arm7().Read32(dest + bytes - 4u) == 0x12345678u && bus.arm7().Read32(0x03800200u) != 0u,
+        "CpuFastSet completes while VBlank handlers make nested SWIs");
+    t.Expect(bus.arm7().Read32(0x03800004u) == 0x44556677u, "progressive BIOS copy preserves r4");
+    t.Expect(bus.arm7().Read32(0x03800008u) == 0xAABBCCDDu, "progressive BIOS copy preserves r12");
+    t.Expect(bus.arm7().Read32(0x0380000Cu) == cpsr,
+        "progressive BIOS copy restores CPSR: " + std::to_string(bus.arm7().Read32(0x0380000Cu)) + " expected " + std::to_string(cpsr));
+    t.Expect(machine->LoadState(saved, error), "in-flight BIOS copy restores");
+    for (unsigned frame = 0; frame < 8u && state.r[10] != 1u; ++frame) t.Expect(machine->RunFrame(error), "restored fill runs");
+    t.Expect(state.r[10] == 1u && bus.arm7().Read32(dest + bytes - 4u) == 0x12345678u,
+        "restored BIOS copy resumes its exact remaining transfer");
+
+    auto copy = std::make_unique<Core>(ConsoleModel::Dsi);
+    if (!BootSyntheticDs(t, *copy, path)) return;
+    auto& copy_bus = const_cast<MemoryBus&>(copy->memory());
+    auto& copy_state = const_cast<arm::CpuState&>(copy->arm7());
+    for (uint32_t i = 0; i < 34u; ++i) {
+        copy_bus.arm7().Write32(0x03800000u + i * 4u, 0x10203000u + i);
+        copy_bus.arm7().Write32(dest + i * 4u, 0xEEEEEEEEu);
+    }
+    copy_state.r[0] = 0x03800000u; copy_state.r[1] = dest; copy_state.r[2] = 33u;
+    t.Expect(copy->RunFrame(error), "block-and-tail CpuFastSet copy runs");
+    bool exact = copy_bus.arm7().Read32(dest + 33u * 4u) == 0xEEEEEEEEu;
+    for (uint32_t i = 0; i < 33u; ++i) exact = exact && copy_bus.arm7().Read32(dest + i * 4u) == 0x10203000u + i;
+    t.Expect(exact, "CpuFastSet copies its exact word count across block and scalar paths");
+    for (uint32_t source : {0x200u, 0xFFFFFFFCu}) {
+        t.Expect(copy->LoadPrimaryRom(path, error), "copy guard fixture resets");
+        copy_bus.arm7().Write32(dest, 0xABCDEF01u);
+        copy_state.r[0] = source; copy_state.r[1] = dest; copy_state.r[2] = 33u;
+        t.Expect(copy->RunFrame(error) && copy_bus.arm7().Read32(dest) == 0xABCDEF01u,
+            "ARM7 CpuFastSet rejects BIOS and wrapping source ranges");
+    }
 }
 
 void TestMbk(TestContext& t) {
@@ -1246,6 +1363,8 @@ std::vector<NamedTest> DsiTests() {
         {"DSi SHA-1 and key scrambler known answers", TestSha1AndScrambler},
         {"DSi NAND footer, decryption and read-only overlay", TestNand},
         {"DSi main RAM, BIOS and SCFG locks", TestDsiRamAndBios},
+        {"DSi main RAM priority during NTR transition", TestMainRamPriority},
+        {"NTR progressive BIOS copies and nested interrupts", TestNtrProgressiveFastSet},
         {"DSi MBK windows, slot ownership and protection", TestMbk},
         {"DSi extended interrupts and ARM9 clock", TestDsiInterruptsAndClock},
         {"DSi NDMA immediate and peripheral transfers", TestNdma},

@@ -21,6 +21,7 @@ constexpr uint32_t kSleepOffset = 0x0C0u;
 constexpr uint32_t kCustomHaltOffset = 0x0E0u;
 constexpr uint32_t kIntrWaitOffset = 0x100u;
 constexpr uint32_t kCallbackReturnOffset = 0x200u;
+constexpr uint32_t kCpuFastSetOffset = 0x220u;
 
 constexpr uint32_t kCondEq = 0x0u;
 constexpr uint32_t kCondGt = 0xCu;
@@ -58,10 +59,84 @@ void WriteWaitByLoop(std::array<uint8_t, N>& image) noexcept {
     emit(0xE1B0F00Eu); // MOVS pc, lr
 }
 
+// Original replacement routine, assembled from GBATEK's transfer semantics.
+// Keep writes on the emulated CPU timeline so the other CPU, DMA and IRQs
+// can interleave with a large memory transfer.
+template <size_t N>
+void WriteCpuFastSet(std::array<uint8_t, N>& image) noexcept {
+    uint32_t pc = kCpuFastSetOffset;
+    const auto emit = [&](uint32_t word) { WriteWord(image, pc, word); pc += 4u; };
+    const auto branch = [&]() { const uint32_t at = pc; emit(0u); return at; };
+    const auto patch = [&](uint32_t at, uint32_t cond, uint32_t target) { WriteWord(image, at, EncodeBranch(cond, at, target)); };
+    emit(0xE14F3000u); // mrs r3,spsr
+    emit(0xE92D4008u); // push {r3,lr}: only exception state on the small SVC stack
+    emit(0xE3C3303Fu); // bic r3,r3,#3Fh (mode and Thumb)
+    emit(0xE383301Fu); // orr r3,r3,#1Fh (ARM system mode, caller's IRQ mask)
+    emit(0xE121F003u); // msr cpsr_c,r3
+    emit(0xE92D1FF5u); // push {r0,r2,r4-r12} on the calling thread's stack
+    emit(0xE3C00003u); // bic r0,r0,#3
+    emit(0xE3C11003u); // bic r1,r1,#3
+    emit(0xE1A0C582u); // mov r12,r2,lsl #11
+    emit(0xE1A0C5ACu); // mov r12,r12,lsr #11 (21-bit word count)
+    emit(0xE1A0B2ACu); // mov r11,r12,lsr #5 (only first quarter in blocks)
+    emit(0xE3120401u); // tst r2,#01000000h
+    const uint32_t to_fill = branch();
+    emit(0xE35B0000u); // cmp r11,#0
+    const uint32_t to_copy_tail = branch();
+    const uint32_t copy_block = pc;
+    emit(0xE8B007F8u); // ldmia r0!,{r3-r10}
+    emit(0xE8A107F8u); // stmia r1!,{r3-r10}
+    emit(0xE24CC008u); // sub r12,r12,#8
+    emit(0xE25BB001u); // subs r11,r11,#1
+    emit(EncodeBranch(1u, pc, copy_block));
+    const uint32_t copy_tail = pc;
+    emit(0xE35C0000u); // cmp r12,#0
+    const uint32_t copy_done = branch();
+    const uint32_t copy_word = pc;
+    emit(0xE4903004u); // ldr r3,[r0],#4
+    emit(0xE4813004u); // str r3,[r1],#4
+    emit(0xE25CC001u); // subs r12,r12,#1
+    emit(EncodeBranch(1u, pc, copy_word));
+    const uint32_t copy_exit = branch();
+    const uint32_t fill = pc;
+    emit(0xE5903000u); // ldr r3,[r0]
+    for (uint32_t reg = 4u; reg <= 10u; ++reg) emit(0xE1A00003u | (reg << 12u));
+    emit(0xE35B0000u); // cmp r11,#0
+    const uint32_t to_fill_tail = branch();
+    const uint32_t fill_block = pc;
+    emit(0xE8A107F8u); // stmia r1!,{r3-r10}
+    emit(0xE24CC008u); // sub r12,r12,#8
+    emit(0xE25BB001u); // subs r11,r11,#1
+    emit(EncodeBranch(1u, pc, fill_block));
+    const uint32_t fill_tail = pc;
+    emit(0xE35C0000u); // cmp r12,#0
+    const uint32_t fill_done = branch();
+    const uint32_t fill_word = pc;
+    emit(0xE4813004u); // str r3,[r1],#4
+    emit(0xE25CC001u); // subs r12,r12,#1
+    emit(EncodeBranch(1u, pc, fill_word));
+    const uint32_t done = pc;
+    emit(0xE8BD1FF5u); // pop {r0,r2,r4-r12}
+    emit(0xE10F3000u); // mrs r3,cpsr
+    emit(0xE3C3301Fu); // bic r3,r3,#1Fh
+    emit(0xE3833093u); // orr r3,r3,#93h (SVC, IRQs masked for exception return)
+    emit(0xE121F003u); // msr cpsr_c,r3
+    emit(0xE8BD4008u); // pop {r3,lr}
+    emit(0xE16FF003u); // msr spsr_cxsf,r3
+    emit(0xE1B0F00Eu); // movs pc,lr
+    patch(to_fill, 1u, fill);
+    patch(to_copy_tail, 0u, copy_tail);
+    patch(copy_done, 0u, done);
+    patch(copy_exit, 14u, done);
+    patch(to_fill_tail, 0u, fill_tail);
+    patch(fill_done, 0u, done);
+}
+
 std::array<uint8_t, HleBios::kArm9ImageSize> BuildArm9Image() noexcept {
     std::array<uint8_t, HleBios::kArm9ImageSize> image{};
     WriteVectors(image);
     WriteWaitByLoop(image);
+    WriteCpuFastSet(image);
 
     // ARM9 IRQ handler (GBATEK "DS Interrupts"): read DTCM base from CP15 c9,c1,0,
     // call handler at [DTCM+3FFCh] (ARM or Thumb via bit 0), restore, return.
@@ -140,6 +215,7 @@ std::array<uint8_t, HleBios::kArm7ImageSize> BuildArm7Image() noexcept {
     std::array<uint8_t, HleBios::kArm7ImageSize> image{};
     WriteVectors(image);
     WriteWaitByLoop(image);
+    WriteCpuFastSet(image);
 
     // ARM7 IRQ handler (GBATEK "DS Interrupts"): call handler at [03FFFFFCh] ([0380FFFCh]),
     // restore, and return with SUBS pc, lr, #4.
@@ -454,7 +530,7 @@ void ExecuteDiv(arm::ArmCpu& cpu) {
     cpu.state().r[3] = static_cast<uint32_t>(abs_quot);
 }
 
-void ExecuteCpuSet(bool arm9, bool fast, arm::ArmCpu& cpu, arm::IBus& bus) {
+void ExecuteCpuSet(bool arm9, arm::ArmCpu& cpu, arm::IBus& bus) {
     const uint32_t source = cpu.state().r[0];
     const uint32_t destination = cpu.state().r[1];
     const uint32_t control = cpu.state().r[2];
@@ -463,7 +539,7 @@ void ExecuteCpuSet(bool arm9, bool fast, arm::ArmCpu& cpu, arm::IBus& bus) {
         return;
     }
     const bool fill = (control & (1u << 24)) != 0u;
-    const bool word_mode = fast || ((control & (1u << 26)) != 0u);
+    const bool word_mode = (control & (1u << 26)) != 0u;
 
     // GBATEK "BIOS Memory Copy": NDS7 silently rejects sources reaching into BIOS area.
     if (!arm9) {
@@ -923,11 +999,18 @@ bool HleBios::HandleSwi(
         ExecuteDiv(cpu);
         break;
     case 0x0Bu: // CpuSet (NDS7/NDS9)
-        ExecuteCpuSet(arm9, false, cpu, cpu_bus);
+        ExecuteCpuSet(arm9, cpu, cpu_bus);
         break;
-    case 0x0Cu: // CpuFastSet (NDS7/NDS9)
-        ExecuteCpuSet(arm9, true, cpu, cpu_bus);
+    case 0x0Cu: { // CpuFastSet (NDS7/NDS9)
+        const uint32_t count = cpu.state().r[2] & 0x001FFFFFu;
+        const uint32_t source = cpu.state().r[0];
+        const uint32_t bytes = (cpu.state().r[2] & (1u << 24u)) ? 4u : count * 4u;
+        if (count != 0u && (arm9 || (source >= HleBios::kArm7ImageSize && source + bytes >= source))) {
+            cpu.EnterException(arm::kCpuModeSupervisor, bios_base + kCpuFastSetOffset, false, next_pc, true);
+            return true;
+        }
         break;
+    }
     case 0x0Du: // Sqrt (NDS7/NDS9)
         cpu.state().r[0] = IntegerSqrt(cpu.state().r[0]);
         break;
