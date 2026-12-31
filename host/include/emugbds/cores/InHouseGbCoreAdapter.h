@@ -31,9 +31,10 @@ public:
 
 private:
     // Allocate only for a GB session; the other consoles need none of this memory.
+    std::unique_ptr<ingb::SerialLink> cable_; // outlives core_, which points to it
     std::unique_ptr<ingb::Core> core_;
     std::optional<std::filesystem::path> boot_rom_path_, gb_boot_rom_path_, gbc_boot_rom_path_;
-    bool loaded_ = false, save_in_memory_ = false;
+    bool loaded_ = false, save_in_memory_ = false, link_cable_ = false, super_game_boy_ = true;
     uint8_t buttons_ = 0;
 };
 

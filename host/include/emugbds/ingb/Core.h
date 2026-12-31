@@ -15,11 +15,17 @@ public:
     bool LoadBootRom(const std::vector<uint8_t>& bytes, std::string& error) { return bus_.LoadBootRom(bytes, error); }
     void SetModel(GbModel model) noexcept { requested_model_ = model; }
     GbModel model() const noexcept { return model_; }
+    // A DMG game made for the Super Game Boy starts on one; takes effect on Reset.
+    void SetSgb(bool enabled) noexcept { sgb_enabled_ = enabled; }
+    void SetLink(SerialLink* link) { bus_.serial().set_link(link); }
     void Reset();
     bool RunFrame(std::string& error);
     const std::vector<int16_t>& samples() const noexcept { return bus_.apu().samples(); }
     void ClearSamples() noexcept { bus_.apu().ClearSamples(); }
     const Ppu::Frame& frame() const noexcept { return bus_.ppu().frame(); }
+    // What the TV shows: frame(), or on a Super Game Boy its colors and, once the game has sent one, its border.
+    struct Picture { unsigned width, height; const uint32_t* pixels; };
+    Picture picture() const noexcept;
     void SetButtons(uint8_t pressed) noexcept { bus_.SetButtons(pressed); }
     bool FlushSave(std::string& error) { return bus_.cartridge().Flush(error); }
     void DetachSaveFile() noexcept { bus_.cartridge().DetachFile(); }
@@ -37,7 +43,7 @@ private:
     Sm83Cpu cpu_;
     GbModel requested_model_ = GbModel::Auto, model_ = GbModel::Dmg;
     uint64_t frame_target_ = 0;
-    bool loaded_ = false;
+    bool loaded_ = false, sgb_enabled_ = false;
 };
 
 } // namespace emugbds::ingb

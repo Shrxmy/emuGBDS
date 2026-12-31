@@ -24,7 +24,7 @@ constexpr std::array<const char*, 4> kLayoutNames = {"vertical", "horizontal", "
 constexpr std::array<const char*, 7> kSlot2Names = {"auto", "none", "rumble", "ram", "guitar", "paddle", "motion"};
 constexpr std::array<const char*, 3> kVsyncNames = {"off", "on", "adaptive"};
 
-constexpr std::array<std::pair<const char*, bool Settings::*>, 20> kFlags = {{
+constexpr std::array<std::pair<const char*, bool Settings::*>, 21> kFlags = {{
     {"ds_swap", &Settings::ds_swap},
     {"ds_3d_texture_filter", &Settings::ds_3d_texture_filter},
     {"ds_widescreen", &Settings::ds_widescreen},
@@ -41,6 +41,7 @@ constexpr std::array<std::pair<const char*, bool Settings::*>, 20> kFlags = {{
     {"pause_on_focus_loss", &Settings::pause_on_focus_loss},
     {"use_microphone", &Settings::use_microphone},
     {"local_wireless", &Settings::local_wireless},
+    {"super_game_boy", &Settings::super_game_boy},
     {"show_status_bar", &Settings::show_status_bar},
     {"show_fps", &Settings::show_fps},
     {"show_frame_times", &Settings::show_frame_times},

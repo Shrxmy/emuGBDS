@@ -141,7 +141,8 @@ struct Settings {
     bool muted = false;
     bool pause_on_focus_loss = false;
     bool use_microphone = false; // the PC microphone feeds the DS microphone
-    bool local_wireless = true;  // DS wifi reaches other emulator windows on this PC
+    bool local_wireless = true;  // DS wifi and the GB link cable reach other emulator windows on this PC
+    bool super_game_boy = true;  // colors and borders of .gb games made for it
     Theme theme = Theme::System;
     bool show_status_bar = true;
     bool show_fps = false; // over the picture, where there is no status bar

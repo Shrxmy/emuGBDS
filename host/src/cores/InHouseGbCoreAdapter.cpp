@@ -1,16 +1,60 @@
 #include "emugbds/cores/InHouseGbCoreAdapter.h"
 #include "emugbds/boot/BootPolicy.h"
+#include "emugbds/inds/UdpWifiLink.h"
 #include "emugbds/input/GbaKeys.h"
 #include <algorithm>
 #include <cctype>
 #include <iostream>
 
 namespace emugbds::cores {
+namespace {
+
+// The link cable between two windows: the DS's local wireless, on ports of its own. A packet is kind, sender, receiver,
+// sequence and value.
+class CableLink final : public ingb::SerialLink {
+public:
+    static constexpr uint16_t kFirstPort = inds::UdpWifiLink::kFirstPort + inds::UdpWifiLink::kPorts;
+    CableLink() { if (!link_.open()) std::cerr << "[ingb] link cable off: " << link_.error() << "\n"; }
+
+    bool Exchange(const std::vector<ingb::SerialPacket>& sent, std::vector<ingb::SerialPacket>& received) override {
+        received.clear();
+        std::vector<inds::WifiPacket> out, in;
+        for (const auto& packet : sent) {
+            out.push_back({});
+            out.back().frame = {static_cast<uint8_t>(packet.reply ? 1 : 0), link_.slot(), other_, packet.sequence, packet.value};
+        }
+        std::vector<inds::MacAddress> peers;
+        link_.Exchange({'G', 'B', 0, 0, 0, link_.slot()}, out, in, peers);
+        for (const auto& packet : in) {
+            const auto& frame = packet.frame; // from another process
+            if (frame.size() == 5 && frame[0] < 2 && frame[1] == other_ && frame[2] == link_.slot()) {
+                received.push_back({frame[0] == 1, frame[3], frame[4]});
+            }
+        }
+        // A cable has two ends: of the windows using theirs, the first is joined to the second, the third to the fourth.
+        std::vector<uint8_t> slots{link_.slot()};
+        for (const auto& mac : peers) slots.push_back(mac[5]);
+        std::sort(slots.begin(), slots.end());
+        const size_t end = static_cast<size_t>(std::find(slots.begin(), slots.end(), link_.slot()) - slots.begin()) ^ 1u;
+        other_ = end < slots.size() ? slots[end] : kNobody;
+        return other_ != kNobody;
+    }
+    void Leave() override { link_.Leave(); other_ = kNobody; }
+
+private:
+    static constexpr uint8_t kNobody = 0xFF;
+    inds::UdpWifiLink link_{kFirstPort};
+    uint8_t other_ = kNobody;
+};
+
+} // namespace
 
 bool InHouseGbCoreAdapter::Configure(const core::BootRequest& request, std::string&) {
     gb_boot_rom_path_ = request.gb_boot_rom_path;
     gbc_boot_rom_path_ = request.gbc_boot_rom_path;
     set_save_in_memory(request.save_in_memory);
+    link_cable_ = request.local_wireless;
+    super_game_boy_ = request.super_game_boy;
     return true;
 }
 
@@ -36,6 +80,9 @@ bool InHouseGbCoreAdapter::LoadPrimaryRom(const std::filesystem::path& path, std
     std::transform(extension.begin(), extension.end(), extension.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
     const bool cgb = extension == ".gbc" || (header().cgb_flag & 0x80) != 0;
     core_->SetModel(cgb ? ingb::GbModel::Cgb : ingb::GbModel::Dmg);
+    core_->SetSgb(super_game_boy_);
+    if (link_cable_ && !cable_) cable_ = std::make_unique<CableLink>();
+    core_->SetLink(link_cable_ ? cable_.get() : nullptr);
     if (save_in_memory_) core_->DetachSaveFile();
     const auto& boot = boot_rom_path_ ? boot_rom_path_ : cgb ? gbc_boot_rom_path_ : gb_boot_rom_path_;
     if (boot) {
@@ -82,7 +129,8 @@ std::vector<core::UnsavedFile> InHouseGbCoreAdapter::UnsavedSaves() const {
 void InHouseGbCoreAdapter::Shutdown() noexcept {
     std::string error;
     if (core_ && !core_->FlushSave(error)) std::cerr << "[ingb] " << error << "\n";
-    core_.reset(); loaded_ = false; buttons_ = 0;
+    if (core_) core_->SetLink(nullptr);
+    core_.reset(); cable_.reset(); loaded_ = false; buttons_ = 0;
 }
 
 void InHouseGbCoreAdapter::ApplyInputMasks(uint32_t press_mask, uint32_t release_mask) noexcept {
@@ -98,7 +146,8 @@ void InHouseGbCoreAdapter::ApplyInputMasks(uint32_t press_mask, uint32_t release
 
 bool InHouseGbCoreAdapter::GetVideoFrame(runtime::VideoFrame& out) const noexcept {
     if (!loaded_) return false;
-    out = {runtime::PixelFormat::ABGR8888, 160, 144, core_->frame().data()};
+    const auto picture = core_->picture();
+    out = {runtime::PixelFormat::ABGR8888, picture.width, picture.height, picture.pixels};
     return true;
 }
 

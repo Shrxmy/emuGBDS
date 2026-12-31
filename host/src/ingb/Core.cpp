@@ -22,6 +22,8 @@ void Core::Reset() {
     bus_.Reset(); cpu_.Reset(); frame_target_ = 0;
     model_ = requested_model_ == GbModel::Auto ?
         ((bus_.cartridge().header().cgb_flag & 0x80) != 0 ? GbModel::Cgb : GbModel::Dmg) : requested_model_;
+    bus_.SetSgb(sgb_enabled_ && model_ != GbModel::Cgb && bus_.cartridge().header().sgb);
+    if (bus_.sgb()) { bus_.sgb()->Compose(sgb_enabled_); }
     // While the CGB boot ROM is mapped it draws its full-color logo, then writes KEY0 before jumping to 0100h.
     const bool dmg_compat = !bus_.boot_mapped() && (bus_.cartridge().header().cgb_flag & 0x80) == 0;
     bus_.SetCgb(model_ == GbModel::Cgb, dmg_compat);
@@ -29,6 +31,7 @@ void Core::Reset() {
     cpu_.pc = 0x100; cpu_.sp = 0xFFFE;
     cpu_.a = model_ == GbModel::Mgb ? 0xFF : model_ == GbModel::Cgb ? 0x11 : 1;
     cpu_.f = 0xB0; cpu_.b = 0; cpu_.c = 0x13; cpu_.d = 0; cpu_.e = 0xD8; cpu_.h = 1; cpu_.l = 0x4D;
+    if (bus_.sgb()) { cpu_.f = 0; cpu_.c = 0x14; cpu_.e = 0; cpu_.h = 0xC0; cpu_.l = 0x60; }
     if (model_ == GbModel::Cgb) {
         cpu_.f = 0x80; cpu_.c = 0; cpu_.d = 0xFF; cpu_.e = 0x56; cpu_.h = 0; cpu_.l = 0x0D;
         constexpr uint16_t colors[] = {0x7FFF, 0x56B5, 0x294A, 0};
@@ -59,11 +62,18 @@ bool Core::RunFrame(std::string& error) {
         if (cpu_.Step(bus_) == 0) {
             // STOP freezes the hardware clock, but the host must still return its last frame.
             frame_target_ = bus_.dots();
-            return true;
+            break;
         }
         if (cpu_.locked()) { error = "GB CPU entered an invalid opcode lock"; frame_target_ = bus_.dots(); return false; }
     }
+    if (bus_.sgb()) { bus_.sgb()->Compose(sgb_enabled_); }
     return true;
+}
+
+Core::Picture Core::picture() const noexcept {
+    const auto* sgb = bus_.sgb();
+    if (sgb == nullptr) { return {Ppu::kWidth, Ppu::kHeight, frame().data()}; }
+    return {sgb->bordered() ? Sgb::kWidth : Ppu::kWidth, sgb->bordered() ? Sgb::kHeight : Ppu::kHeight, sgb->picture().data()};
 }
 
 void Core::SyncState(core::StateStream& s) {
@@ -88,7 +98,9 @@ bool Core::SaveState(std::vector<uint8_t>& bytes, std::string& error) {
 
 bool Core::LoadState(const std::vector<uint8_t>& bytes, std::string& error) {
     if (!loaded_) { error = "No GB cartridge loaded"; return false; }
-    return core::StateStream::Load([&](core::StateStream& s) { SyncState(s); }, bytes, error);
+    const bool loaded = core::StateStream::Load([&](core::StateStream& s) { SyncState(s); }, bytes, error);
+    if (bus_.sgb()) { bus_.sgb()->Compose(sgb_enabled_); }
+    return loaded;
 }
 
 } // namespace emugbds::ingb

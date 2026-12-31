@@ -1,6 +1,11 @@
 #include "TestSupport.h"
 #include "emugbds/ingb/Core.h"
 #include "emugbds/core/ConsoleClock.h"
+#include "emugbds/cores/InHouseGbCoreAdapter.h"
+#include <atomic>
+#include <chrono>
+#include <set>
+#include <thread>
 
 namespace emugbds::tests {
 namespace {
@@ -427,10 +432,245 @@ void CoreBoot(TestContext& t) {
     gb.LoadBootRom(std::vector<uint8_t>{}, error); rom = Rom(); rom[0x100] = 0x10; rom[0x101] = 0; gb.LoadRom(rom, error);
     t.Expect(gb.RunFrame(error) && gb.cpu().stopped() && gb.RunFrame(error), "STOP safely returns frames while hardware clock is frozen");
 }
+
+// Hands packets over at once; the consoles are stepped side by side.
+struct CableHub {
+    struct End final : ingb::SerialLink {
+        End* other = nullptr;
+        std::vector<ingb::SerialPacket> inbox;
+        bool here = false;
+        bool Exchange(const std::vector<ingb::SerialPacket>& sent, std::vector<ingb::SerialPacket>& received) override {
+            here = true;
+            if (other->here) { other->inbox.insert(other->inbox.end(), sent.begin(), sent.end()); }
+            received = std::move(inbox); inbox.clear();
+            return other->here;
+        }
+        void Leave() override { here = false; inbox.clear(); }
+    };
+    std::array<End, 2> ends;
+    CableHub() { ends[0].other = &ends[1]; ends[1].other = &ends[0]; }
+};
+void LinkCable(TestContext& t) {
+    CableHub hub; std::array<ingb::Core, 2> gb; std::string error;
+    auto rom = Rom(); rom[0x143] = 0x80;
+    for (unsigned i = 0; i < 2; ++i) { gb[i].LoadRom(rom, error); gb[i].SetLink(&hub.ends[i]); }
+    auto& a = gb[0].bus(); auto& b = gb[1].bus();
+    const auto run = [&](unsigned cycles) { while (cycles-- != 0) { a.TickM(); b.TickM(); } };
+    const auto send = [](MemoryBus& bus, uint8_t value, uint8_t control) {
+        bus.Write8(0xFF0F, 0); bus.Write8(0xFF01, value); bus.Write8(0xFF02, control);
+    };
+    const auto got = [](MemoryBus& bus, uint8_t value) {
+        return bus.Read8(0xFF01) == value && (bus.Read8(0xFF02) & 0x80) == 0 && (bus.Read8(0xFF0F) & 8) != 0;
+    };
+    send(b, 0x3C, 0x80); send(a, 0x55, 0x80); run(4000);
+    t.Expect(b.Read8(0xFF01) == 0x3C && (b.Read8(0xFF02) & 0x80) && (b.Read8(0xFF0F) & 8) == 0, "two external clocks wait for each other");
+    send(a, 0xA5, 0x81); run(1023);
+    t.Expect((a.Read8(0xFF02) & 0x80) != 0 && (a.Read8(0xFF0F) & 8) == 0, "an answered byte still takes its eight bits");
+    run(1); t.Expect(got(a, 0x3C) && got(b, 0xA5), "master and slave swap bytes and both get the serial interrupt");
+    bool all = true;
+    for (unsigned i = 0; i < 256; ++i) { // the roles change every time
+        auto& master = i % 2 != 0 ? a : b; auto& slave = i % 2 != 0 ? b : a;
+        send(slave, static_cast<uint8_t>(i), 0x80); send(master, static_cast<uint8_t>(~i), i % 3 == 0 ? 0x83 : 0x81); run(2048);
+        all = all && got(master, static_cast<uint8_t>(i)) && got(slave, static_cast<uint8_t>(~i));
+    }
+    t.Expect(all, "every byte arrives in both directions, also with the CGB's fast clock");
+    b.Write8(0xFF02, 0); send(a, 0x77, 0x81); run(700); send(b, 0x11, 0x80); run(2000);
+    t.Expect(got(a, 0x11) && got(b, 0x77), "a slave that arms a moment late still gets the byte");
+    b.Write8(0xFF02, 0); send(a, 0x78, 0x81); run(8000); send(b, 0x12, 0x80); run(4000);
+    t.Expect(got(a, 0xFF) && (b.Read8(0xFF02) & 0x80) && b.Read8(0xFF01) == 0x12, "a slave that is not ready costs the master an FF and gets no stale byte");
+    send(a, 1, 0x81); send(b, 2, 0x81); run(8000);
+    t.Expect(got(a, 0xFF) && got(b, 0xFF), "two masters read an open line");
+    gb[1].SetLink(nullptr); send(a, 0x44, 0x81); run(8000);
+    t.Expect(got(a, 0xFF), "pulling the cable leaves the master with FF");
+    gb[0].SetLink(nullptr); send(a, 0x44, 0x81); run(1023);
+    const bool pending = (a.Read8(0xFF02) & 0x80) != 0; run(1);
+    send(b, 0x66, 0x80); run(20000);
+    t.Expect(pending && got(a, 0xFF) && (b.Read8(0xFF02) & 0x80) && b.Read8(0xFF01) == 0x66 && (b.Read8(0xFF0F) & 8) == 0,
+        "without a cable the master reads FF after 1024 cycles and the slave waits forever");
+    send(a, 0, 0x83); run(32); t.Expect(got(a, 0xFF) && a.Read8(0xFF02) == 0x7F, "the CGB's fast clock moves a byte in 32 cycles");
+    gb[0].LoadRom(Rom(), error); send(a, 0, 0x83); run(32);
+    t.Expect((a.Read8(0xFF02) & 0x80) != 0 && (a.Read8(0xFF02) & 2) != 0, "a DMG has no fast clock and reads its bit as 1");
+}
+#ifdef _WIN32
+// Two windows: both adapters on their own thread, joined by the real sockets.
+void LinkCableWindows(TestContext& t) {
+    const auto dir = MakeTempRoot() / "gb-link";
+    // Keeps swapping bytes until the wanted one comes, then stores it at C000.
+    const auto program = [](uint8_t out, uint8_t control, uint8_t wanted) {
+        auto rom = Rom(); rom[0x100] = 0xC3; rom[0x101] = 0x50; rom[0x102] = 0x01; // JP 0150h
+        const uint8_t code[] = {0x3E, out, 0xE0, 0x01, 0x3E, control, 0xE0, 0x02, // SB, SC
+            0xF0, 0x02, 0x07, 0x38, 0xFB,                                         // until SC bit 7 clears
+            0xF0, 0x01, 0xFE, wanted, 0x20, 0x03, 0xEA, 0x00, 0xC0,               // keep it if it is the one
+            0x06, 0x00, 0x05, 0x20, 0xFD, 0x18, 0xE3};                            // a pause for the slave, and again
+        std::copy(std::begin(code), std::end(code), rom.begin() + 0x150);
+        return rom;
+    };
+    WriteFile(dir / "a.gb", program(0xA5, 0x81, 0x3C)); WriteFile(dir / "b.gb", program(0x3C, 0x80, 0xA5));
+    std::array<bool, 2> passed{}, booted{}; std::array<std::atomic<bool>, 2> done{};
+    const auto window = [&](unsigned i) {
+        cores::InHouseGbCoreAdapter gb; core::BootRequest request; request.local_wireless = true; std::string error;
+        booted[i] = gb.Configure(request, error) && gb.LoadPrimaryRom(dir / (i == 0 ? "a.gb" : "b.gb"), error);
+        const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+        while (booted[i] && !(done[0] && done[1]) && std::chrono::steady_clock::now() < end && gb.RunFrame(error)) {
+            if (gb.core().bus().Read8(0xC000) == (i == 0 ? 0x3C : 0xA5)) { passed[i] = true; done[i] = true; }
+        }
+    };
+    std::thread other(window, 1u); window(0); other.join();
+    t.Expect(booted[0] && booted[1] && passed[0] && passed[1], "two windows swap bytes over the loopback link");
+    std::filesystem::remove_all(dir);
+}
+#endif
+
+std::vector<uint8_t> SgbRom() { auto rom = Rom(); rom[0x146] = 3; rom[0x14B] = 0x33; return rom; }
+void Packets(MemoryBus& bus, std::vector<uint8_t> bytes) {
+    bytes.resize((bytes.size() + 15) / 16 * 16);
+    const auto pulse = [&](uint8_t lines) { bus.Write8(0xFF00, lines); Tick(bus, 5); bus.Write8(0xFF00, 0x30); Tick(bus, 15); };
+    for (size_t i = 0; i < bytes.size(); ++i) {
+        if (i % 16 == 0) { pulse(0); }
+        for (unsigned bit = 0; bit < 8; ++bit) { pulse(((bytes[i] >> bit) & 1) != 0 ? 0x10 : 0x20); }
+        if (i % 16 == 15) { pulse(0x20); }
+    }
+}
+// Shows 4 KiB the way games do for a _TRN command, sends it, and lets the picture reach the SNES.
+void VramTransfer(ingb::Core& gb, uint8_t command, uint8_t target, const std::vector<uint8_t>& data) {
+    auto& bus = gb.bus(); std::string error;
+    bus.Write8(0xFF40, 0); bus.Write8(0xFF47, 0xE4); bus.Write8(0xFF42, 0); bus.Write8(0xFF43, 0);
+    for (unsigned i = 0; i < 0x1000; ++i) { bus.Write8(static_cast<uint16_t>(0x8000 + i), i < data.size() ? data[i] : 0); }
+    for (unsigned i = 0; i < 256; ++i) { bus.Write8(static_cast<uint16_t>(0x9800 + i / 20 * 32 + i % 20), static_cast<uint8_t>(i)); }
+    bus.Write8(0xFF40, 0x91);
+    Packets(bus, {static_cast<uint8_t>(command * 8 + 1), target});
+    for (unsigned i = 0; i < 4; ++i) { gb.RunFrame(error); }
+}
+uint32_t Pixel(const ingb::Core& gb, unsigned x, unsigned y) { const auto p = gb.picture(); return p.pixels[y * p.width + x]; }
+void Put(std::vector<uint8_t>& out, size_t at, unsigned word) { out[at] = static_cast<uint8_t>(word); out[at + 1] = static_cast<uint8_t>(word >> 8); }
+constexpr uint32_t sgb_red = 0xFF0000FF, sgb_green = 0xFF00FF00, sgb_blue = 0xFFFF0000;
+
+void SgbPackets(TestContext& t) {
+    ingb::Core gb; std::string error; gb.LoadRom(SgbRom(), error); auto& bus = gb.bus();
+    t.Expect(!bus.sgb() && gb.cpu().c == 0x13, "the Super Game Boy is opt-in for the core");
+    gb.SetSgb(true); gb.LoadRom(Rom(), error); t.Expect(!bus.sgb(), "a game without the SGB flag gets a plain DMG");
+    auto rom = SgbRom(); rom[0x14B] = 1; gb.LoadRom(rom, error); t.Expect(!bus.sgb(), "the old licensee code has to be 33h");
+    rom = SgbRom(); rom[0x143] = 0x80; gb.LoadRom(rom, error); t.Expect(!bus.sgb() && gb.model() == ingb::GbModel::Cgb, "color games stay on the CGB");
+    gb.LoadRom(SgbRom(), error);
+    t.Expect(bus.sgb() && gb.cpu().a == 1 && gb.cpu().f == 0 && gb.cpu().c == 0x14 && gb.cpu().h == 0xC0 && gb.cpu().l == 0x60, "SGB direct-boot registers");
+    const auto id = [&] { return bus.Read8(0xFF00) & 15; };
+    const auto next = [&] { bus.Write8(0xFF00, 0x20); bus.Write8(0xFF00, 0x10); bus.Write8(0xFF00, 0x30); };
+    next(); t.Expect(id() == 15, "one player: the joypad number stays F");
+    Packets(bus, {0x89, 1}); t.Expect(id() == 15, "MLT_REQ starts with player one");
+    next(); t.Expect(id() == 14, "the number moves on when P15 rises"); next(); t.Expect(id() == 15, "two players take turns");
+    Packets(bus, {0x89, 3}); std::set<int> ids;
+    for (unsigned i = 0; i < 4; ++i) { ids.insert(id()); next(); }
+    t.Expect(ids == std::set<int>({12, 13, 14, 15}), "four players have four numbers");
+    while (id() != 15) { next(); }
+    bus.SetButtons(1); bus.Write8(0xFF00, 0x20); const int first = id(); next(); bus.Write8(0xFF00, 0x20); const int second = id();
+    bus.SetButtons(0); bus.Write8(0xFF00, 0x30);
+    t.Expect(first == 14 && second == 15, "only player one has the gamepad");
+    Packets(bus, {0x89, 0}); next(); t.Expect(id() == 15, "MLT_REQ 0 ends multiplayer");
+    // A packet whose stop bit is 1 does not count.
+    const auto pulse = [&](uint8_t lines) { bus.Write8(0xFF00, lines); bus.Write8(0xFF00, 0x30); };
+    pulse(0);
+    for (unsigned bit = 0; bit < 128; ++bit) { pulse(((bit < 8 ? 0x89 >> bit : bit == 8) & 1) != 0 ? 0x10 : 0x20); }
+    pulse(0x10); next(); t.Expect(id() == 15, "a bad stop bit drops the packet");
+}
+void SgbColors(TestContext& t) {
+    ingb::Core gb; std::string error; gb.SetSgb(true); gb.LoadRom(SgbRom(), error); auto& bus = gb.bus();
+    // Every tile is shade 1, under palettes that give away which one is used.
+    const auto solid = [&] {
+        bus.Write8(0xFF40, 0); bus.Write8(0xFF47, 0xE4); Tile(bus, 0, 0xFF, 0);
+        for (unsigned i = 0; i < 0x400; ++i) { bus.Write8(static_cast<uint16_t>(0x9800 + i), 0); }
+        bus.Write8(0xFF40, 0x91);
+    };
+    const auto frames = [&] { gb.RunFrame(error); gb.RunFrame(error); };
+    solid(); frames();
+    t.Expect(gb.picture().width == 160 && gb.picture().height == 144 && Pixel(gb, 0, 0) == ingb::Rgb555(0x56B5), "without a border the picture stays 160 by 144, in gray");
+    Packets(bus, {0x01, 0x34, 0x12, 0x1F, 0, 0, 0, 0, 0, 0xE0, 0x03});       // PAL01: red, green
+    Packets(bus, {0x09, 0x34, 0x12, 0x00, 0x7C, 0, 0, 0, 0, 0xFF, 0x03}); // PAL23: blue, yellow
+    frames(); t.Expect(Pixel(gb, 0, 0) == sgb_red, "PAL01 colors the picture");
+    constexpr uint32_t yellow = 0xFF00FFFF;
+    const auto tile = [&](unsigned x, unsigned y) { return Pixel(gb, x * 8 + 3, y * 8 + 3); };
+    Packets(bus, {0x21, 1, 7, 0x39, 2, 3, 6, 8}); frames();                    // inside 1, line 2, outside 3
+    t.Expect(tile(3, 4) == sgb_green && tile(2, 3) == sgb_blue && tile(6, 8) == sgb_blue && tile(7, 8) == yellow && tile(0, 0) == yellow, "ATTR_BLK colors inside, line and outside");
+    Packets(bus, {0x21, 1, 1, 0x00, 2, 3, 6, 8}); frames();
+    t.Expect(tile(3, 4) == sgb_red && tile(2, 3) == sgb_red && tile(1, 3) == yellow, "ATTR_BLK inside alone takes the line along");
+    Packets(bus, {0x22, 3, 4, 0x10, 0, 0, 19, 17, 1, 1, 0, 0, 19, 17, 1, 2, 5, 5, 5, 5}); frames();
+    t.Expect(tile(5, 5) == sgb_blue && tile(4, 5) == sgb_green, "ATTR_BLK sets go on in the second packet");
+    Packets(bus, {0x29, 2, 0x80 | 0x40 | 4, 0x60 | 7}); frames();
+    t.Expect(tile(0, 4) == sgb_blue && tile(7, 4) == yellow && tile(7, 0) == yellow, "ATTR_LIN draws rows and columns, later ones on top");
+    Packets(bus, {0x31, 0x40 | 0x30 | 0x04 | 0x02, 9}); frames();
+    t.Expect(tile(0, 8) == sgb_green && tile(0, 9) == yellow && tile(0, 10) == sgb_blue, "ATTR_DIV splits above and below");
+    Packets(bus, {0x39, 19, 0, 3, 0, 0, 0x1B}); frames();
+    t.Expect(tile(19, 0) == sgb_red && tile(0, 1) == sgb_green && tile(1, 1) == sgb_blue && tile(2, 1) == sgb_green, "ATTR_CHR wraps to the next row and stops at its count");
+    Packets(bus, {0x39, 0, 17, 2, 0, 1, 0xC0}); frames();
+    t.Expect(tile(0, 17) == yellow && tile(1, 0) == sgb_red, "ATTR_CHR also goes from top to bottom");
+    Packets(bus, {0x21, 0xFF, 7, 0, 31, 31, 31, 31}); Packets(bus, {0x29, 0xFF, 0xFF, 0x7F}); Packets(bus, {0x39, 255, 255, 255, 255, 0});
+    frames(); t.Expect(gb.RunFrame(error), "attributes off the screen are ignored");
+
+    std::vector<uint8_t> palettes(0x1000), files(0x1000, 0xAA); // every tile palette 2 ...
+    Put(palettes, 511 * 8 + 2, 0x03E0); Put(palettes, 300 * 8 + 2, 0x7C00);
+    std::fill(files.begin() + 44 * 90, files.begin() + 45 * 90, uint8_t{0x55}); // ... but palette 1 in the last file
+    const auto before = Pixel(gb, 0, 0);
+    Packets(bus, {0xB9, 1}); frames(); const auto frozen = Pixel(gb, 0, 0);
+    VramTransfer(gb, 0x0B, 0, palettes); VramTransfer(gb, 0x15, 0, files);
+    t.Expect(frozen == before && Pixel(gb, 0, 0) == before && Pixel(gb, 159, 100) != 0, "MASK_EN keeps transfers off the screen");
+    solid(); Packets(bus, {0x51, 0, 0, 0xFF, 0x01, 0x2C, 0x01, 0, 0, 0xC0 | 44}); frames();
+    t.Expect(tile(0, 0) == sgb_green && tile(19, 17) == sgb_green, "PAL_SET picks system palettes and an attribute file, and ends the mask");
+    Packets(bus, {0xB1, 0}); frames(); t.Expect(tile(0, 0) == sgb_blue, "ATTR_SET picks another file");
+    Packets(bus, {0xB9, 2}); gb.RunFrame(error); t.Expect(tile(0, 0) == black, "MASK_EN 2 is black");
+    Packets(bus, {0x01, 0xE0, 0x03}); Packets(bus, {0xB9, 3}); gb.RunFrame(error); t.Expect(tile(0, 0) == sgb_green, "MASK_EN 3 is color 0");
+    Packets(bus, {0xB1, 0x40}); frames(); t.Expect(tile(0, 0) == sgb_blue, "ATTR_SET can end the mask");
+}
+void SgbBorder(TestContext& t) {
+    ingb::Core gb; std::string error; gb.SetSgb(true); gb.LoadRom(SgbRom(), error); auto& bus = gb.bus();
+    std::vector<uint8_t> low(0x1000), high(0x1000), screen(0x1000);
+    low[32] = 0x80; low[32 + 17] = 0x80;              // tile 1: its top left pixel is color 9
+    std::fill(high.begin(), high.begin() + 32, uint8_t{0xFF}); // tile 80h: color 15 all over
+    Put(screen, 0, 0x1001); Put(screen, 2, 0x5001); Put(screen, 4, 0x9001); // tile 1 plain, X- and Y-flipped
+    Put(screen, (5 * 32 + 6) * 2, 0x1480); // over the game's first tile, with palette 5
+    Put(screen, 0x800 + 9 * 2, 0x001F); Put(screen, 0x800 + (16 + 15) * 2, 0x7C00);
+    Packets(bus, {0x01, 0xE0, 0x03, 0x1F, 0}); // color 0 is green
+    Packets(bus, {0xB9, 1});
+    VramTransfer(gb, 0x13, 0, low); VramTransfer(gb, 0x13, 1, high);
+    t.Expect(gb.picture().width == 160, "tiles alone are not a border");
+    VramTransfer(gb, 0x14, 0, screen);
+    bus.Write8(0xFF40, 0); Tile(bus, 0, 0xFF, 0);
+    for (unsigned i = 0; i < 0x400; ++i) { bus.Write8(static_cast<uint16_t>(0x9800 + i), 0); }
+    bus.Write8(0xFF40, 0x91); Packets(bus, {0xB9, 0}); gb.RunFrame(error); gb.RunFrame(error);
+    t.Expect(gb.picture().width == 256 && gb.picture().height == 224, "a border makes the picture 256 by 224");
+    if (gb.picture().width != 256) { return; }
+    t.Expect(Pixel(gb, 0, 0) == sgb_red && Pixel(gb, 15, 0) == sgb_red && Pixel(gb, 16, 7) == sgb_red && Pixel(gb, 1, 0) == sgb_green, "border tiles have 16 colors, flips and a transparent color 0");
+    t.Expect(Pixel(gb, 48, 40) == sgb_blue && Pixel(gb, 56, 40) == sgb_red && Pixel(gb, 207, 183) == sgb_red && Pixel(gb, 47, 100) == sgb_green &&
+        Pixel(gb, 208, 100) == sgb_green && Pixel(gb, 100, 184) == sgb_green, "the game sits in the middle and the border may cover it");
+    const std::vector<uint32_t> shown(gb.picture().pixels, gb.picture().pixels + 256 * 224);
+    const auto state = gb.SaveState(); gb.RunFrame(error); const auto next = gb.SaveState();
+    gb.Reset(); t.Expect(gb.picture().width == 160, "a reset takes the border away");
+    t.Expect(gb.LoadState(state, error) && gb.SaveState() == state && gb.picture().width == 256 &&
+        std::equal(shown.begin(), shown.end(), gb.picture().pixels), "a state brings the border back at once");
+    gb.RunFrame(error); t.Expect(gb.SaveState() == next, "and goes on the same way");
+    gb.SetSgb(false); gb.LoadState(state, error);
+    t.Expect(gb.picture().width == 160 && Pixel(gb, 8, 0) == sgb_red, "with the option off a state shows no border");
+    ingb::Core plain; plain.LoadRom(Rom(), error);
+    t.Expect(!plain.LoadState(state, error) && plain.picture().width == 160, "another game refuses the state");
+}
+void StatesBeforeSgb(TestContext& t) {
+    ingb::Core gb; std::string error; gb.LoadRom(SgbRom(), error); gb.RunFrame(error);
+    const auto now = gb.SaveState();
+    auto old = now; old.resize(old.size() - 8 - 5); old[4] = 19; // no checksum, no "SGB_" with its flag, version 19
+    uint64_t hash = 0xCBF29CE484222325u;
+    for (const uint8_t byte : old) { hash = (hash ^ byte) * 0x100000001B3u; }
+    for (unsigned i = 0; i < 8; ++i) { old.push_back(static_cast<uint8_t>(hash >> (i * 8))); }
+    gb.SetSgb(true); gb.Reset(); gb.RunFrame(error);
+    t.Expect(gb.bus().sgb() && gb.LoadState(old, error) && !gb.bus().sgb() && gb.SaveState() == now, "a version 19 state goes on on a plain Game Boy: " + error);
+    gb.Reset(); t.Expect(gb.bus().sgb(), "and a reset starts the Super Game Boy");
+}
 }
 std::vector<NamedTest> GbTests() {
     return {{"GB PPU timing and STAT", Timing}, {"GB backgrounds", Background}, {"GB window counter", Window},
         {"GB objects", Objects}, {"GB cartridge mappers", Mappers}, {"GB RTC and persistence", Rtc}, {"GB core boot and state", CoreBoot},
-        {"CGB banks and DMA", CgbBanksAndDma}, {"CGB speed and state", CgbSpeed}, {"CGB palette and pixels", CgbPixels}, {"GB audio", GbAudio}};
+        {"CGB banks and DMA", CgbBanksAndDma}, {"CGB speed and state", CgbSpeed}, {"CGB palette and pixels", CgbPixels}, {"GB audio", GbAudio},
+        {"GB link cable", LinkCable},
+#ifdef _WIN32
+        {"GB link cable between windows", LinkCableWindows},
+#endif
+        {"SGB packets", SgbPackets}, {"SGB colors", SgbColors}, {"SGB border", SgbBorder}, {"GB states before SGB", StatesBeforeSgb}};
 }
 } // namespace emugbds::tests

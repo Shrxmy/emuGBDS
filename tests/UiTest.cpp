@@ -1360,6 +1360,34 @@ void GbWorkflow(const fs::path& gb) {
     ui.app.OpenVault(gb);
     ui.Frames(2);
     Expect(ui.app.Diagnostics(false).find("Running: GB") != std::string::npos, "GB diagnostic report is safe");
+
+    ui.Settings("General");
+    ui.Click("/##page_", "Link cable and local wireless between windows on this PC");
+    Expect(!ui.app.settings_.local_wireless, "the link cable is switched on the General page");
+    ui.Settings("Video");
+    ui.Click("/##page_", "Super Game Boy borders & palettes");
+    Expect(!ui.app.settings_.super_game_boy, "the Super Game Boy is switched on the Video page");
+    ui.app.settings_.super_game_boy = true;
+
+    // A game that sends a border: the window grows around it.
+    std::vector<uint8_t> rom = Bytes(gb);
+    rom[0x146] = 0x03;
+    rom[0x14B] = 0x33;
+    const fs::path sgb = gb.parent_path() / "border.gb";
+    std::ofstream(sgb, std::ios::binary).write(reinterpret_cast<const char*>(rom.data()), static_cast<std::streamsize>(rom.size()));
+    ui.Drop(sgb);
+    Expect(ui.session && ui.app.texture_width_ == 160, "without a border it looks like any GB game");
+    if (!ui.session) return;
+    auto& bus = const_cast<emugbds::ingb::MemoryBus&>(ui.session->gb().core().bus());
+    for (const int command : {0x99, 0xA1}) { // CHR_TRN, PCT_TRN
+        const auto pulse = [&bus](uint8_t lines) { bus.Write8(0xFF00, lines); bus.Write8(0xFF00, 0x30); };
+        pulse(0);
+        for (int bit = 0; bit <= 128; ++bit) pulse(bit < 8 && ((command >> bit) & 1) != 0 ? 0x10 : 0x20);
+        ui.Frames(4);
+    }
+    const int scale = std::max(1, static_cast<int>(std::round(static_cast<float>(ui.app.Scale()) * ui.app.ui_scale_)));
+    Expect(ui.app.texture_width_ == 256 && ui.app.texture_height_ == 224 && ui.WindowSize().first == 256 * scale,
+        "the window follows the Super Game Boy border");
 }
 
 void DsAndMenus(const fs::path& nds) {

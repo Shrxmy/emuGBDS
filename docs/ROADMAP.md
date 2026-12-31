@@ -12,7 +12,8 @@ Finish 0.6.0 stabilization before starting the next core.
   and MBC5 (with rumble flag), plus optional DMG/MGB/CGB boot ROMs.
 - Integrated `.gb` and `.gbc` into the unified frontend, CLI, Save Vault, and four-way same-name save collision checks,
   alongside a hidden-by-default console setting and native Windows Explorer file dialogs.
-- Still open for follow-up polish: full Blargg / Acid2 conformance sweeps, Super Game Boy enhancements, and link cable.
+- Still open for follow-up polish: full Blargg / Acid2 conformance sweeps.
+- Added for 0.8.0: Super Game Boy palettes and borders, and the link cable between two windows on one PC.
 
 ### 0.7.0 — Nintendo DSi
 

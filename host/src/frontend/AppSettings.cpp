@@ -144,6 +144,11 @@ void App::DrawGeneralPage() {
         SaveSettings();
     }
     ImGui::EndDisabled();
+    if (ImGui::Checkbox("Link cable and local wireless between windows on this PC", &settings_.local_wireless)) {
+        SaveSettings();
+        ShowStatus("Takes effect when the game is restarted");
+    }
+    HintTooltip("Two Game Boy windows act as if joined by a link cable, and DS windows as if near each other. Nothing leaves this PC.");
     ImGui::SeparatorText("Debugging");
     if (ImGui::Checkbox("Show debug console", &settings_.show_console)) {
         if (!options_.hidden) {
@@ -260,6 +265,11 @@ void App::DrawVideoPage() {
     ImGui::EndDisabled();
     video_changed |= ImGui::Checkbox("Handheld color correction", &settings_.color_correction);
     video_changed |= ImGui::Checkbox("LCD ghosting (frame blend)", &settings_.lcd_ghosting);
+    if (ImGui::Checkbox("Super Game Boy borders & palettes", &settings_.super_game_boy)) {
+        SaveSettings();
+        ShowStatus("Takes effect when the game is restarted");
+    }
+    HintTooltip("For Game Boy (.gb) games made for it. Game Boy Color games keep their own colors.");
     int hd = settings_.ds_3d_scale - 1;
     ImGui::SetNextItemWidth(Px(220.0f));
     if (ImGui::Combo("HD 3D resolution", &hd, "1x (native)\0" "2x\0" "3x\0" "4x\0")) {
@@ -453,10 +463,6 @@ void App::DrawDsPage() {
         SaveSettings();
     }
     HintTooltip("Off by default (uses a built-in color-bar test pattern). Only active in DSi mode.");
-    if (ImGui::Checkbox("Local wireless between windows on this PC", &settings_.local_wireless)) {
-        SaveSettings();
-        ShowStatus("Takes effect when the game is restarted");
-    }
     if (ImGui::Checkbox("Use the PC microphone", &settings_.use_microphone)) {
         mic_failed_ = false; // try again
         SaveSettings();

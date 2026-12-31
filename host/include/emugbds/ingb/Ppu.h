@@ -6,6 +6,12 @@
 namespace emugbds::core { class StateStream; }
 namespace emugbds::ingb {
 
+// A 15-bit color as the CGB and SNES keep it, to ABGR8888.
+constexpr uint32_t Rgb555(unsigned rgb) noexcept {
+    const auto expand = [](unsigned c) { return (c << 3) | (c >> 2); };
+    return 0xFF000000u | expand(rgb & 31) | (expand((rgb >> 5) & 31) << 8) | (expand((rgb >> 10) & 31) << 16);
+}
+
 class Ppu {
 public:
     static constexpr unsigned kWidth = 160, kHeight = 144;

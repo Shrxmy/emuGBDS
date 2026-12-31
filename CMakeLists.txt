@@ -99,6 +99,8 @@ set(EMUGBDS_INHOUSE_GB_SOURCES
     host/src/ingb/Ppu.cpp
     host/src/ingb/Core.cpp
     host/src/ingb/MemoryBus.cpp
+    host/src/ingb/Serial.cpp
+    host/src/ingb/Sgb.cpp
 )
 
 set(EMUGBDS_INHOUSE_GBA_SOURCES

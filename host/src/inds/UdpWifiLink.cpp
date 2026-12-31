@@ -68,7 +68,7 @@ std::vector<uint8_t> Message(uint8_t type, uint32_t sequence, const MacAddress& 
 
 #ifdef _WIN32
 
-UdpWifiLink::UdpWifiLink() {
+UdpWifiLink::UdpWifiLink(uint16_t first_port) : first_port_(first_port) {
     WSADATA data{};
     if (WSAStartup(MAKEWORD(2, 2), &data) != 0) {
         error_ = "Winsock is not available";
@@ -91,10 +91,10 @@ UdpWifiLink::UdpWifiLink() {
         sockaddr_in address{};
         address.sin_family = AF_INET;
         address.sin_addr.s_addr = htonl(INADDR_LOOPBACK); // this PC only
-        address.sin_port = htons(static_cast<u_short>(kFirstPort + i));
+        address.sin_port = htons(static_cast<u_short>(first_port_ + i));
         if (::bind(s, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) == 0) {
             socket_ = static_cast<uintptr_t>(s);
-            port_ = static_cast<uint16_t>(kFirstPort + i);
+            port_ = static_cast<uint16_t>(first_port_ + i);
             return;
         }
     }
@@ -142,7 +142,7 @@ void UdpWifiLink::ReadPending(int wait_ms) {
             return; // nothing more (or an error): try again next time
         }
         const uint16_t port = ntohs(from.sin_port);
-        if (from.sin_addr.s_addr != htonl(INADDR_LOOPBACK) || port < kFirstPort || port >= kFirstPort + kPorts || port == port_) {
+        if (from.sin_addr.s_addr != htonl(INADDR_LOOPBACK) || port < first_port_ || port >= first_port_ + kPorts || port == port_) {
             continue; // not one of ours
         }
         Handle(buffer_.data(), static_cast<size_t>(size), port);
@@ -151,7 +151,7 @@ void UdpWifiLink::ReadPending(int wait_ms) {
 
 #else
 
-UdpWifiLink::UdpWifiLink() { error_ = "Local wireless is only available on Windows"; }
+UdpWifiLink::UdpWifiLink(uint16_t first_port) : first_port_(first_port) { error_ = "Local wireless is only available on Windows"; }
 UdpWifiLink::~UdpWifiLink() = default;
 void UdpWifiLink::SendTo(uint16_t, const std::vector<uint8_t>&) const {}
 void UdpWifiLink::ReadPending(int) {}
@@ -223,8 +223,8 @@ void UdpWifiLink::Exchange(const MacAddress& mac, std::vector<WifiPacket>& sent,
     const std::vector<uint8_t> message = Message(kQuantum, sequence_, mac, sent);
     if (sequence_ % kDiscoveryQuanta == 1u) {
         for (uint32_t i = 0u; i < kPorts; ++i) {
-            if (kFirstPort + i != port_) {
-                SendTo(static_cast<uint16_t>(kFirstPort + i), message);
+            if (first_port_ + i != port_) {
+                SendTo(static_cast<uint16_t>(first_port_ + i), message);
             }
         }
     } else {

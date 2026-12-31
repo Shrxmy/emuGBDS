@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.8.0 (in development)
+
+Game Boy and Game Boy Color
+- Added the **link cable** between two emulator windows on the same PC, including the CGB's fast serial clock. It shares one switch with
+  DS local wireless, which moved to **Settings > General**.
+- Added **Super Game Boy** support for `.gb` games made for it: palettes, per-tile colors, screen masking, joypad numbers, and the game's own
+  256x224 border around the picture (**Settings > Video > Super Game Boy borders & palettes**, on by default). SNES sound, programs and
+  sprites are not emulated, and only player one has a gamepad.
+- Save states are now version 20. Older ones still load; a state made before this version goes on without Super Game Boy features until the game is reset.
+
 ## 0.7.0
 
 Graphics, filters, and performance

@@ -90,9 +90,11 @@ Same-name collision check: if `Game.nds` and `Game.gba` (or `.gb`/`.gbc`) sit in
 </details>
 
 <details>
-<summary><strong>DS local wireless on one PC</strong></summary>
+<summary><strong>Link cable and DS local wireless on one PC</strong></summary>
 
 Open two windows with separately named ROM copies (like `Game.nds` and `Game 2.nds`) so each player gets their own save. Start both normally and use the in-game wireless menus. Tested with PictoChat and Pokemon Black battles and trades; online play and multi-PC wireless aren't supported.
+
+Game Boy and Game Boy Color games use a link cable between two windows the same way. Switch both on or off in **Settings → General**.
 
 [See a Pokemon Black wireless session](docs/images/ds-local-wireless-pokemon-black.png)
 

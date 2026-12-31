@@ -4,7 +4,7 @@
 namespace emugbds::ingb {
 
 void MemoryBus::Reset() {
-    cartridge_.Reset(); timers_.Reset(); ppu_.Reset(); apu_.Reset();
+    cartridge_.Reset(); timers_.Reset(); ppu_.Reset(); apu_.Reset(); serial_.Reset();
     dots_ = 0; vram_bank_ = 0; wram_bank_ = 1; key0_ = 0;
     double_speed_ = false; speed_armed_ = false; hdma_active_ = false; hdma_copying_ = false;
     hdma_source_ = 0; hdma_dest_ = 0; hdma_blocks_ = 0;
@@ -51,8 +51,11 @@ void MemoryBus::HdmaBlock() {
 
 uint8_t MemoryBus::Joypad() const noexcept {
     uint8_t low = 15;
-    if ((io_[0] & 0x10) == 0) { low &= static_cast<uint8_t>(~buttons_); }
-    if ((io_[0] & 0x20) == 0) { low &= static_cast<uint8_t>(~(buttons_ >> 4)); }
+    const uint8_t player = sgb_ ? sgb_->player() : 0;
+    // With no buttons selected a Super Game Boy shows whose turn it is. Only the first player has a gamepad here.
+    if ((io_[0] & 0x30) == 0x30) { low = static_cast<uint8_t>(15 - player); }
+    if ((io_[0] & 0x10) == 0 && player == 0) { low &= static_cast<uint8_t>(~buttons_); }
+    if ((io_[0] & 0x20) == 0 && player == 0) { low &= static_cast<uint8_t>(~(buttons_ >> 4)); }
     return static_cast<uint8_t>(0xC0 | (io_[0] & 0x30) | (low & 15));
 }
 
@@ -88,7 +91,7 @@ uint8_t MemoryBus::Read8(uint16_t address) const noexcept {
     if (address >= 0xFF04 && address <= 0xFF07) { return timers_.Read8(address); }
     if (address >= 0xFF40 && address <= 0xFF4B && address != 0xFF46) { return ppu_.Read8(address); }
     if (address == 0xFF00) { return Joypad(); }
-    if (address == 0xFF02) { return io_[2] | 0x7E; }
+    if (address == 0xFF02) { return io_[2] | (color_mode() ? 0x7C : 0x7E); }
     if (address == 0xFF0F) { return interrupt_flags_ | 0xE0; }
     if (address == 0xFF50) { return boot_mapped_ ? 0xFE : 0xFF; }
     return io_[address & 127];
@@ -134,14 +137,17 @@ void MemoryBus::Write8(uint16_t address, uint8_t value) {
     if (address == 0xFF0F) { interrupt_flags_ = value & 31; return; }
     if (address == 0xFF50) { if (value != 0) { boot_mapped_ = false; } return; }
     if (address == 0xFF00) {
-        const auto old = Joypad(); io_[0] = value & 0x30;
+        const auto old = Joypad();
+        if (sgb_) { sgb_->WriteJoypad(io_[0], value); }
+        io_[0] = value & 0x30;
         if ((old & ~Joypad() & 15) != 0) { RequestInterrupt(4); }
         return;
     }
     io_[address & 127] = value;
     if (address == 0xFF46) { dma_source_ = value; dma_index_ = 0; }
     if (address == 0xFF02) {
-        io_[2] &= 0x81; serial_clock_ = 0; serial_bits_ = 0; serial_sent_ = io_[1];
+        io_[2] &= color_mode() ? 0x83 : 0x81; serial_clock_ = 0; serial_bits_ = 0; serial_sent_ = io_[1];
+        if ((value & 0x81) == 0x81) { serial_.Start(io_[1]); } else { serial_.Cancel(); }
     }
 }
 
@@ -158,6 +164,23 @@ void MemoryBus::CpuWrite8(uint16_t address, uint8_t value) {
     if (!blocked) { Write8(address, value); }
 }
 
+void MemoryBus::TickSerial(unsigned dots) {
+    if (serial_.linked()) {
+        if (const auto in = serial_.Tick(dots, io_[2], io_[1])) {
+            io_[1] = *in; io_[2] &= 0x7F; RequestInterrupt(3);
+        }
+    }
+    if ((io_[2] & 0x81) != 0x81 || ++serial_clock_ < ((io_[2] & 2) != 0 ? 4 : 128)) { return; }
+    if (serial_bits_ == 7 && serial_.waiting()) { --serial_clock_; return; } // the last bit waits for the other console
+    serial_clock_ = 0;
+    io_[1] = static_cast<uint8_t>((io_[1] << 1) | 1);
+    if (++serial_bits_ == 8) {
+        io_[1] = serial_.TakeAnswer().value_or(io_[1]);
+        io_[2] &= 0x7F; RequestInterrupt(3);
+        if (serial_capture_) { serial_capture_(serial_sent_); }
+    }
+}
+
 void MemoryBus::TickM() {
     ++m_cycles_;
     if (timers_.TickM()) { RequestInterrupt(2); }
@@ -165,18 +188,13 @@ void MemoryBus::TickM() {
         oam_[dma_index_] = Read8(static_cast<uint16_t>((dma_source_ << 8) | dma_index_));
         ++dma_index_;
     }
-    if ((io_[2] & 0x81) == 0x81 && ++serial_clock_ == 128) {
-        serial_clock_ = 0;
-        io_[1] = static_cast<uint8_t>((io_[1] << 1) | 1);
-        if (++serial_bits_ == 8) {
-            io_[2] &= 0x7F; RequestInterrupt(3);
-            if (serial_capture_) { serial_capture_(serial_sent_); }
-        }
-    }
     const unsigned dots = double_speed_ ? 2 : 4;
+    TickSerial(dots);
     const auto old_mode = ppu_.mode();
     dots_ += dots;
-    interrupt_flags_ |= ppu_.TickM(vram_, oam_, dots);
+    const uint8_t irq = ppu_.TickM(vram_, oam_, dots);
+    interrupt_flags_ |= irq;
+    if ((irq & 1) != 0 && sgb_) { sgb_->EndFrame(ppu_.frame()); }
     for (unsigned i = 0; i < dots; ++i) { apu_.TickDot(); }
     if (hdma_active_ && !hdma_copying_ && old_mode != 0 && ppu_.mode() == 0) { HdmaBlock(); }
 }
@@ -197,6 +215,13 @@ void MemoryBus::SyncState(core::StateStream& s) {
     s.Require(dma_index_ <= 160 && serial_clock_ < 128 && serial_bits_ <= 8);
     s.Require(!boot_mapped_ || !boot_rom_.empty());
     timers_.SyncState(s); ppu_.SyncState(s); cartridge_.SyncState(s);
+    // A game in an older state started on a plain Game Boy, and goes on on one.
+    bool sgb = sgb_ != nullptr;
+    if (s.version() >= core::StateStream::kSgbVersion) { s.Tag("SGB_"); s.Value(sgb); } else { sgb = false; }
+    s.Require(!sgb || (!cgb_ && cartridge_.header().sgb));
+    if (s.loading()) { SetSgb(sgb && s.ok()); }
+    if (sgb_) { sgb_->SyncState(s); }
+    if (s.loading()) { serial_.Reset(); }
 }
 
 } // namespace emugbds::ingb

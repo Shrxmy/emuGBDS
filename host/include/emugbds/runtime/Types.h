@@ -52,6 +52,7 @@ struct BootConfig {
     bool dsi_mode = false; // see core::BootRequest::dsi_mode
     bool dsi_menu = false; // see core::BootRequest::dsi_menu
     bool local_wireless = false; // see core::BootRequest::local_wireless
+    bool super_game_boy = true; // see core::BootRequest::super_game_boy
     bool save_in_memory = false; // see core::BootRequest::save_in_memory
     bool firmware_save_in_memory = false;
     bool slot2_save_in_memory = false;

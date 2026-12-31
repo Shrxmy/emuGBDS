@@ -312,6 +312,7 @@ core::BootRequest RuntimeKernel::BuildCoreRequest(const BootConfig& config) cons
     request.dsi_mode = config.dsi_mode;
     request.dsi_menu = config.dsi_menu;
     request.local_wireless = config.local_wireless;
+    request.super_game_boy = config.super_game_boy;
     request.save_in_memory = config.save_in_memory;
     request.firmware_save_in_memory = config.firmware_save_in_memory;
     request.slot2_save_in_memory = config.slot2_save_in_memory;

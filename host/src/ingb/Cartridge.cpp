@@ -10,6 +10,7 @@ bool InspectGbCartridgeHeader(const std::vector<uint8_t>& rom, GbCartridgeHeader
     info = {};
     if (rom.size() < 0x150) { error = "GB cartridge header is truncated"; return false; }
     info.cgb_flag = rom[0x143]; info.sgb_flag = rom[0x146];
+    info.sgb = info.sgb_flag == 0x03 && rom[0x14B] == 0x33;
     info.cartridge_type = rom[0x147]; info.rom_size_code = rom[0x148];
     info.ram_size_code = rom[0x149]; info.header_checksum = rom[0x14D];
     const size_t title_end = (info.cgb_flag & 0x80) != 0 ? 0x13F : 0x144;

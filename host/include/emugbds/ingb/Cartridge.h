@@ -17,6 +17,7 @@ struct GbCartridgeHeaderInfo {
     uint8_t rom_size_code = 0, ram_size_code = 0, header_checksum = 0;
     size_t rom_size = 0, ram_size = 0;
     bool header_checksum_valid = false, battery = false, rtc = false, rumble = false;
+    bool sgb = false; // may use the Super Game Boy's functions
 };
 
 bool InspectGbCartridgeHeader(const std::vector<uint8_t>& rom, GbCartridgeHeaderInfo& info, std::string& error);

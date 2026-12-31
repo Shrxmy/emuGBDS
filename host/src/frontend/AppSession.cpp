@@ -298,6 +298,7 @@ void App::Boot(const runtime::BootConfig& config, const std::vector<std::string>
     boot.ds_3d_texture_filter = video.ds_3d_texture_filter.value_or(settings_.ds_3d_texture_filter);
     boot.slot2_accessory = settings_.slot2_accessory;
     boot.local_wireless = settings_.local_wireless;
+    boot.super_game_boy = settings_.super_game_boy;
     boot.dsi_sd_card = boot.dsi_sd_card && (!options_.boot.dsi_sd_image.empty() || settings_.dsi_sd_card);
     if (boot.dsi_sd_image.empty()) boot.dsi_sd_image = settings_.dsi_sd_image;
     session_ = Session::Start(boot, error, keep);

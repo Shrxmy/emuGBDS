@@ -151,9 +151,7 @@ void Ppu::DrawLine(const std::array<uint8_t, 0x4000>& vram, const std::array<uin
 uint32_t Ppu::Color(bool object, unsigned palette, unsigned color) const noexcept {
     const auto& ram = object ? obj_palette_ : bg_palette_;
     const auto index = palette * 8 + color * 2;
-    const unsigned rgb = ram[index] | (ram[index + 1] << 8);
-    const auto expand = [](unsigned c) { return (c << 3) | (c >> 2); };
-    return 0xFF000000u | expand(rgb & 31) | (expand((rgb >> 5) & 31) << 8) | (expand((rgb >> 10) & 31) << 16);
+    return Rgb555(ram[index] | (ram[index + 1] << 8));
 }
 
 void Ppu::SyncState(core::StateStream& s) {

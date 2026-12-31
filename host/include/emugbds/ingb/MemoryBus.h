@@ -4,8 +4,11 @@
 #include "emugbds/ingb/Timers.h"
 #include "emugbds/ingb/Ppu.h"
 #include "emugbds/ingb/Apu.h"
+#include "emugbds/ingb/Serial.h"
+#include "emugbds/ingb/Sgb.h"
 #include <array>
 #include <functional>
+#include <memory>
 
 namespace emugbds::ingb {
 
@@ -38,16 +41,25 @@ public:
     Ppu& ppu() noexcept { return ppu_; }
     const Ppu& ppu() const noexcept { return ppu_; }
     Timers& timers() noexcept { return timers_; }
+    SerialPort& serial() noexcept { return serial_; }
+    // Null on anything but a Super Game Boy.
+    Sgb* sgb() const noexcept { return sgb_.get(); }
+    void SetSgb(bool on) { sgb_ = on ? std::make_unique<Sgb>() : nullptr; }
     void SyncState(core::StateStream& s);
 
 private:
     void HdmaBlock();
     size_t WramOffset(uint16_t address) const noexcept;
     uint8_t Joypad() const noexcept;
+    void TickSerial(unsigned dots);
+    // A CGB running a CGB game; one running an older game hides what the DMG did not have.
+    bool color_mode() const noexcept { return cgb_ && key0_ == 0; }
     Cartridge cartridge_;
     Timers timers_;
     Ppu ppu_;
     Apu apu_;
+    SerialPort serial_;
+    std::unique_ptr<Sgb> sgb_;
     std::array<uint8_t, 0x4000> vram_{};
     std::array<uint8_t, 0x8000> wram_{};
     uint64_t dots_ = 0;
