@@ -27,6 +27,8 @@ jobs:
         run: cmake --build --preset build-msvc-release
 
       - name: Run tests
+        env:
+          SDL_AUDIO_DRIVER: dummy
         run: ctest --test-dir build -C Release --output-on-failure
 
       - name: Verify minimal ZIP
