@@ -15,6 +15,9 @@ void DsiNand::Close() {
     identity_.reset();
     keys_ = {};
     overlay_.clear();
+    read_buf_.clear();
+    read_buf_start_ = 0;
+    read_buf_count_ = 0;
 }
 
 bool DsiNand::Open(const std::filesystem::path& path, std::string& error, const std::optional<Identity>& identity) {
@@ -68,15 +71,25 @@ bool DsiNand::ReadSectors(uint32_t sector, uint32_t count, uint8_t* out) {
         return false;
     }
     for (uint32_t i = 0; i < count; ++i) {
-        const auto found = overlay_.find(sector + i);
+        const uint32_t current = sector + i;
+        const auto found = overlay_.find(current);
         if (found != overlay_.end()) {
             std::copy(found->second.begin(), found->second.end(), out);
         } else {
-            base_.clear();
-            base_.seekg(static_cast<std::streamoff>(uint64_t{sector + i} * kSectorSize));
-            if (!base_.read(reinterpret_cast<char*>(out), kSectorSize)) {
-                return false;
+            if (current < read_buf_start_ || current >= read_buf_start_ + read_buf_count_) {
+                const uint32_t to_read = std::min(kReadAheadSectors, sector_count_ - current);
+                read_buf_.resize(static_cast<size_t>(to_read) * kSectorSize);
+                base_.clear();
+                base_.seekg(static_cast<std::streamoff>(uint64_t{current} * kSectorSize));
+                if (!base_.read(reinterpret_cast<char*>(read_buf_.data()), static_cast<std::streamsize>(read_buf_.size()))) {
+                    read_buf_count_ = 0;
+                    return false;
+                }
+                read_buf_start_ = current;
+                read_buf_count_ = to_read;
             }
+            const size_t offset = static_cast<size_t>(current - read_buf_start_) * kSectorSize;
+            std::memcpy(out, read_buf_.data() + offset, kSectorSize);
         }
         out += kSectorSize;
     }

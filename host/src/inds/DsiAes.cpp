@@ -37,8 +37,11 @@ void DsiAes::WriteWord(uint32_t offset, uint32_t value, uint32_t mask) {
         // While running, only enable can change. The other settings are latched.
         const uint32_t writable = mask & (busy ? 0x80000000u : 0xFC1FF000u);
         control_ = (control_ & ~writable) | (value & writable);
-        if (!busy && (value & mask & (1u << 24)))
+        if (!busy && (value & mask & (1u << 24))) {
             key_ = DsiCrypto::Reverse(keys_[(control_ >> 26) & 3][0]);
+            key_schedule_ = DsiCrypto::ExpandKey(key_);
+            key_schedule_valid_ = true;
+        }
         if (!busy && (control_ >> 31)) Start();
     } else if (offset == 4) {
         block_count_ = (block_count_ & ~mask) | (value & mask);
@@ -57,6 +60,10 @@ void DsiAes::WriteWord(uint32_t offset, uint32_t value, uint32_t mask) {
 
 void DsiAes::Start() {
     ++operations_;
+    if (!key_schedule_valid_) {
+        key_schedule_ = DsiCrypto::ExpandKey(key_);
+        key_schedule_valid_ = true;
+    }
     control_ &= ~(1u << 21);
     const unsigned mode = (control_ >> 28) & 3;
     associated_ = mode < 2 ? block_count_ & 0xFFFFu : 0;
@@ -75,7 +82,7 @@ void DsiAes::Start() {
         chain_[13] = static_cast<uint8_t>(length >> 16);
         chain_[14] = static_cast<uint8_t>(length >> 8);
         chain_[15] = static_cast<uint8_t>(length);
-        chain_ = DsiCrypto::EncryptBlock(key_, chain_);
+        chain_ = DsiCrypto::EncryptBlock(key_schedule_, chain_);
     }
 }
 
@@ -95,11 +102,11 @@ void DsiAes::Push(const Block& block) {
         output_.push_back(value);
     }
 }
-void DsiAes::Authenticate(const Block& block) { chain_ = DsiCrypto::EncryptBlock(key_, Xor(chain_, block)); }
+void DsiAes::Authenticate(const Block& block) { chain_ = DsiCrypto::EncryptBlock(key_schedule_, Xor(chain_, block)); }
 DsiAes::Block DsiAes::Tag() const {
     Block initial = counter_;
     initial[13] = initial[14] = initial[15] = 0;
-    Block tag = Xor(chain_, DsiCrypto::EncryptBlock(key_, initial));
+    Block tag = Xor(chain_, key_schedule_valid_ ? DsiCrypto::EncryptBlock(key_schedule_, initial) : DsiCrypto::EncryptBlock(key_, initial));
     const unsigned size = std::max(4u, (((control_ >> 16) & 7) + 1) * 2);
     std::fill(tag.begin() + size, tag.end(), 0);
     return tag;
@@ -121,7 +128,11 @@ void DsiAes::Process() {
             if (emit) Push(block);
         } else {
             if (mode < 2) DsiCrypto::AddCounter(counter_, 1);
-            const Block result = Xor(block, DsiCrypto::EncryptBlock(key_, counter_));
+            if (!key_schedule_valid_) {
+                key_schedule_ = DsiCrypto::ExpandKey(key_);
+                key_schedule_valid_ = true;
+            }
+            const Block result = Xor(block, DsiCrypto::EncryptBlock(key_schedule_, counter_));
             if (mode < 2) Authenticate(mode == 1 ? block : result);
             else DsiCrypto::AddCounter(counter_, 1);
             Push(result);
@@ -158,5 +169,9 @@ void DsiAes::SyncState(core::StateStream& s) {
     s.Value(final_mac_); s.Value(irq_);
     s.Value(operations_);
     s.Require(input_.size() <= 16 && output_.size() <= 16 && associated_ <= 65535 && payload_ <= 65535);
+    if (s.loading()) {
+        key_schedule_ = DsiCrypto::ExpandKey(key_);
+        key_schedule_valid_ = true;
+    }
 }
 } // namespace emugbds::inds

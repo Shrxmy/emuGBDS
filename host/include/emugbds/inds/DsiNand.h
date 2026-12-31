@@ -9,6 +9,7 @@
 #include <optional>
 #include <string>
 #include <unordered_map>
+#include <vector>
 
 namespace emugbds::core { class StateStream; }
 
@@ -45,6 +46,10 @@ private:
     std::optional<Identity> identity_;
     DsiCrypto::NandKeys keys_{};
     std::unordered_map<uint32_t, Sector> overlay_;
+    static constexpr uint32_t kReadAheadSectors = 128; // 64 KiB read-ahead cache for read-only base_
+    std::vector<uint8_t> read_buf_;
+    uint32_t read_buf_start_ = 0;
+    uint32_t read_buf_count_ = 0;
 };
 
 } // namespace emugbds::inds

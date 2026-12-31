@@ -31,6 +31,8 @@ private:
     uint32_t control_ = 0, block_count_ = 0;
     std::array<std::array<Block, 3>, 4> keys_{};
     Block key_{}, iv_{}, mac_{}, counter_{}, chain_{};
+    DsiCrypto::AesKeySchedule key_schedule_{};
+    bool key_schedule_valid_ = false;
     std::deque<uint32_t> input_, output_;
     uint32_t associated_ = 0, payload_ = 0;
     bool final_mac_ = false, irq_ = false;

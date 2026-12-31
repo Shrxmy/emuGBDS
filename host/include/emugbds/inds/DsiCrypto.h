@@ -10,9 +10,15 @@ using Block = std::array<uint8_t, 16>;
 using Digest = std::array<uint8_t, 20>;
 using ConsoleId = std::array<uint8_t, 8>;
 
+struct AesKeySchedule {
+    std::array<uint32_t, 44> rk{};
+};
+
 // AES blocks use the byte order printed in FIPS-197. DSi registers instead hold
 // a little-endian 128-bit integer: reversing all 16 bytes converts between them.
 Block Reverse(const Block& block) noexcept;
+AesKeySchedule ExpandKey(const Block& key) noexcept;
+Block EncryptBlock(const AesKeySchedule& schedule, const Block& input) noexcept;
 Block EncryptBlock(const Block& key, const Block& input);
 Block DecryptBlock(const Block& key, const Block& input);
 Digest Sha1(const uint8_t* bytes, size_t size);

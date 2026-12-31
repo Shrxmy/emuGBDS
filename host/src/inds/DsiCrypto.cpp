@@ -22,6 +22,10 @@ uint8_t Multiply(uint8_t a, uint8_t b) noexcept {
 struct Substitutions {
     std::array<uint8_t, 256> forward{};
     std::array<uint8_t, 256> inverse{};
+    std::array<uint32_t, 256> te0{};
+    std::array<uint32_t, 256> te1{};
+    std::array<uint32_t, 256> te2{};
+    std::array<uint32_t, 256> te3{};
     Substitutions() {
         for (unsigned value = 0; value < 256; ++value) {
             uint8_t power = static_cast<uint8_t>(value);
@@ -39,6 +43,15 @@ struct Substitutions {
             }
             forward[value] = substituted;
             inverse[substituted] = static_cast<uint8_t>(value);
+            // FIPS-197 32-bit T-tables for fast SubBytes + ShiftRows + MixColumns.
+            const uint8_t s1 = substituted;
+            const uint8_t s2 = Multiply(s1, 2);
+            const uint8_t s3 = static_cast<uint8_t>(s2 ^ s1);
+            const uint32_t t0 = (uint32_t{s2} << 24u) | (uint32_t{s1} << 16u) | (uint32_t{s1} << 8u) | uint32_t{s3};
+            te0[value] = t0;
+            te1[value] = (t0 >> 8u) | (t0 << 24u);
+            te2[value] = (t0 >> 16u) | (t0 << 16u);
+            te3[value] = (t0 >> 24u) | (t0 << 8u);
         }
     }
 };
@@ -48,7 +61,18 @@ const Substitutions& Tables() {
     return tables;
 }
 
-std::array<uint8_t, 176> Expand(const Block& key) {
+uint32_t GetBe32(const uint8_t* p) noexcept {
+    return (uint32_t{p[0]} << 24u) | (uint32_t{p[1]} << 16u) | (uint32_t{p[2]} << 8u) | uint32_t{p[3]};
+}
+
+void PutBe32(uint8_t* p, uint32_t w) noexcept {
+    p[0] = static_cast<uint8_t>(w >> 24u);
+    p[1] = static_cast<uint8_t>(w >> 16u);
+    p[2] = static_cast<uint8_t>(w >> 8u);
+    p[3] = static_cast<uint8_t>(w);
+}
+
+std::array<uint8_t, 176> ExpandBytes(const Block& key) {
     std::array<uint8_t, 176> expanded{};
     std::copy(key.begin(), key.end(), expanded.begin());
     uint8_t rc = 1;
@@ -100,21 +124,6 @@ void MixColumns(Block& state, bool inverse) {
     }
 }
 
-Block Encrypt(const std::array<uint8_t, 176>& keys, Block state) {
-    AddKey(state, keys, 0);
-    for (int round = 1; round <= 10; ++round) {
-        for (auto& byte : state) {
-            byte = Tables().forward[byte];
-        }
-        ShiftRows(state, false);
-        if (round < 10) {
-            MixColumns(state, false);
-        }
-        AddKey(state, keys, round);
-    }
-    return state;
-}
-
 uint32_t Rol(uint32_t word, unsigned bits) noexcept {
     return (word << bits) | (word >> (32u - bits));
 }
@@ -141,12 +150,63 @@ Block Reverse(const Block& block) noexcept {
     return reversed;
 }
 
+AesKeySchedule ExpandKey(const Block& key) noexcept {
+    const auto& sbox = Tables().forward;
+    AesKeySchedule out{};
+    for (size_t i = 0; i < 4; ++i) {
+        out.rk[i] = GetBe32(key.data() + i * 4);
+    }
+    uint8_t rc = 1;
+    for (size_t i = 4; i < 44; ++i) {
+        uint32_t temp = out.rk[i - 1];
+        if ((i & 3u) == 0) {
+            temp = (uint32_t{sbox[(temp >> 16u) & 0xFFu]} << 24u) |
+                   (uint32_t{sbox[(temp >> 8u) & 0xFFu]} << 16u) |
+                   (uint32_t{sbox[temp & 0xFFu]} << 8u) |
+                   uint32_t{sbox[(temp >> 24u) & 0xFFu]};
+            temp ^= uint32_t{rc} << 24u;
+            rc = Multiply(rc, 2);
+        }
+        out.rk[i] = out.rk[i - 4] ^ temp;
+    }
+    return out;
+}
+
+Block EncryptBlock(const AesKeySchedule& schedule, const Block& input) noexcept {
+    const auto& t = Tables();
+    const auto& rk = schedule.rk;
+    uint32_t s0 = GetBe32(input.data() + 0) ^ rk[0];
+    uint32_t s1 = GetBe32(input.data() + 4) ^ rk[1];
+    uint32_t s2 = GetBe32(input.data() + 8) ^ rk[2];
+    uint32_t s3 = GetBe32(input.data() + 12) ^ rk[3];
+
+    for (size_t r = 1; r <= 9; ++r) {
+        const uint32_t t0 = t.te0[(s0 >> 24u) & 0xFFu] ^ t.te1[(s1 >> 16u) & 0xFFu] ^ t.te2[(s2 >> 8u) & 0xFFu] ^ t.te3[s3 & 0xFFu] ^ rk[r * 4 + 0];
+        const uint32_t t1 = t.te0[(s1 >> 24u) & 0xFFu] ^ t.te1[(s2 >> 16u) & 0xFFu] ^ t.te2[(s3 >> 8u) & 0xFFu] ^ t.te3[s0 & 0xFFu] ^ rk[r * 4 + 1];
+        const uint32_t t2 = t.te0[(s2 >> 24u) & 0xFFu] ^ t.te1[(s3 >> 16u) & 0xFFu] ^ t.te2[(s0 >> 8u) & 0xFFu] ^ t.te3[s1 & 0xFFu] ^ rk[r * 4 + 2];
+        const uint32_t t3 = t.te0[(s3 >> 24u) & 0xFFu] ^ t.te1[(s0 >> 16u) & 0xFFu] ^ t.te2[(s1 >> 8u) & 0xFFu] ^ t.te3[s2 & 0xFFu] ^ rk[r * 4 + 3];
+        s0 = t0; s1 = t1; s2 = t2; s3 = t3;
+    }
+
+    const auto& sb = t.forward;
+    Block out{};
+    PutBe32(out.data() + 0, ((uint32_t{sb[(s0 >> 24u) & 0xFFu]} << 24u) | (uint32_t{sb[(s1 >> 16u) & 0xFFu]} << 16u) |
+                             (uint32_t{sb[(s2 >> 8u) & 0xFFu]} << 8u) | uint32_t{sb[s3 & 0xFFu]}) ^ rk[40]);
+    PutBe32(out.data() + 4, ((uint32_t{sb[(s1 >> 24u) & 0xFFu]} << 24u) | (uint32_t{sb[(s2 >> 16u) & 0xFFu]} << 16u) |
+                             (uint32_t{sb[(s3 >> 8u) & 0xFFu]} << 8u) | uint32_t{sb[s0 & 0xFFu]}) ^ rk[41]);
+    PutBe32(out.data() + 8, ((uint32_t{sb[(s2 >> 24u) & 0xFFu]} << 24u) | (uint32_t{sb[(s3 >> 16u) & 0xFFu]} << 16u) |
+                             (uint32_t{sb[(s0 >> 8u) & 0xFFu]} << 8u) | uint32_t{sb[s1 & 0xFFu]}) ^ rk[42]);
+    PutBe32(out.data() + 12, ((uint32_t{sb[(s3 >> 24u) & 0xFFu]} << 24u) | (uint32_t{sb[(s0 >> 16u) & 0xFFu]} << 16u) |
+                              (uint32_t{sb[(s1 >> 8u) & 0xFFu]} << 8u) | uint32_t{sb[s2 & 0xFFu]}) ^ rk[43]);
+    return out;
+}
+
 Block EncryptBlock(const Block& key, const Block& input) {
-    return Encrypt(Expand(key), input);
+    return EncryptBlock(ExpandKey(key), input);
 }
 
 Block DecryptBlock(const Block& key, const Block& input) {
-    const auto keys = Expand(key);
+    const auto keys = ExpandBytes(key);
     Block state = input;
     AddKey(state, keys, 10);
     for (int round = 9; round >= 0; --round) {
@@ -171,9 +231,9 @@ void AddCounter(Block& counter, uint64_t blocks) noexcept {
 }
 
 void CryptCtr(const Block& key, Block counter, const uint8_t* input, uint8_t* output, size_t size) {
-    const auto keys = Expand(key);
+    const auto schedule = ExpandKey(key);
     for (size_t at = 0; at < size;) {
-        const Block stream = Encrypt(keys, counter);
+        const Block stream = EncryptBlock(schedule, counter);
         const size_t count = std::min<size_t>(16, size - at);
         for (size_t i = 0; i < count; ++i) {
             output[at + i] = input[at + i] ^ stream[i];
@@ -184,10 +244,10 @@ void CryptCtr(const Block& key, Block counter, const uint8_t* input, uint8_t* ou
 }
 
 void CryptCtrDsi(const Block& key, Block counter, const uint8_t* input, uint8_t* output, size_t size) {
-    const auto keys = Expand(Reverse(key));
+    const auto schedule = ExpandKey(Reverse(key));
     counter = Reverse(counter);
     for (size_t at = 0; at < size;) {
-        const Block stream = Reverse(Encrypt(keys, counter));
+        const Block stream = Reverse(EncryptBlock(schedule, counter));
         const size_t count = std::min<size_t>(16, size - at);
         for (size_t i = 0; i < count; ++i) {
             output[at + i] = input[at + i] ^ stream[i];
