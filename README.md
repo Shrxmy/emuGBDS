@@ -119,7 +119,7 @@ The built binary lands at `build\Release\emugbds.exe`. Run `--help` for CLI opti
 emuGBDS is written from scratch under a [clean-room policy](CLEAN_ROOM_POLICY.md) using public hardware docs and community test suites. Big thanks to everyone behind these projects:
 
 - **Libraries**
-  - [SDL2](https://github.com/libsdl-org/SDL): windowing, input, gamepads and audio (zlib License)
+  - [SDL3](https://github.com/libsdl-org/SDL): windowing, input, gamepads and audio (zlib License)
   - [Dear ImGui](https://github.com/ocornut/imgui): user interface and debug panels (MIT License)
 - **Hardware documentation**
   - [GBATEK](https://problemkaputt.de/gbatek.htm) by Martin Korth (nocash): GBA and Nintendo DS hardware reference
@@ -134,6 +134,6 @@ Full third-party license details live in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NO
 
 ## License
 
-emuGBDS is [MIT licensed](LICENSE). SDL2 and Dear ImGui keep their [original licenses](THIRD_PARTY_NOTICES.md).
+emuGBDS is licensed under the [GNU General Public License v3.0](LICENSE). SDL3 and Dear ImGui keep their [original licenses](THIRD_PARTY_NOTICES.md).
 
 Game Boy, Game Boy Color, Game Boy Advance, Nintendo DS and all featured games are trademarks of Nintendo Co., Ltd. and their respective owners. emuGBDS is an independent project and is not affiliated with or endorsed by Nintendo.

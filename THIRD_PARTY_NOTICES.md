@@ -4,7 +4,7 @@ This repository contains third-party source trees. Their original licenses and n
 
 ## Repository License Scope
 
-- The top-level `LICENSE` (MIT) applies to project-owned code.
+- The top-level `LICENSE` (GNU GPLv3) applies to project-owned code.
 - Third-party source trees listed below remain under their own licenses.
 - Distributing combined builds must satisfy all applicable licenses.
 
@@ -24,7 +24,7 @@ This repository contains third-party source trees. Their original licenses and n
 
 Project-owned code currently lives primarily under `host/` and top-level project configuration files.
 
-Project-owned code is licensed under the MIT License (see `LICENSE`).
+Project-owned code is licensed under the GNU General Public License v3.0 (see `LICENSE`).
 The project also follows the original-first clean-room policy documented in `CLEAN_ROOM_POLICY.md`.
 
 ## When Adding New Third-Party Code

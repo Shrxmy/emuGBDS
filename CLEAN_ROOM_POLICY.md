@@ -8,7 +8,7 @@ This document defines how to avoid accidental code-copy contamination.
 
 - Applies to all code under `host/` and any newly created project-owned directories.
 - Does not change the original licenses of vendored third-party trees (`sdl/`, `host/third_party/`).
-- Project-owned code licensing is documented in the top-level `LICENSE` (MIT).
+- Project-owned code licensing is documented in the top-level `LICENSE` (GNU GPLv3).
 
 ## Core Rule
 
