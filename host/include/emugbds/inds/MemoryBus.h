@@ -7,6 +7,7 @@
 #include "emugbds/core/RomImage.h"
 #include "emugbds/inds/Cp15.h"
 #include "emugbds/inds/DsiNand.h"
+#include "emugbds/inds/DsiSdCard.h"
 #include "emugbds/inds/ConsoleModel.h"
 #include "emugbds/inds/Engine2d.h"
 #include "emugbds/inds/Gpu3d.h"
@@ -80,6 +81,8 @@ public:
 
     bool LoadBios7(const std::filesystem::path& bios_path, std::string& error);
     bool LoadBios9(const std::filesystem::path& bios_path, std::string& error);
+    bool ConfigureDsiSd(bool enabled, const std::filesystem::path& path, std::string& error);
+    DsiSdCard* dsi_sd() noexcept { return dsi_ ? &dsi_->sd : nullptr; }
     bool LoadDsiNand(const std::filesystem::path& path, std::string& error);
     DsiNand* dsi_nand() noexcept { return dsi_ ? &dsi_->nand : nullptr; }
     const DsiNand* dsi_nand() const noexcept { return dsi_ ? &dsi_->nand : nullptr; }
@@ -267,6 +270,7 @@ private:
     uint32_t main_ram_mask_ = kMainRamSize - 1u;
     struct DsiMemory {
         DsiNand nand;
+        DsiSdCard sd;
         std::vector<uint8_t> wram = std::vector<uint8_t>(0xC0000u, 0u);
         std::array<uint32_t, 5> slots{};
         std::array<std::array<uint32_t, 3>, 2> windows{};

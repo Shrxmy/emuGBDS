@@ -393,6 +393,14 @@ void MemoryBus::RefreshWramPages() {
     ++arm7_fast_.revision;
 }
 
+bool MemoryBus::ConfigureDsiSd(bool enabled, const std::filesystem::path& path, std::string& error) {
+    error.clear();
+    if (!dsi_) { error = "SD card requires DSi mode"; return false; }
+    if (!enabled) { dsi_->sd.Close(); return true; }
+    if (path.empty()) { dsi_->sd.Create(); return true; }
+    return dsi_->sd.Open(path, error);
+}
+
 bool MemoryBus::LoadDsiNand(const std::filesystem::path& path, std::string& error) {
     if (!dsi_) { error = "NAND requires DSi mode"; return false; }
     return dsi_->nand.Open(path, error);
@@ -791,6 +799,8 @@ void MemoryBus::SyncState(core::StateStream& s) {
         s.Value(dsi_->rom);
         s.Value(dsi_->wram_enabled);
         dsi_->nand.SyncState(s);
+        if (s.version() >= core::StateStream::kDsiSdVersion) dsi_->sd.SyncState(s);
+        // Older states carry no SD sectors; retain the configured card and its image attachment.
         s.Value(main_ram_mask_);
         s.Require(main_ram_mask_ == kMainRamSize - 1u || main_ram_mask_ == kDsiMainRamSize - 1u);
         if (s.version() >= core::StateStream::kDsiArbitrationVersion) {

@@ -279,6 +279,8 @@ void App::Boot(const runtime::BootConfig& config, const std::vector<std::string>
     std::string error;
     runtime::BootConfig boot = config;
     boot.local_wireless = settings_.local_wireless;
+    boot.dsi_sd_card = boot.dsi_sd_card && (!options_.boot.dsi_sd_image.empty() || settings_.dsi_sd_card);
+    if (boot.dsi_sd_image.empty()) boot.dsi_sd_image = settings_.dsi_sd_image;
     session_ = Session::Start(boot, error, keep);
     keep = {};
     const auto& rom = config.gb_rom_path ? config.gb_rom_path : config.nds_rom_path ? config.nds_rom_path : config.gba_rom_path ? config.gba_rom_path : config.slot2_rom_path;

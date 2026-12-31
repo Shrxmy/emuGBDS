@@ -51,6 +51,8 @@ bool InHouseDsCoreAdapter::Configure(const core::BootRequest& request, std::stri
     ds_boot_mode_ = request.ds_boot_mode;
     ds_menu_ = request.ds_menu;
     dsi_mode_ = request.dsi_mode;
+    dsi_sd_card_ = request.dsi_sd_card;
+    dsi_sd_image_ = request.dsi_sd_image;
     dsi_menu_ = request.dsi_menu;
     local_wireless_ = request.local_wireless;
     save_in_memory_ = request.save_in_memory;
@@ -94,6 +96,7 @@ bool InHouseDsCoreAdapter::Initialize(std::string& error) {
     if (dsi_mode_ && dsi_nand_path_.has_value() && !core_->LoadDsiNand(*dsi_nand_path_, error)) {
         return false;
     }
+    if (dsi_mode_ && !core_->ConfigureDsiSd(dsi_sd_card_, std::filesystem::u8path(dsi_sd_image_), error)) return false;
     if (!dsi_mode_ && !core_->Initialize(error)) {
         return false;
     }

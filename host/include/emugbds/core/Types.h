@@ -40,6 +40,8 @@ struct BootRequest {
     std::optional<std::filesystem::path> dsi_bios9_path;
     std::optional<std::filesystem::path> dsi_firmware_path;
     std::optional<std::filesystem::path> dsi_nand_path;
+    bool dsi_sd_card = true;
+    std::string dsi_sd_image;
     DsBootMode ds_boot_mode = DsBootMode::Auto;
     // Start the DS menu even with a Slot-1 card; the firmware then boots whichever cartridge is picked.
     bool ds_menu = false;

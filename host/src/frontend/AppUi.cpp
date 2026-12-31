@@ -56,6 +56,10 @@ void App::DrawUi() {
 void App::ApplyPickedFile(Browse kind, const std::filesystem::path& chosen) {
     if (kind == Browse::Rom) {
         OpenRom(chosen);
+    } else if (kind == Browse::DsiSd) {
+        settings_.dsi_sd_image = chosen.u8string();
+        CopyToBuffer(settings_.dsi_sd_image, sd_path_edit_.data(), sd_path_edit_.size());
+        SaveSettings();
     } else if (kind == Browse::Slot1 || kind == Browse::Slot2) {
         if (chosen.has_parent_path()) {
             settings_.last_directory = chosen.parent_path().u8string();

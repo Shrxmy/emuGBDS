@@ -316,6 +316,162 @@ void TestWarmbootParameters(TestContext& t) {
     t.Expect(BptwlRead(cpu, 0x70) == 0, "cold reset clears warmboot flag");
 }
 
+void TestVirtualSd(TestContext& t) {
+    MemoryBus bus(ConsoleModel::Dsi); auto& cpu = bus.arm7(); std::string error;
+    auto command = [&](unsigned cmd, uint32_t arg = 0) {
+        cpu.Write32(0x0400481C, 0); cpu.Write32(0x04004804, arg);
+        cpu.Write16(0x04004800, static_cast<uint16_t>(cmd)); return cpu.Read32(0x0400480C);
+    };
+    auto status = [&] { return cpu.Read32(0x0400481C); };
+    auto read = [&](uint32_t sector) {
+        command(17, sector); DsiSdCard::Sector bytes{};
+        for (unsigned i = 0; i < 256; ++i) {
+            const uint16_t v = cpu.Read16(0x04004830);
+            bytes[2 * i] = static_cast<uint8_t>(v); bytes[2 * i + 1] = static_cast<uint8_t>(v >> 8);
+        }
+        return bytes;
+    };
+    auto word = [](const DsiSdCard::Sector& b, unsigned at) {
+        return uint32_t(b[at]) | (uint32_t(b[at + 1]) << 8) | (uint32_t(b[at + 2]) << 16) | (uint32_t(b[at + 3]) << 24);
+    };
+    t.Expect((status() & 0xB8) == 0xB0, "built-in SD inserted, writable and insertion event pending");
+    cpu.Write32(0x0400481C, ~0x10u);
+    t.Expect((status() & 0xB8) == 0xA0, "insertion event acknowledges without clearing physical card detection");
+    command(0); t.Expect(status() & 1, "SD CMD0 resets and completes");
+    t.Expect(command(0x408, 0x1AA) == 0x1AA && !(status() & (1u << 22)), "SD2 CMD8 echoes voltage/check pattern");
+    t.Expect(command(55) & 0x20, "SD CMD55 sets APP_CMD response bit");
+    t.Expect(command(41, 0x40FF8000) == 0xC0FF8000, "ACMD41 reports ready SDHC OCR and CCS");
+    command(2); t.Expect(cpu.Read32(0x04004818) != 0, "SD CMD2 returns synthetic CID");
+    t.Expect((command(3) >> 16) == 1, "SD CMD3 assigns RCA independently from MMC");
+    command(9, 0x10000);
+    std::array<uint8_t, 16> csd{};
+    for (unsigned i = 1; i < 16; ++i) csd[i] = cpu.Read8(0x0400480B + i);
+    auto bits = [&](unsigned low, unsigned width) {
+        uint32_t v = 0; for (unsigned i = 0; i < width; ++i) v |= uint32_t((csd[(low + i) / 8] >> ((low + i) & 7)) & 1) << i;
+        return v;
+    };
+    t.Expect(bits(126, 2) == 1 && (bits(48, 22) + 1) * 1024 == 131072 && bits(80, 4) == 9,
+        "SDHC CSD v2 describes exact 64 MiB capacity and 512-byte blocks");
+    t.Expect((command(7, 0x10000) & 0x1F00) == 0x900, "SD CMD7 enters transfer state");
+    cpu.Write16(0x04004826, 8); command(55, 0x10000); command(51);
+    t.Expect(cpu.Read16(0x04004830) == 0x0502, "SCR is SD2 with 1-bit and 4-bit support in wire order");
+    for (unsigned i = 0; i < 3; ++i) cpu.Read16(0x04004830);
+    t.Expect(status() & 4, "SCR transfer completes after exactly eight bytes");
+    command(55, 0x10000); t.Expect(!(command(6, 2) & (1u << 22)), "ACMD6 selects 4-bit bus");
+    t.Expect(!(command(0x40 | 6, 2) & (1u << 22)), "TMIO ACMD command type supplies automatic APP_CMD prefix");
+    command(0x40 | 13);
+    t.Expect(cpu.Read16(0x04004830) == 0x80, "ACMD13 SD Status reports the negotiated 4-bit bus");
+    for (unsigned i = 1; i < 32; ++i) cpu.Read16(0x04004830);
+    t.Expect(status() & 4, "ACMD13 data phase completes after 64 bytes");
+    command(55, 0x10000); t.Expect(!(command(42, 0) & (1u << 22)), "ACMD42 disconnects card detect pull-up");
+    t.Expect(!(command(16, 512) & (1u << 29)) && (command(16, 1024) & (1u << 29)), "SDHC accepts only fixed block length");
+    cpu.Write16(0x04004826, 512);
+    const auto mbr = read(0); const uint32_t start = word(mbr, 454), total = word(mbr, 458);
+    t.Expect(mbr[510] == 0x55 && mbr[511] == 0xAA && mbr[450] == 0x0C && start + total == 131072,
+        "virtual SD has in-range FAT32 LBA partition and valid MBR signature");
+    const auto bpb = read(start); const uint32_t fat = word(bpb, 36), reserved = bpb[14] | (bpb[15] << 8);
+    const uint32_t clusters = (total - reserved - bpb[16] * fat) / bpb[13];
+    t.Expect(bpb[11] == 0 && bpb[12] == 2 && bpb[13] == 1 && bpb[16] == 2 && word(bpb, 32) == total &&
+        word(bpb, 44) == 2 && clusters >= 65525 && fat * 128 >= clusters + 2 && bpb[510] == 0x55 && bpb[511] == 0xAA,
+        "FAT32 BPB geometry, cluster classification and FAT capacity are consistent");
+    t.Expect(read(start + 6) == bpb, "FAT32 backup boot sector matches");
+    const auto info = read(start + 1);
+    t.Expect(word(info, 0) == 0x41615252 && word(info, 484) == 0x61417272 && word(info, 488) == clusters - 1 &&
+        word(info, 492) == 3 && word(info, 508) == 0xAA550000 && read(start + 7) == info, "FAT32 FSInfo and backup have valid signatures/free space");
+    const auto table = read(start + reserved);
+    t.Expect(word(table, 0) == 0x0FFFFFF8 && word(table, 4) == 0xFFFFFFFF && word(table, 8) == 0x0FFFFFFF &&
+        read(start + reserved + fat) == table, "both FATs mark reserved entries and root end-of-chain");
+    t.Expect(read(start + reserved + 2 * fat) == DsiSdCard::Sector{}, "root directory starts empty and terminates immediately");
+    command(24, 10000);
+    for (unsigned i = 0; i < 256; ++i) cpu.Write16(0x04004830, 0xA531);
+    auto data = read(10000);
+    t.Expect(data[0] == 0x31 && data[511] == 0xA5 && (status() & 4), "SD single block write/read uses sector addressing");
+    cpu.Write16(0x04004808, 0x100); cpu.Write16(0x0400480A, 2);
+    cpu.Write16(0x040048D8, 2); cpu.Write16(0x04004900, 2);
+    command(25, 10001);
+    for (unsigned i = 0; i < 256; ++i) cpu.Write32(0x0400490C, i < 128 ? 0x12345678 : 0xABCDEF01);
+    command(18, 10001); bool matches = true;
+    for (unsigned i = 0; i < 256; ++i) matches &= cpu.Read32(0x0400490C) == (i < 128 ? 0x12345678u : 0xABCDEF01u);
+    t.Expect(matches && (status() & 4), "SD multi-block DATA32 read/write completes with auto stop");
+    command(18, 10000); const uint32_t first = cpu.Read32(0x0400490C);
+    auto writer = core::StateStream::Writer(); bus.SyncState(writer);
+    cpu.Read32(0x0400490C); data.fill(0); bus.dsi_sd()->WriteSectors(10000, 1, data.data());
+    auto reader = core::StateStream::Reader(writer.data()); bus.SyncState(reader);
+    t.Expect(reader.ok() && reader.at_end() && cpu.Read32(0x0400490C) == first &&
+        bus.dsi_sd()->ReadSectors(10000, 1, data.data()) && data[0] == 0x31,
+        "state restores SD overlay, transfer destination and partially consumed FIFO");
+    command(12); t.Expect((status() & 4) && (command(13) & 0x1F00) == 0x900, "CMD12 stops active transfer and CMD13 reports ready");
+    command(17, 131072); t.Expect(status() & (1u << 19), "SD rejects out-of-range transfer");
+    command(17, 0xFFFFFFFF); t.Expect(status() & (1u << 19), "SD rejects overflowing block address");
+    const auto path = MakeTempRoot() / "dsi" / "sd-isolation.bin";
+    std::vector<uint8_t> nand(4096, 0x69); WriteFile(path, nand);
+    t.Expect(bus.LoadDsiNand(path, error), "SD isolation test mounts independent NAND");
+    cpu.Write16(0x04004802, 1);
+    t.Expect((status() & 0xA0) == 0xA0, "physical SD insertion and write-protect switches remain visible when NAND is selected");
+    command(0); command(1, 0x40000000); command(3, 0x20000); command(7, 0x20000);
+    command(24, 1); for (unsigned i = 0; i < 128; ++i) cpu.Write32(0x0400490C, 0xFACEB00C);
+    command(17, 1); t.Expect(cpu.Read32(0x0400490C) == 0xFACEB00C, "port1 NAND write/read remains functional after SD initialization");
+    command(12); cpu.Write16(0x04004802, 0);
+    t.Expect((command(13) & 0x1F00) == 0x900, "SD state survives independent NAND reset and RCA assignment");
+    command(17, 1); t.Expect(cpu.Read32(0x0400490C) == 0, "NAND writes do not alter external SD"); command(12);
+    command(17, 10000); t.Expect(cpu.Read32(0x0400490C) == first, "SD contents survive NAND commands"); command(12);
+    cpu.Write16(0x04004802, 1); command(17, 1);
+    t.Expect(cpu.Read32(0x0400490C) == 0xFACEB00C, "SD reads do not change NAND overlay"); command(12);
+    cpu.Write16(0x04004802, 0); command(25, 10010);
+    for (unsigned i = 0; i < 4; ++i) cpu.Write32(0x0400490C, 0x7351A6C2);
+    cpu.Write16(0x04004802, 1);
+    for (unsigned i = 4; i < 256; ++i) cpu.Write32(0x0400490C, 0x7351A6C2);
+    t.Expect((command(13) & 0x1F00) == 0x900 && bus.dsi_sd()->ReadSectors(10011, 1, data.data()) &&
+        data[0] == 0xC2 && data[511] == 0x73, "active SD multi-block write keeps its destination and card state when the port mux changes");
+    cpu.Write16(0x04004802, 0);
+    t.Expect(bus.ConfigureDsiSd(false, {}, error) && (status() & 0xA8) == 8, "disabling SD clears inserted/writable physical status");
+    command(8, 0x1AA); t.Expect(status() & (1u << 22), "disabled SD returns response timeout");
+    t.Expect(bus.ConfigureDsiSd(true, {}, error) && (status() & 0xB0) == 0xB0, "empty path recreates built-in card");
+}
+
+void TestOldSdState(TestContext& t) {
+    DsiSdMmc controller; DsiSdCard sd; controller.AttachSd(&sd); controller.Reset();
+    const auto path = MakeTempRoot() / "dsi" / "sd-old-nand.bin";
+    WriteFile(path, std::vector<uint8_t>(512, 0)); DsiNand nand; std::string open_error;
+    nand.Open(path, open_error); controller.AttachNand(&nand); controller.PrepareDirectBoot();
+    auto sync = [&](core::StateStream& stream) { controller.SyncState(stream); };
+    std::vector<uint8_t> old; core::StateStream::Save(sync, old);
+    // Version 17 ended the controller section at sectors_read_, with no external-port fields.
+    old.erase(old.end() - 21, old.end() - 8); WriteLe32(old, 4, 17);
+    uint64_t checksum = 0xCBF29CE484222325ull;
+    for (size_t i = 0; i < old.size() - 8; ++i) checksum = (checksum ^ old[i]) * 0x100000001B3ull;
+    for (unsigned i = 0; i < 8; ++i) old[old.size() - 8 + i] = static_cast<uint8_t>(checksum >> (8 * i));
+    std::string error;
+    t.Expect(core::StateStream::Load(sync, old, error), "version17 controller state loads with default external-port protocol state");
+    controller.WriteWord(4, 0, ~0u, nullptr); controller.WriteWord(0, 13, 0xFFFF, &nand);
+    t.Expect((controller.ReadWord(0xC, ~0u) & 0x1F00) == 0x900, "older state retains selected eMMC transfer state");
+    controller.WriteWord(0, 0, 0xFFFF0000, nullptr); // select SD using the upper halfword of SD_PORT_SEL
+    controller.WriteWord(4, 0x1AA, ~0u, nullptr); controller.WriteWord(0, 8, 0xFFFF, nullptr);
+    t.Expect(controller.ReadWord(0xC, ~0u) == 0x1AA, "external SD initializes after loading an older controller state");
+}
+
+void TestSdImage(TestContext& t) {
+    const auto path = MakeTempRoot() / "dsi" / "sd-image.img";
+    std::vector<uint8_t> image(1024 * 1024, 0x37); WriteFile(path, image);
+    DsiSdCard sd; std::string error; DsiSdCard::Sector b{};
+    t.Expect(sd.Open(path, error) && sd.sector_count() == 2048 && sd.ReadSectors(3, 1, b.data()) && b[0] == 0x37,
+        "custom SD image opens read-only with exact capacity");
+    b.fill(0x95); sd.WriteSectors(3, 1, b.data());
+    auto writer = core::StateStream::Writer(); sd.SyncState(writer);
+    b.fill(0); sd.WriteSectors(3, 1, b.data());
+    auto reader = core::StateStream::Reader(writer.data()); sd.SyncState(reader);
+    t.Expect(reader.ok() && sd.ReadSectors(3, 1, b.data()) && b[0] == 0x95, "custom SD overlay survives state round trip");
+    t.Expect(!sd.ReadSectors(2047, 2, b.data()) && !sd.WriteSectors(0xFFFFFFFF, 2, b.data()), "SD backend rejects overflowing ranges");
+    sd.Close();
+    std::ifstream in(path, std::ios::binary); const std::vector<uint8_t> after{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+    t.Expect(after == image, "custom SD backing image remains byte-for-byte unchanged"); in.close();
+    image[800000] ^= 1; WriteFile(path, image); sd.Open(path, error);
+    auto mismatch = core::StateStream::Reader(writer.data()); sd.SyncState(mismatch);
+    t.Expect(!mismatch.ok(), "state refuses a different base image even with matching size and first sector");
+    sd.Close(); WriteFile(path, {1, 2, 3});
+    t.Expect(!sd.Open(path, error) && !error.empty() && sd.sector_count() == 0, "SD rejects image sizes not representable by SDHC CSD");
+}
+
 void TestSdMmc(TestContext& t) {
     const auto path = MakeTempRoot() / "dsi" / "mmc.bin";
     std::vector<uint8_t> file(8 * 512 + 64);
@@ -333,7 +489,7 @@ void TestSdMmc(TestContext& t) {
         return cpu.Read32(0x0400480C);
     };
     command(1);
-    t.Expect(cpu.Read32(0x0400481C) & (1u << 22), "uninserted port0 returns command timeout");
+    t.Expect(cpu.Read32(0x0400480C) & (1u << 22), "SD port0 rejects MMC CMD1");
     cpu.Write16(0x04004802, 0x401); cpu.Write32(0x04004820, 0);
     command(0);
     command(0x408, 0x1AA);
@@ -1350,7 +1506,10 @@ void TestDsiTouchscreen(TestContext& t) {
 } // namespace
 
 std::vector<NamedTest> DsiTests() {
-    return {{"DSi AES known answers and byte ordering", TestAes},
+    return {{"DSi virtual SDHC protocol, FAT32, isolation and state", TestVirtualSd},
+        {"DSi external SD version17 state compatibility", TestOldSdState},
+        {"DSi custom SD image safety and state identity", TestSdImage},
+        {"DSi AES known answers and byte ordering", TestAes},
         {"DSi AES hardware FIFO, CCM, keyslots and NDMA", TestAesHardware},
         {"DSi I2C BPTWL and camera probes", TestI2c},
         {"DSi Atheros SDIO BMI HTC WMI and interrupt routing", TestWifiSdio},

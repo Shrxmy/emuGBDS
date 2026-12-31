@@ -4,6 +4,7 @@
 namespace emugbds::core { class StateStream; }
 namespace emugbds::inds {
 class DsiNand;
+class DsiSdCard;
 class DsiWifiSdio;
 class DsiSdMmc {
 public:
@@ -12,6 +13,7 @@ public:
     // Executable direct boot inherits an already selected eMMC in transfer state.
     void PrepareDirectBoot();
     void AttachNand(DsiNand* nand) noexcept { nand_ = nand; }
+    void AttachSd(DsiSdCard* sd) noexcept { sd_ = sd; }
     void AttachWifi(DsiWifiSdio* wifi) noexcept { wifi_ = wifi; }
     uint32_t ReadWord(uint32_t offset, uint32_t mask);
     void WriteWord(uint32_t offset, uint32_t value, uint32_t mask, DsiNand* nand);
@@ -28,6 +30,9 @@ private:
     void UpdateIrq();
     void Command(DsiNand* nand);
     void SdioCommand();
+    void SdCommand();
+    bool ReadSector();
+    bool WriteSector();
     void Response(uint32_t response);
     void LongResponse(const std::array<uint8_t, 16>& response);
     void BeginData(DsiNand* nand, bool write, uint32_t count, bool memory = true);
@@ -44,6 +49,9 @@ private:
     bool irq_ = false, irq_line_ = false, read_ready_ = false, write_ready_ = false;
     bool sdio_transfer_ = false, sdio_inc_ = false, card_irq_ = false, card_irq_line_ = false;
     uint32_t sdio_func_ = 0, sdio_addr_ = 0;
+    uint32_t other_state_ = 0, other_rca_ = 0;
+    bool other_app_ = false, other_addressing_ = false, transfer_sd_ = false, card_present_ = false, sd_wide_ = false;
+    DsiSdCard* sd_ = nullptr;
     uint64_t sectors_read_ = 0;
     DsiNand* nand_ = nullptr; // Attachment, never serialized; the bus owns the read-only image.
     DsiWifiSdio* wifi_ = nullptr; // Attachment, never serialized; Io owns the Wi-Fi card.

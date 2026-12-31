@@ -89,6 +89,8 @@ struct Settings {
     std::string dsi_bios9;
     std::string dsi_firmware;
     std::string dsi_nand;
+    bool dsi_sd_card = true;
+    std::string dsi_sd_image;
     std::string last_directory;
     std::string last_bios_directory;
     std::vector<std::string> recent_roms; // most recent first

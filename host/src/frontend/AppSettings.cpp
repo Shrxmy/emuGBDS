@@ -388,6 +388,26 @@ void App::DrawDsPage() {
     }
     ImGui::TextWrapped("Uses your DSi BIOS, firmware and NAND from Settings > BIOS files when available. "
                        "Your original NAND image is opened read-only and never modified.");
+    ImGui::SeparatorText("DSi SD card");
+    if (ImGui::Checkbox("Enable virtual DSi SD card", &settings_.dsi_sd_card)) {
+        SaveSettings();
+        ShowStatus("Takes effect when the game is restarted");
+    }
+    ImGui::BeginDisabled(!settings_.dsi_sd_card);
+    if (!sd_path_editing_) CopyToBuffer(settings_.dsi_sd_image, sd_path_edit_.data(), sd_path_edit_.size());
+    ImGui::SetNextItemWidth(-Px(90.0f));
+    ImGui::InputTextWithHint("##dsi_sd_image", "Optional SD image (.img / .bin)", sd_path_edit_.data(), sd_path_edit_.size());
+    sd_path_editing_ = ImGui::IsItemActive();
+    if (ImGui::IsItemDeactivatedAfterEdit()) {
+        settings_.dsi_sd_image = sd_path_edit_.data(); SaveSettings();
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Browse...##dsi_sd")) {
+        OpenFilePicker(Browse::DsiSd, "DSi SD card image", std::filesystem::u8path(settings_.dsi_sd_image).parent_path(),
+            {{"SD card images", "*.img;*.bin"}, {"All files", "*.*"}}, {".img", ".bin"});
+    }
+    ImGui::TextWrapped("Leave empty for a temporary 64 MiB FAT32 card. SD writes stay in memory and save states; the image file is never changed. Changes apply on restart.");
+    ImGui::EndDisabled();
     ImGui::SeparatorText("Save chip");
     const std::optional<std::filesystem::path> save = DsSavePath();
     if (!save.has_value()) {

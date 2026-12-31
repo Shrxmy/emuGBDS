@@ -67,6 +67,8 @@ private:
     core::DsBootMode ds_boot_mode_ = core::DsBootMode::Auto;
     bool ds_menu_ = false;
     bool dsi_mode_ = false;
+    bool dsi_sd_card_ = true;
+    std::string dsi_sd_image_;
     bool dsi_menu_ = false;
     bool local_wireless_ = false;
     bool save_in_memory_ = false;

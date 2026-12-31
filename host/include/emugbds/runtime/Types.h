@@ -42,6 +42,8 @@ struct BootConfig {
     std::optional<std::filesystem::path> dsi_bios9_path;
     std::optional<std::filesystem::path> dsi_firmware_path;
     std::optional<std::filesystem::path> dsi_nand_path;
+    bool dsi_sd_card = true;
+    std::string dsi_sd_image;
     core::DsBootMode ds_boot_mode = core::DsBootMode::Auto;
     bool ds_menu = false; // see core::BootRequest::ds_menu
     bool dsi_mode = false; // see core::BootRequest::dsi_mode

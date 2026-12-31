@@ -441,6 +441,7 @@ void Io::Reset(bool warm) {
             dsi_->i2c = power;
             dsi_->i2c.Reset(true);
         }
+        dsi_->sdmmc.AttachSd(memory_.dsi_sd());
         dsi_->sdmmc.Reset();
         dsi_->sdio.Reset();
         dsi_->wifi_sdio.Reset();
@@ -455,6 +456,7 @@ void Io::Reset(bool warm) {
         }
         dsi_->sdio.AttachWifi(&dsi_->wifi_sdio);
         dsi_->sdmmc.AttachNand(memory_.dsi_nand());
+        dsi_->sdmmc.AttachSd(memory_.dsi_sd());
         dsi_->scfg[0][1] = 0x84u;
         dsi_->scfg[1][1] = 0x180u;
         dsi_->scfg[0][2] = 0x8307F100u;
@@ -1272,6 +1274,7 @@ void Io::SyncState(core::StateStream& s) {
         spi_.SyncDsiState(s);
         if (s.loading()) {
             dsi_->sdmmc.AttachNand(memory_.dsi_nand());
+            dsi_->sdmmc.AttachSd(memory_.dsi_sd());
             dsi_->sdio.AttachWifi(&dsi_->wifi_sdio);
         }
         if (s.loading()) {

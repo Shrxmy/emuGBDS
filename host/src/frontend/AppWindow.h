@@ -144,7 +144,7 @@ public: // the tests look at and set everything
 #else
 private:
 #endif
-    enum class Browse { Rom, GbaBios, Bios7, Bios9, Firmware, GbBoot, GbcBoot, DsiBios7, DsiBios9, DsiFirmware, DsiNand, Slot1, Slot2 };
+    enum class Browse { Rom, GbaBios, Bios7, Bios9, Firmware, GbBoot, GbcBoot, DsiBios7, DsiBios9, DsiFirmware, DsiNand, Slot1, Slot2, DsiSd };
     enum class Page { General, Video, Sound, Controls, Saves, Ds, Bios, Game }; // of the Settings window
     enum class SlotAction { Overwrite, Rename, Delete, LoadLegacy };                 // that a dialog asks about
     enum class ErrorAction { None, BiosSettings, SaveBackups };           // a button besides OK
@@ -437,6 +437,8 @@ private:
     std::array<SDL_Scancode, Settings::kButtonCount> bindings_{};
     std::array<Chord, kHotkeyCount> hotkeys_{};
     FileBrowser browser_;
+    std::array<char, 1024> sd_path_edit_{};
+    bool sd_path_editing_ = false;
     Browse browse_ = Browse::Rom;
     std::array<std::optional<std::filesystem::path>, 2> carts_{}; // Slot-1 (DS) and Slot-2 (GBA), for the next start
     std::array<CartView, 2> cart_views_{};

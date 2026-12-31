@@ -495,6 +495,9 @@ void TestFrontendSettings(TestContext& t) {
     settings.dsi_bios9 = "D:/dsi/biosdsi9.bin";
     settings.dsi_firmware = "D:/dsi/dsifirmware.bin";
     settings.dsi_nand = "D:/dsi/dsinand.bin";
+    t.Expect(Settings{}.dsi_sd_card && Settings{}.dsi_sd_image.empty(), "DSi SD defaults to an in-memory card");
+    settings.dsi_sd_card = false;
+    settings.dsi_sd_image = "D:/dsi/my card.img";
     t.Expect(!Settings{}.prefer_dsi_mode, "DSi mode defaults to off so DS stays the default");
     settings.prefer_dsi_mode = true;
     settings.last_directory = "D:/roms";
@@ -548,6 +551,7 @@ void TestFrontendSettings(TestContext& t) {
     t.Expect(reloaded.gba_bios == settings.gba_bios && reloaded.nds_firmware == "fw.bin" &&
         reloaded.dsi_bios7 == settings.dsi_bios7 && reloaded.dsi_bios9 == settings.dsi_bios9 &&
         reloaded.dsi_firmware == settings.dsi_firmware && reloaded.dsi_nand == settings.dsi_nand &&
+        !reloaded.dsi_sd_card && reloaded.dsi_sd_image == settings.dsi_sd_image &&
         reloaded.prefer_dsi_mode &&
         reloaded.nds_bios7.empty() && reloaded.last_directory == "D:/roms" &&
         reloaded.recent_roms == settings.recent_roms && reloaded.ds_scale == 4 &&

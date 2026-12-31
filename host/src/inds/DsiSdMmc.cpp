@@ -1,5 +1,6 @@
 #include "emugbds/inds/DsiSdMmc.h"
 #include "emugbds/inds/DsiNand.h"
+#include "emugbds/inds/DsiSdCard.h"
 #include "emugbds/inds/DsiWifiSdio.h"
 #include "emugbds/core/StateStream.h"
 #include <algorithm>
@@ -39,21 +40,36 @@ void DsiSdMmc::Reset() {
     sdio_transfer_ = sdio_inc_ = card_irq_ = card_irq_line_ = false;
     sdio_func_ = sdio_addr_ = 0;
     sectors_read_ = 0;
+    other_state_ = other_rca_ = 0;
+    other_app_ = other_addressing_ = transfer_sd_ = sd_wide_ = false;
+    card_present_ = !wifi_ && sd_ && sd_->sector_count();
+    if (card_present_) flags_ |= 1u << 4;
     ext_csd_[192] = 3; // MMC 4.3, 26 MHz, ordinary user area.
     ext_csd_[194] = 2; ext_csd_[196] = 1;
 }
 bool DsiSdMmc::Data32() const noexcept { return (regs_[0xD8 / 2] & regs_[0x100 / 2] & 2) != 0; }
 void DsiSdMmc::PrepareDirectBoot() {
+    if (!(regs_[1] & 1)) {
+        std::swap(card_state_, other_state_); std::swap(rca_, other_rca_);
+        std::swap(app_, other_app_); std::swap(sector_addressing_, other_addressing_);
+    }
     rca_ = 1; card_state_ = 4;
     regs_[2 / 2] = 0x201; // internal eMMC port
     regs_[0x24 / 2] = 0x100;
     regs_[0x28 / 2] = 0x40E0;
 }
 uint32_t DsiSdMmc::Status() const noexcept {
-    return flags_ | 0x20800400u;
+    // Slot switches are physical inputs even while the command mux selects eMMC.
+    const uint32_t detect = !wifi_ && sd_ && sd_->sector_count() ? 0xA0u : 0;
+    return flags_ | 0x20800400u | detect;
 }
 uint32_t DsiSdMmc::CardStatus() const noexcept { return 0x100u | (card_state_ << 9); }
 void DsiSdMmc::RefreshCardIrq() noexcept {
+    const bool present = !wifi_ && sd_ && sd_->sector_count();
+    if (present != card_present_) {
+        flags_ |= present ? (1u << 4) : (1u << 3);
+        card_present_ = present;
+    }
     if (wifi_) {
         const bool pending = wifi_->IrqPending();
         if (pending && !card_irq_line_) card_irq_ = true; // raw DATA1 pin (IF2.11)
@@ -105,13 +121,15 @@ void DsiSdMmc::BeginData(DsiNand* nand, bool write, uint32_t count, bool memory)
     length_ = std::min<uint32_t>(512, regs_[0x26 / 2]);
     if (!length_) { Fail(1u << 19); return; }
     if (memory) {
+        transfer_sd_ = !(regs_[1] & 1);
+        const uint32_t capacity = transfer_sd_ ? (sd_ ? sd_->sector_count() : 0) : (nand ? nand->sector_count() : 0);
         // The current NAND backend exposes ordinary 512-byte sectors only.
         if (length_ != 512) { Fail(1u << 19); return; }
-        if (!nand || sector_ >= nand->sector_count() || (count && count > nand->sector_count() - sector_)) {
+        if (!capacity || sector_ >= capacity || (count && count > capacity - sector_)) {
             Fail(1u << 19); return;
         }
         if (!write) {
-            if (!nand->ReadSectors(sector_, 1, fifo_.data())) { Fail(1u << 19); return; }
+            if (!ReadSector()) { Fail(1u << 19); return; }
             ++sectors_read_;
         }
     }
@@ -149,7 +167,7 @@ void DsiSdMmc::NextBlock() {
             if (!wifi_) { Fail(1u << 19); return; }
             wifi_->WriteBlock(sdio_func_, sdio_addr_, sdio_inc_, fifo_.data(), length_);
             if (sdio_inc_) sdio_addr_ += length_;
-        } else if (memory_ && (!nand_ || !nand_->WriteSectors(sector_, 1, fifo_.data()))) {
+        } else if (memory_ && !WriteSector()) {
             Fail(1u << 19); return;
         }
     }
@@ -162,7 +180,8 @@ void DsiSdMmc::NextBlock() {
     UpdateIrq();
     if (!remaining_) {
         flags_ |= 4;
-        card_state_ = 4;
+        if (memory_ && transfer_sd_ != !(regs_[1] & 1)) other_state_ = 4;
+        else card_state_ = 4;
     } else {
         if (!writing_) {
             if (sdio_transfer_) {
@@ -170,7 +189,7 @@ void DsiSdMmc::NextBlock() {
                 wifi_->ReadBlock(sdio_func_, sdio_addr_, sdio_inc_, fifo_.data(), length_);
                 if (sdio_inc_) sdio_addr_ += length_;
             } else if (memory_) {
-                if (!nand_ || !nand_->ReadSectors(sector_, 1, fifo_.data())) { Fail(1u << 19); return; }
+                if (!ReadSector()) { Fail(1u << 19); return; }
                 ++sectors_read_;
             }
         }
@@ -255,8 +274,79 @@ void DsiSdMmc::SdioCommand() {
     }
     UpdateIrq();
 }
+bool DsiSdMmc::ReadSector() {
+    return transfer_sd_ ? sd_ && sd_->ReadSectors(sector_, 1, fifo_.data()) :
+        nand_ && nand_->ReadSectors(sector_, 1, fifo_.data());
+}
+bool DsiSdMmc::WriteSector() {
+    return transfer_sd_ ? sd_ && sd_->WriteSectors(sector_, 1, fifo_.data()) :
+        nand_ && nand_->WriteSectors(sector_, 1, fifo_.data());
+}
+void DsiSdMmc::SdCommand() {
+    const unsigned cmd = regs_[0] & 63;
+    const uint32_t arg = regs_[2] | (uint32_t(regs_[3]) << 16);
+    const bool application = app_ || (regs_[0] & 0xC0) == 0x40; app_ = false;
+    flags_ &= ~0x807F0001u;
+    regs_[0x2C / 2] = 0x2000; regs_[0x2E / 2] = 0;
+    if (!sd_ || !sd_->sector_count()) {
+        regs_[0x2E / 2] = 1; Fail(1u << 22); return;
+    }
+    if (application) {
+        switch (cmd) {
+        case 6: sd_wide_ = arg == 2; Response(CardStatus()); break;
+        case 42: Response(CardStatus()); break;
+        case 13: // SD Status is a 64-byte data block, distinct from CMD13's R1 status.
+            fifo_ = {}; fifo_[0] = sd_wide_ ? 0x80 : 0;
+            fifo_[10] = 0x10; fifo_[12] = 1; fifo_[13] = 4; // 16 KiB allocation/erase unit, 1 s timeout.
+            Response(CardStatus()); BeginData(nand_, false, 1, false); length_ = 64; break;
+        case 41: sector_addressing_ = true; card_state_ = 1; Response(0xC0FF8000); break;
+        case 51:
+            fifo_ = {}; fifo_[0] = 2; fifo_[1] = 5; // SCR: SD 2.0, 1/4-bit buses, network byte order.
+            Response(CardStatus()); BeginData(nand_, false, 1, false); length_ = 8; break;
+        default: Response(CardStatus() | (1u << 22)); break;
+        }
+        UpdateIrq(); return;
+    }
+    switch (cmd) {
+    case 0:
+        remaining_ = 0; card_state_ = rca_ = prefilled_ = 0; sector_addressing_ = sd_wide_ = false;
+        flags_ &= ~(kRead | kWrite); flags_ |= 1; break;
+    case 8: Response(arg & 0xFFF); break;
+    case 2: case 10: {
+        // Synthetic identity, stored least-significant byte first like the MMC wire register.
+        const std::array<uint8_t, 16> cid{1, 1, 0x01, 0x1A, 0, 0, 0, 1, 0x10, 'D', 'S', 'B', 'G', 'E', 'E', 0xEE};
+        LongResponse(cid); if (cmd == 2) card_state_ = 2; break;
+    }
+    case 3: rca_ = 1; card_state_ = 3; Response((rca_ << 16) | CardStatus()); break;
+    case 9: {
+        std::array<uint8_t, 16> csd{};
+        auto bits = [&](unsigned low, unsigned width, uint32_t v) {
+            for (unsigned i = 0; i < width; ++i) if (v & (1u << i)) csd[(low + i) / 8] |= 1u << ((low + i) & 7);
+        };
+        bits(126, 2, 1); bits(112, 8, 0x0E); bits(96, 8, 0x32);
+        bits(84, 12, 0x5B5); bits(80, 4, 9);
+        bits(48, 22, sd_->sector_count() / 1024 - 1);
+        bits(46, 1, 1); bits(39, 7, 127); bits(26, 3, 2); bits(22, 4, 9);
+        LongResponse(csd); break;
+    }
+    case 7: card_state_ = (arg >> 16) == rca_ ? 4 : 3; Response(CardStatus()); break;
+    case 12: remaining_ = 0; flags_ &= ~(kRead | kWrite); flags_ |= 4; card_state_ = 4; Response(CardStatus()); break;
+    case 13: Response(CardStatus()); break;
+    case 16: Response(CardStatus() | (arg == 512 ? 0 : (1u << 29))); break;
+    case 17: case 18: case 24: case 25: {
+        sector_ = arg; // SDHC commands always address 512-byte blocks.
+        const bool multi = cmd == 18 || cmd == 25;
+        const uint32_t count = multi ? ((regs_[4] & 0x100) ? regs_[5] : sd_->sector_count() - std::min(sector_, sd_->sector_count())) : 1;
+        Response(CardStatus()); BeginData(nand_, cmd == 24 || cmd == 25, count); break;
+    }
+    case 55: app_ = true; Response(CardStatus() | (1u << 5)); break;
+    default: Response(CardStatus() | (1u << 22)); break;
+    }
+    UpdateIrq();
+}
 void DsiSdMmc::Command(DsiNand* nand) {
     if (wifi_) { SdioCommand(); return; }
+    if (!(regs_[1] & 1)) { SdCommand(); return; }
     const unsigned cmd = regs_[0] & 63;
     const uint32_t arg = regs_[2] | (uint32_t(regs_[3]) << 16);
     const bool application = app_;
@@ -333,7 +423,7 @@ void DsiSdMmc::Command(DsiNand* nand) {
 }
 
 uint32_t DsiSdMmc::ReadWord(uint32_t offset, uint32_t mask) {
-    if (offset == 0x1C) return Status();
+    if (offset == 0x1C) { RefreshCardIrq(); return Status(); }
     if (offset == 0x20) return mask_;
     if (offset == 0x30) return mask & 0xFFFF ? ReadData(2) : 0;
     if (offset == 0x34) {
@@ -366,6 +456,10 @@ void DsiSdMmc::WriteWord(uint32_t offset, uint32_t value, uint32_t mask, DsiNand
         const uint16_t data = static_cast<uint16_t>(value >> (lane * 16));
         auto& reg = regs_[address / 2];
         if (!bits || (address >= 0xC && address <= 0x1A) || address == 0xF6 || address == 0x2C || address == 0x2E) continue;
+        if (address == 2 && !wifi_ && ((reg ^ data) & bits & 1)) {
+            std::swap(card_state_, other_state_); std::swap(rca_, other_rca_);
+            std::swap(app_, other_app_); std::swap(sector_addressing_, other_addressing_);
+        }
         reg = (reg & ~bits) | (data & bits);
         switch (address) {
         case 2: reg = 0x200 | (reg & 15); break;
@@ -412,6 +506,13 @@ void DsiSdMmc::SyncState(core::StateStream& s) {
         sdio_func_ = sdio_addr_ = 0;
     }
     s.Value(sectors_read_);
+    if (s.version() >= core::StateStream::kDsiSdVersion) {
+        s.Value(other_state_); s.Value(other_rca_); s.Value(other_app_); s.Value(other_addressing_); s.Value(transfer_sd_); s.Value(card_present_); s.Value(sd_wide_);
+        s.Require(other_state_ <= 8);
+    } else if (s.loading()) {
+        card_present_ = !wifi_ && sd_ && sd_->sector_count();
+        other_state_ = other_rca_ = 0; other_app_ = other_addressing_ = transfer_sd_ = sd_wide_ = false;
+    }
     s.Require(length_ <= 512 && position_ <= length_ && card_state_ <= 8 && prefilled_ <= 512);
 }
 } // namespace emugbds::inds

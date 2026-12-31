@@ -302,6 +302,8 @@ core::BootRequest RuntimeKernel::BuildCoreRequest(const BootConfig& config) cons
     request.dsi_bios9_path = config.dsi_bios9_path;
     request.dsi_firmware_path = config.dsi_firmware_path;
     request.dsi_nand_path = config.dsi_nand_path;
+    request.dsi_sd_card = config.dsi_sd_card;
+    request.dsi_sd_image = config.dsi_sd_image;
     request.ds_boot_mode = config.ds_boot_mode;
     request.ds_menu = config.ds_menu;
     request.dsi_mode = config.dsi_mode;

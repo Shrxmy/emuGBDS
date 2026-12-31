@@ -42,6 +42,7 @@ public:
         bool trace_transition,
         std::string& error);
     bool Initialize(std::string& error);
+    bool ConfigureDsiSd(bool enabled, const std::filesystem::path& path, std::string& error) { return bus_.ConfigureDsiSd(enabled, path, error); }
     bool LoadDsiNand(const std::filesystem::path& path, std::string& error) { return bus_.LoadDsiNand(path, error); }
     // Explicit executable direct boot; does not execute or replace firmware bootloaders.
     bool LoadNandTitle(const std::string& path, std::string& error);

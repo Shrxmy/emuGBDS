@@ -130,6 +130,7 @@ set(EMUGBDS_INHOUSE_DS_SOURCES
     host/src/inds/DsiWifiSdio.cpp
     host/src/inds/DsiWarmboot.cpp
     host/src/inds/DsiCrypto.cpp
+    host/src/inds/DsiSdCard.cpp
     host/src/inds/DsiNand.cpp
     host/src/inds/DsiNandFs.cpp
     host/src/inds/Core.cpp
