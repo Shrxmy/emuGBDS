@@ -18,13 +18,13 @@ MAY = {  # what: (how it is spelled, the files allowed to)
     "the internet": (r"(?i:winhttp|wininet|urlmon|msxml|DnsQuery)|URLDownload|libcurl", set()),
     "sockets": (r"(?i:winsock|ws2tcpip|ws2_32|wsock32)|WSAStartup|WSASocket|::socket\(", {"inds/UdpWifiLink.cpp"}),
     "other programs": (r"CreateProcess|ShellExecute|SHOpenFolder|WinExec|SDL_OpenURL|SDL_CreateProcess|(?m:^\s*|[;{(=!:]\s*)system\(|\b_w?(system|popen|spawn|exec)[a-z]*\(", {"frontend/WindowsShell.cpp"}),
-    "the PC microphone": (r"SDL_OpenAudioDevice\(\s*[^,]+,\s*1\s*,", {"frontend/AppInput.cpp"}),
+    "the PC microphone": (r"SDL_OpenAudioDeviceStream\(\s*SDL_AUDIO_DEVICE_DEFAULT_RECORDING|SDL_OpenAudioDevice\(\s*[^,]+,\s*1\s*,", {"frontend/AppInput.cpp"}),
     "libraries by name, which the check of the program cannot see": (r"LoadLibrary|LoadPackagedLibrary|LdrLoadDll|SDL_LoadObject|\bGetProcAddress", set()),
     "a service or start-up entry": (r"CreateService|CurrentVersion\\\\Run|schtasks|RegSet|RegCreate", set()),
 }
 ADDRESSES = {"https://github.com/Shrxmy/emuGBDS/releases"}  # the button in About opens it in the browser
-EXE_LIBRARIES = {"sdl2.dll", "kernel32.dll", "user32.dll", "gdi32.dll", "advapi32.dll", "shell32.dll", "ole32.dll", "dwmapi.dll", "imm32.dll",
-                 "opengl32.dll", "ws2_32.dll"}
+EXE_LIBRARIES = {"sdl3.dll", "kernel32.dll", "user32.dll", "gdi32.dll", "advapi32.dll", "shell32.dll", "ole32.dll", "oleaut32.dll",
+                 "dwmapi.dll", "imm32.dll", "opengl32.dll", "setupapi.dll", "version.dll", "winmm.dll", "ws2_32.dll"}
 NETWORK_LIBRARIES = {"ws2_32.dll", "wsock32.dll", "winhttp.dll", "wininet.dll", "urlmon.dll"}
 
 
@@ -97,9 +97,9 @@ def main() -> int:
         libraries = imports(options.exe)
         print(f"{options.exe.name}: {', '.join(sorted(libraries))}")
         problems += [f"{options.exe.name} is linked to {name}" for name in sorted(libraries - EXE_LIBRARIES)]
-        sdl = options.exe.with_name("SDL2.dll")
+        sdl = options.exe.with_name("SDL3.dll")
         if sdl.is_file():
-            problems += [f"SDL2.dll is linked to {name}" for name in sorted(imports(sdl) & NETWORK_LIBRARIES)]
+            problems += [f"SDL3.dll is linked to {name}" for name in sorted(imports(sdl) & NETWORK_LIBRARIES)]
     print("\n".join(problems) or "Nothing beyond what PRIVACY.md says.")
     return 1 if problems else 0
 

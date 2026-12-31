@@ -32,32 +32,48 @@ if(MSVC)
     add_compile_options(/guard:cf) # indirect calls only go to the start of a function
 endif()
 
-set(EMUGBDS_SDL2_TARGET "")
-find_package(SDL2 QUIET CONFIG)
-if(SDL2_FOUND)
-    set(EMUGBDS_SDL2_TARGET SDL2::SDL2)
-endif()
-
-if(NOT SDL2_FOUND)
-    set(EMUGBDS_LOCAL_SDL_DIR "${CMAKE_CURRENT_SOURCE_DIR}/sdl")
-    set(EMUGBDS_LOCAL_SDL2_INCLUDE "${EMUGBDS_LOCAL_SDL_DIR}/include")
-    set(EMUGBDS_LOCAL_SDL2_LIB "")
-    if(EXISTS "${EMUGBDS_LOCAL_SDL_DIR}/lib/x64/SDL2.lib")
-        set(EMUGBDS_LOCAL_SDL2_LIB "${EMUGBDS_LOCAL_SDL_DIR}/lib/x64/SDL2.lib")
-    elseif(EXISTS "${EMUGBDS_LOCAL_SDL_DIR}/lib/SDL2.lib")
-        set(EMUGBDS_LOCAL_SDL2_LIB "${EMUGBDS_LOCAL_SDL_DIR}/lib/SDL2.lib")
-    endif()
-
-    if(EXISTS "${EMUGBDS_LOCAL_SDL2_INCLUDE}/SDL.h" AND EMUGBDS_LOCAL_SDL2_LIB)
-        add_library(EMUGBDS_SDL2 INTERFACE IMPORTED)
-        target_include_directories(EMUGBDS_SDL2 INTERFACE "${EMUGBDS_LOCAL_SDL2_INCLUDE}")
-        target_link_libraries(EMUGBDS_SDL2 INTERFACE "${EMUGBDS_LOCAL_SDL2_LIB}")
-        set(SDL2_FOUND TRUE)
-        set(EMUGBDS_SDL2_TARGET EMUGBDS_SDL2)
+set(EMUGBDS_SDL3_TARGET "")
+set(EMUGBDS_SDL3_STATIC OFF)
+find_package(SDL3 QUIET CONFIG)
+if(SDL3_FOUND)
+    if(TARGET SDL3::SDL3-static)
+        set(EMUGBDS_SDL3_TARGET SDL3::SDL3-static)
+        set(EMUGBDS_SDL3_STATIC ON)
+    else()
+        set(EMUGBDS_SDL3_TARGET SDL3::SDL3)
     endif()
 endif()
 
-if(SDL2_FOUND)
+if(NOT SDL3_FOUND)
+    set(EMUGBDS_LOCAL_SDL_DIR "${CMAKE_CURRENT_SOURCE_DIR}/sdl3")
+    set(EMUGBDS_LOCAL_SDL3_INCLUDE "${EMUGBDS_LOCAL_SDL_DIR}/include")
+    set(EMUGBDS_LOCAL_SDL3_LIB "")
+    if(EXISTS "${EMUGBDS_LOCAL_SDL_DIR}/lib/x64/SDL3-static.lib")
+        set(EMUGBDS_LOCAL_SDL3_LIB "${EMUGBDS_LOCAL_SDL_DIR}/lib/x64/SDL3-static.lib")
+        set(EMUGBDS_SDL3_STATIC ON)
+    elseif(EXISTS "${EMUGBDS_LOCAL_SDL_DIR}/lib/x64/SDL3.lib")
+        set(EMUGBDS_LOCAL_SDL3_LIB "${EMUGBDS_LOCAL_SDL_DIR}/lib/x64/SDL3.lib")
+    elseif(EXISTS "${EMUGBDS_LOCAL_SDL_DIR}/lib/SDL3-static.lib")
+        set(EMUGBDS_LOCAL_SDL3_LIB "${EMUGBDS_LOCAL_SDL_DIR}/lib/SDL3-static.lib")
+        set(EMUGBDS_SDL3_STATIC ON)
+    elseif(EXISTS "${EMUGBDS_LOCAL_SDL_DIR}/lib/SDL3.lib")
+        set(EMUGBDS_LOCAL_SDL3_LIB "${EMUGBDS_LOCAL_SDL_DIR}/lib/SDL3.lib")
+    endif()
+
+    if(EXISTS "${EMUGBDS_LOCAL_SDL3_INCLUDE}/SDL3/SDL.h" AND EMUGBDS_LOCAL_SDL3_LIB)
+        add_library(EMUGBDS_SDL3 INTERFACE IMPORTED)
+        target_include_directories(EMUGBDS_SDL3 INTERFACE "${EMUGBDS_LOCAL_SDL3_INCLUDE}")
+        target_link_libraries(EMUGBDS_SDL3 INTERFACE "${EMUGBDS_LOCAL_SDL3_LIB}")
+        if(EMUGBDS_SDL3_STATIC AND WIN32)
+            target_link_libraries(EMUGBDS_SDL3 INTERFACE
+                winmm imm32 version setupapi cfgmgr32 oleaut32 advapi32 gdi32 user32 shell32 ole32 uuid)
+        endif()
+        set(SDL3_FOUND TRUE)
+        set(EMUGBDS_SDL3_TARGET EMUGBDS_SDL3)
+    endif()
+endif()
+
+if(SDL3_FOUND)
     set(EMUGBDS_HAS_SDL2_DEFAULT ON)
 else()
     set(EMUGBDS_HAS_SDL2_DEFAULT OFF)
@@ -205,7 +221,7 @@ if(MSVC)
     # is linked to come from its own folder or System32, never from the current one.
     target_link_options(emugbds PRIVATE /guard:cf /CETCOMPAT /DEPENDENTLOADFLAG:0xA00)
 endif()
-if(SDL2_FOUND)
+if(SDL3_FOUND)
     # Dear ImGui (vendored, MIT) draws the menus and panels inside the SDL window.
     set(EMUGBDS_IMGUI_DIR "${CMAKE_CURRENT_SOURCE_DIR}/host/third_party/imgui")
     add_library(emugbds_imgui STATIC
@@ -213,15 +229,15 @@ if(SDL2_FOUND)
         ${EMUGBDS_IMGUI_DIR}/imgui_draw.cpp
         ${EMUGBDS_IMGUI_DIR}/imgui_tables.cpp
         ${EMUGBDS_IMGUI_DIR}/imgui_widgets.cpp
-        ${EMUGBDS_IMGUI_DIR}/backends/imgui_impl_sdl2.cpp
+        ${EMUGBDS_IMGUI_DIR}/backends/imgui_impl_sdl3.cpp
         ${EMUGBDS_IMGUI_DIR}/backends/imgui_impl_opengl3.cpp
     )
     target_include_directories(emugbds_imgui PUBLIC "${EMUGBDS_IMGUI_DIR}" "${EMUGBDS_IMGUI_DIR}/backends")
-    target_link_libraries(emugbds_imgui PUBLIC ${EMUGBDS_SDL2_TARGET})
+    target_link_libraries(emugbds_imgui PUBLIC ${EMUGBDS_SDL3_TARGET})
 
     target_sources(emugbds PRIVATE ${EMUGBDS_WINDOW_SOURCES})
     target_compile_definitions(emugbds PRIVATE EMUGBDS_HAS_SDL2=1)
-    target_link_libraries(emugbds PRIVATE emugbds_imgui ${EMUGBDS_SDL2_TARGET})
+    target_link_libraries(emugbds PRIVATE emugbds_imgui ${EMUGBDS_SDL3_TARGET})
     if(MSVC)
         # GUI subsystem so double-clicking opens only the emulator window; CLI runs attach to their parent console.
         target_link_options(emugbds PRIVATE /SUBSYSTEM:WINDOWS /ENTRY:wmainCRTStartup)
@@ -229,11 +245,11 @@ if(SDL2_FOUND)
     if(WIN32)
         target_link_libraries(emugbds PRIVATE dwmapi opengl32 ole32 shell32)
     endif()
-    if(WIN32 AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/sdl/SDL2.dll")
+    if(WIN32 AND NOT EMUGBDS_SDL3_STATIC AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/sdl3/SDL3.dll")
         add_custom_command(TARGET emugbds POST_BUILD
             COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                "${CMAKE_CURRENT_SOURCE_DIR}/sdl/SDL2.dll"
-                "$<TARGET_FILE_DIR:emugbds>/SDL2.dll")
+                "${CMAKE_CURRENT_SOURCE_DIR}/sdl3/SDL3.dll"
+                "$<TARGET_FILE_DIR:emugbds>/SDL3.dll")
     endif()
 else()
     target_compile_definitions(emugbds PRIVATE EMUGBDS_HAS_SDL2=0)
@@ -267,7 +283,7 @@ if(BUILD_TESTING)
         add_test(NAME unit_${suite} COMMAND emugbds_tests ${suite})
     endforeach()
 
-    if(SDL2_FOUND)
+    if(SDL3_FOUND)
         # Clicks through the real App in a hidden window. ImGui is compiled again with its test hooks,
         # which report where each labelled widget is.
         add_executable(emugbds_ui_tests
@@ -278,23 +294,23 @@ if(BUILD_TESTING)
             ${EMUGBDS_IMGUI_DIR}/imgui_draw.cpp
             ${EMUGBDS_IMGUI_DIR}/imgui_tables.cpp
             ${EMUGBDS_IMGUI_DIR}/imgui_widgets.cpp
-            ${EMUGBDS_IMGUI_DIR}/backends/imgui_impl_sdl2.cpp
+            ${EMUGBDS_IMGUI_DIR}/backends/imgui_impl_sdl3.cpp
             ${EMUGBDS_IMGUI_DIR}/backends/imgui_impl_opengl3.cpp
         )
         target_include_directories(emugbds_ui_tests PRIVATE host/src/frontend
             "${EMUGBDS_IMGUI_DIR}" "${EMUGBDS_IMGUI_DIR}/backends")
         target_compile_definitions(emugbds_ui_tests PRIVATE IMGUI_ENABLE_TEST_ENGINE EMUGBDS_UI_TESTS
             EMUGBDS_VERSION="${EMUGBDS_FULL_VERSION}")
-        target_link_libraries(emugbds_ui_tests PRIVATE emugbds_core ${EMUGBDS_SDL2_TARGET})
+        target_link_libraries(emugbds_ui_tests PRIVATE emugbds_core ${EMUGBDS_SDL3_TARGET})
         if(WIN32)
             target_sources(emugbds_ui_tests PRIVATE host/src/app.rc) # the start page shows the icon
             target_link_libraries(emugbds_ui_tests PRIVATE dwmapi opengl32 ole32 shell32)
         endif()
-        if(WIN32 AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/sdl/SDL2.dll")
+        if(WIN32 AND NOT EMUGBDS_SDL3_STATIC AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/sdl3/SDL3.dll")
             add_custom_command(TARGET emugbds_ui_tests POST_BUILD
                 COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                    "${CMAKE_CURRENT_SOURCE_DIR}/sdl/SDL2.dll"
-                    "$<TARGET_FILE_DIR:emugbds_ui_tests>/SDL2.dll")
+                    "${CMAKE_CURRENT_SOURCE_DIR}/sdl3/SDL3.dll"
+                    "$<TARGET_FILE_DIR:emugbds_ui_tests>/SDL3.dll")
         endif()
     endif()
 
@@ -302,7 +318,7 @@ if(BUILD_TESTING)
     add_test(NAME cli_fixture_setup COMMAND emugbds_tests --emit-fixtures "${EMUGBDS_TEST_FIXTURE_DIR}")
     set_tests_properties(cli_fixture_setup PROPERTIES FIXTURES_SETUP EMUGBDS_CLI_FIXTURES)
 
-    if(SDL2_FOUND)
+    if(SDL3_FOUND)
         add_test(NAME ui_workflows COMMAND emugbds_ui_tests "${EMUGBDS_TEST_FIXTURE_DIR}")
         set_tests_properties(ui_workflows PROPERTIES
             FIXTURES_REQUIRED EMUGBDS_CLI_FIXTURES
@@ -313,7 +329,7 @@ if(BUILD_TESTING)
 
     # Minutes to an hour, on real windows: not for every ctest run. With this on, `ctest -L long` runs only them.
     option(EMUGBDS_LONG_TESTS "Also add the endurance tests" OFF)
-    if(EMUGBDS_LONG_TESTS AND WIN32 AND SDL2_FOUND)
+    if(EMUGBDS_LONG_TESTS AND WIN32 AND SDL3_FOUND)
         add_test(NAME long_switching COMMAND emugbds_ui_tests --switch 1000
             "${EMUGBDS_TEST_FIXTURE_DIR}/ui.gba" "${EMUGBDS_TEST_FIXTURE_DIR}/ui.nds")
         set_tests_properties(long_switching PROPERTIES
@@ -382,11 +398,13 @@ endif()
 
 # Local ZIP only. For a release use tools/build-release.ps1 and docs/RELEASING.md.
 install(TARGETS emugbds RUNTIME DESTINATION .)
-install(FILES README.md PRIVACY.md LICENSE THIRD_PARTY_NOTICES.md CHANGELOG.md DESTINATION .)
+install(FILES LICENSE THIRD_PARTY_NOTICES.md DESTINATION .)
 install(FILES host/third_party/imgui/LICENSE.txt DESTINATION licenses RENAME imgui-LICENSE.txt)
-if(WIN32 AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/sdl/SDL2.dll")
-    install(FILES sdl/SDL2.dll DESTINATION .)
-    install(FILES sdl/LICENSE.txt DESTINATION licenses RENAME SDL2-LICENSE.txt)
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/sdl3/LICENSE.txt")
+    install(FILES sdl3/LICENSE.txt DESTINATION licenses RENAME SDL3-LICENSE.txt)
+endif()
+if(WIN32 AND NOT EMUGBDS_SDL3_STATIC AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/sdl3/SDL3.dll")
+    install(FILES sdl3/SDL3.dll DESTINATION .)
 endif()
 set(CPACK_PACKAGE_FILE_NAME "emuGBDS-${EMUGBDS_FULL_VERSION}-windows-x64")
 set(CPACK_GENERATOR ZIP)

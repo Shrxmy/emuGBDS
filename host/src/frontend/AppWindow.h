@@ -31,11 +31,11 @@
 
 #include "imgui.h"
 #include "imgui_impl_opengl3.h"
-#include "imgui_impl_sdl2.h"
+#include "imgui_impl_sdl3.h"
 
 #define SDL_MAIN_HANDLED
-#include <SDL.h>
-#include <SDL_opengl.h>
+#include <SDL3/SDL.h>
+#include <SDL3/SDL_opengl.h>
 
 #include <algorithm>
 #include <array>
@@ -146,7 +146,7 @@ private:
     enum class ErrorAction { None, BiosSettings, SaveBackups };           // a button besides OK
     struct Chord { // a keyboard shortcut
         SDL_Scancode key = SDL_SCANCODE_UNKNOWN;
-        Uint16 modifiers = 0; // KMOD_CTRL | KMOD_ALT | KMOD_SHIFT
+        SDL_Keymod modifiers = SDL_KMOD_NONE; // SDL_KMOD_CTRL | SDL_KMOD_ALT | SDL_KMOD_SHIFT
     };
     struct RecentGame { // a row of the start page
         std::string rom;
@@ -282,7 +282,7 @@ private:
     void StopCapturing() { capture_button_ = capture_pad_button_ = capture_hotkey_ = -1; }
     void SetHotkey(size_t index, const std::string& name);
     void OpenPads(); // the ones that are not open yet
-    void UsePad(SDL_GameController* pad);
+    void UsePad(SDL_Gamepad* pad);
     void ClosePad(SDL_JoystickID which);
     void ResumeWithPad();
     void SetPaused(bool paused);
@@ -449,14 +449,14 @@ private:
     std::vector<RecentGame> recents_;
     bool recents_stale_ = true;
     Clock::time_point awake_until_{};
-    SDL_AudioDeviceID audio_device_ = 0;
+    SDL_AudioStream* audio_stream_ = nullptr;
     bool audio_failed_ = false; // opening it failed: tried again after the next pause
     float audio_gain_ = 0.0f;   // of the last sample queued; every change is a ramp
     std::vector<int16_t> audio_tail_; // the last chunk queued
     std::array<int16_t, 2> audio_last_{}; // and its last sample
     bool audio_fed_ = false;    // the queue should not run dry
     uint64_t underruns_ = 0;    // times it did
-    SDL_AudioDeviceID mic_device_ = 0; // PC microphone, open while a DS game runs (not paused) and it is enabled
+    SDL_AudioStream* mic_stream_ = nullptr; // PC microphone, open while a DS game runs (not paused) and it is enabled
     bool mic_failed_ = false;          // opening it failed: not retried until the setting is toggled
     bool imgui_ready_ = false;
     bool settings_writable_ = true; // false after a failed load, so the unread file is not overwritten
@@ -543,11 +543,11 @@ private:
     int slot_number_ = 1;
     std::filesystem::path slot_path_; // the file the open dialog is about
     std::array<char, kMaxSlotName + 1u> slot_name_{};
-    std::vector<SDL_GameController*> pads_; // every one connected
-    SDL_GameController* pad_ = nullptr;     // the one that plays: the first, until a button is pressed on another
+    std::vector<SDL_Gamepad*> pads_; // every one connected
+    SDL_Gamepad* pad_ = nullptr;     // the one that plays: the first, until a button is pressed on another
     bool pad_used_ = false;                 // the last thing the player touched was a gamepad, not the keyboard
     bool pad_paused_ = false;               // paused because the one in use went away
-    std::array<SDL_GameControllerButton, Settings::kButtonCount> pad_bindings_{};
+    std::array<SDL_GamepadButton, Settings::kButtonCount> pad_bindings_{};
     uint32_t pad_mask_ = 0u;            // gamepad buttons, as game buttons
     uint32_t stick_mask_ = 0u;          // the left stick as the D-pad
     bool trigger_fast_forward_ = false; // right trigger held

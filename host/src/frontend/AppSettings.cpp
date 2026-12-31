@@ -238,7 +238,7 @@ void App::DrawControlsPage() {
     if (pad_ == nullptr) {
         ImGui::TextDisabled("No gamepad connected");
     } else {
-        const char* name = SDL_GameControllerName(pad_);
+        const char* name = SDL_GetGamepadName(pad_);
         ImGui::TextDisabled("Playing with: %s", name != nullptr ? name : "gamepad");
         if (pads_.size() > 1u) {
             ImGui::TextDisabled("%d are connected. Press a button on another one to play with it.", static_cast<int>(pads_.size()));

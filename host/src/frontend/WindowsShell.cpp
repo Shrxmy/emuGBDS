@@ -15,8 +15,7 @@
 #include <shobjidl.h>
 
 #define SDL_MAIN_HANDLED
-#include <SDL.h>
-#include <SDL_syswm.h>
+#include <SDL3/SDL.h>
 
 #include <intrin.h>
 
@@ -36,16 +35,16 @@ void SetDragOver(bool over) {
     if (g_drag_over != over) {
         g_drag_over = over;
         SDL_Event event{};
-        event.type = SDL_USEREVENT;
+        event.type = SDL_EVENT_USER;
         SDL_PushEvent(&event);
     }
 }
 
 
 HWND Handle(SDL_Window* window) {
-    SDL_SysWMinfo info;
-    SDL_VERSION(&info.version);
-    return SDL_GetWindowWMInfo(window, &info) ? info.info.win.window : nullptr;
+    return window ? static_cast<HWND>(SDL_GetPointerProperty(
+                        SDL_GetWindowProperties(window), SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr))
+                  : nullptr;
 }
 
 
@@ -86,16 +85,17 @@ public:
         if (data != nullptr && data->GetData(&format, &medium) == S_OK) {
             const HDROP drop = static_cast<HDROP>(medium.hGlobal);
             const UINT count = DragQueryFileW(drop, 0xFFFFFFFFu, nullptr, 0u);
+            dropped_paths_.clear();
+            dropped_paths_.reserve(count);
             for (UINT i = 0u; i < count; ++i) {
                 std::wstring path(DragQueryFileW(drop, i, nullptr, 0u), L'\0');
                 DragQueryFileW(drop, i, path.data(), static_cast<UINT>(path.size() + 1u));
+                dropped_paths_.push_back(std::filesystem::path(path).u8string());
                 SDL_Event event{};
-                event.type = SDL_DROPFILE;
+                event.type = SDL_EVENT_DROP_FILE;
                 event.drop.windowID = window_id;
-                event.drop.file = SDL_strdup(std::filesystem::path(path).u8string().c_str());
-                if (SDL_PushEvent(&event) != 1) {
-                    SDL_free(event.drop.file);
-                }
+                event.drop.data = dropped_paths_.back().c_str();
+                SDL_PushEvent(&event);
             }
             ReleaseStgMedium(&medium);
         }
@@ -105,6 +105,7 @@ public:
 private:
     static constexpr FORMATETC kFiles = {CF_HDROP, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
     bool has_files_ = false;
+    std::vector<std::string> dropped_paths_;
 };
 
 DropTarget g_target;
@@ -170,6 +171,7 @@ void WatchFileDrags(SDL_Window* window) {
         return;
     }
     g_target.window_id = SDL_GetWindowID(window);
+    RevokeDragDrop(handle); // SDL3 registers its own OLE drop target on Windows
     g_ole_ready = SUCCEEDED(RegisterDragDrop(handle, &g_target));
     if (!g_ole_ready) {
         OleUninitialize();

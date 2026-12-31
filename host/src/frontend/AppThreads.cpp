@@ -22,7 +22,7 @@ bool App::StartPads(std::string& error) {
 
 void App::WatchPads(std::promise<std::string>& ready) {
     // The windows that Windows tells about devices belong to the thread that starts this.
-    const bool started = SDL_InitSubSystem(SDL_INIT_GAMECONTROLLER) == 0;
+    const bool started = SDL_InitSubSystem(SDL_INIT_GAMEPAD);
     ready.set_value(started ? "" : SDL_GetError()); // gone from here on
     if (!started) {
         return;
@@ -33,13 +33,13 @@ void App::WatchPads(std::promise<std::string>& ready) {
         pads_wake_.wait_for(lock, std::chrono::milliseconds(500), [this] { return pads_asked_ || pads_quit_; });
         lock.unlock();
         PumpThreadMessages();
-        SDL_JoystickUpdate();
+        SDL_UpdateJoysticks();
         lock.lock();
         pads_asked_ = false;
         pads_wake_.notify_all();
     }
     lock.unlock();
-    SDL_QuitSubSystem(SDL_INIT_GAMECONTROLLER);
+    SDL_QuitSubSystem(SDL_INIT_GAMEPAD);
 }
 
 
@@ -69,7 +69,7 @@ void App::CoverStalls() {
     constexpr auto kLook = milliseconds(10); // while a frame is late
     constexpr auto kPatience = milliseconds(12); // far more than an ordinary visit takes, and well within the sound queue
     core::PreferPerformanceCores();
-    SDL_SetThreadPriority(SDL_THREAD_PRIORITY_HIGH); // asleep unless a frame is late, and then in as much of a hurry
+    SDL_SetCurrentThreadPriority(SDL_THREAD_PRIORITY_HIGH); // asleep unless a frame is late, and then in as much of a hurry
     std::unique_lock<std::mutex> lock(game_mutex_, std::defer_lock);
     Clock::rep late = 0; // the frame the alarm went off in
     while (!cover_quit_) {

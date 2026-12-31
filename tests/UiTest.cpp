@@ -14,12 +14,12 @@
 
 #include "imgui.h"
 #include "imgui_impl_opengl3.h"
-#include "imgui_impl_sdl2.h"
+#include "imgui_impl_sdl3.h"
 #include "imgui_internal.h"
 
 #define SDL_MAIN_HANDLED
-#include <SDL.h>
-#include <SDL_opengl.h>
+#include <SDL3/SDL.h>
+#include <SDL3/SDL_opengl.h>
 
 #include <algorithm>
 #include <array>
@@ -50,7 +50,6 @@ std::filesystem::path g_home; // stands in for the folder of the exe: settings, 
 #include <windows.h>
 #include <shlobj.h>
 #include <psapi.h>
-#include <SDL_syswm.h>
 #endif
 
 namespace {
@@ -182,13 +181,13 @@ public:
 
     void ClickAt(int x, int y) {
         MoveTo(x, y);
-        for (const Uint32 type : {SDL_MOUSEBUTTONDOWN, SDL_MOUSEBUTTONUP}) {
+        for (const Uint32 type : {SDL_EVENT_MOUSE_BUTTON_DOWN, SDL_EVENT_MOUSE_BUTTON_UP}) {
             SDL_Event event{};
             event.type = type;
             event.button.windowID = SDL_GetWindowID(app.window_);
             event.button.button = SDL_BUTTON_LEFT;
-            event.button.x = x;
-            event.button.y = y;
+            event.button.x = static_cast<float>(x);
+            event.button.y = static_cast<float>(y);
             SDL_PushEvent(&event);
             Frames(1);
         }
@@ -197,22 +196,23 @@ public:
 
     void MoveTo(int x, int y) {
         SDL_Event event{};
-        event.type = SDL_MOUSEMOTION;
+        event.type = SDL_EVENT_MOUSE_MOTION;
         event.motion.windowID = SDL_GetWindowID(app.window_);
-        event.motion.x = x;
-        event.motion.y = y;
+        event.motion.x = static_cast<float>(x);
+        event.motion.y = static_cast<float>(y);
         SDL_PushEvent(&event);
         Frames(2);
     }
 
-    void Press(SDL_Scancode key, Uint16 modifiers = 0) {
-        for (const Uint32 type : {SDL_KEYDOWN, SDL_KEYUP}) {
+    void Press(SDL_Scancode key, SDL_Keymod modifiers = SDL_KMOD_NONE) {
+        for (const Uint32 type : {SDL_EVENT_KEY_DOWN, SDL_EVENT_KEY_UP}) {
             SDL_Event event{};
             event.type = type;
             event.key.windowID = SDL_GetWindowID(app.window_);
-            event.key.keysym.scancode = key;
-            event.key.keysym.sym = SDL_GetKeyFromScancode(key);
-            event.key.keysym.mod = modifiers;
+            event.key.scancode = key;
+            event.key.key = SDL_GetKeyFromScancode(key, modifiers, false);
+            event.key.mod = modifiers;
+            event.key.down = (type == SDL_EVENT_KEY_DOWN);
             SDL_PushEvent(&event);
             Frames(1);
         }
@@ -221,17 +221,18 @@ public:
 
     void Type(const std::string& text) {
         SDL_Event event{};
-        event.type = SDL_TEXTINPUT;
+        event.type = SDL_EVENT_TEXT_INPUT;
         event.text.windowID = SDL_GetWindowID(app.window_);
-        std::snprintf(event.text.text, sizeof(event.text.text), "%s", text.c_str());
+        event.text.text = text.c_str();
         SDL_PushEvent(&event);
         Frames(2);
     }
 
     void Drop(const fs::path& file) {
+        const std::string utf8 = file.u8string();
         SDL_Event event{};
-        event.type = SDL_DROPFILE;
-        event.drop.file = SDL_strdup(file.u8string().c_str());
+        event.type = SDL_EVENT_DROP_FILE;
+        event.drop.data = utf8.c_str();
         SDL_PushEvent(&event);
         Frames(3);
     }
@@ -240,7 +241,7 @@ public:
     void Settings(const std::string& page) {
         Room();
         if (!app.show_settings_) {
-            Press(SDL_SCANCODE_COMMA, KMOD_CTRL);
+            Press(SDL_SCANCODE_COMMA, SDL_KMOD_CTRL);
         }
         Frames(2);
         Click("##pages", page);
@@ -263,7 +264,7 @@ public:
         std::vector<uint8_t> pixels(static_cast<size_t>(width) * static_cast<size_t>(height) * 4u);
         ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
         glReadPixels(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
-        SDL_Surface* image = SDL_CreateRGBSurfaceWithFormat(0, width, height, 24, SDL_PIXELFORMAT_RGB24);
+        SDL_Surface* image = SDL_CreateSurface(width, height, SDL_PIXELFORMAT_RGB24);
         for (int y = 0; y < height; ++y) {
             const uint8_t* from = pixels.data() + static_cast<size_t>(height - 1 - y) * static_cast<size_t>(width) * 4u;
             uint8_t* to = static_cast<uint8_t*>(image->pixels) + y * image->pitch;
@@ -272,16 +273,18 @@ public:
             }
         }
         SDL_SaveBMP(image, (g_shots / (name + ".bmp")).u8string().c_str());
-        SDL_FreeSurface(image);
+        SDL_DestroySurface(image);
     }
 
     void PressMouse(int x, int y, Uint8 button) {
         MoveTo(x, y);
-        for (const Uint32 type : {SDL_MOUSEBUTTONDOWN, SDL_MOUSEBUTTONUP}) {
+        for (const Uint32 type : {SDL_EVENT_MOUSE_BUTTON_DOWN, SDL_EVENT_MOUSE_BUTTON_UP}) {
             SDL_Event event{};
             event.type = type;
             event.button.windowID = SDL_GetWindowID(app.window_);
             event.button.button = button;
+            event.button.x = static_cast<float>(x);
+            event.button.y = static_cast<float>(y);
             SDL_PushEvent(&event);
             Frames(1);
         }
@@ -392,14 +395,14 @@ void StartPageLook(const fs::path& gba) {
     // Asleep when nothing happens, awake at once when something does.
     ui.app.status_.clear();
     ui.app.awake_until_ = {};
-    SDL_FlushEvents(SDL_FIRSTEVENT, SDL_LASTEVENT);
+    SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
     Expect(WaitSeconds(ui) > 0.5, "the start page sleeps while nothing happens");
     ui.app.status_ = "Hello";
     ui.app.status_time_ = Clock::now() - std::chrono::milliseconds(3800);
     const double until_expiry = WaitSeconds(ui);
     Expect(until_expiry > 0.1 && until_expiry < 0.5, "it wakes to take an old message away");
     SDL_Event event{};
-    event.type = SDL_USEREVENT;
+    event.type = SDL_EVENT_USER;
     SDL_PushEvent(&event);
     Expect(WaitSeconds(ui) < 0.1, "an event wakes it");
     ui.Frames(1);
@@ -412,10 +415,8 @@ void StartPageLook(const fs::path& gba) {
 
 #ifdef _WIN32
     resize(720, 526);
-    SDL_SysWMinfo info;
-    SDL_VERSION(&info.version);
-    SDL_GetWindowWMInfo(ui.app.window_, &info);
-    auto* target = static_cast<IDropTarget*>(GetPropW(info.info.win.window, L"OleDropTargetInterface"));
+    HWND hwnd = static_cast<HWND>(SDL_GetPointerProperty(SDL_GetWindowProperties(ui.app.window_), SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr));
+    auto* target = static_cast<IDropTarget*>(GetPropW(hwnd, L"OleDropTargetInterface"));
     Expect(target != nullptr, "the window takes drags");
     if (target != nullptr) {
         IDataObject* data = DraggedFile(gba);
@@ -473,7 +474,7 @@ void StartPageLook(const fs::path& gba) {
     ui.app.sparkle_time_ = Clock::now() - std::chrono::seconds(1);
     ui.app.status_.clear();
     ui.Frames(1);
-    SDL_FlushEvents(SDL_FIRSTEVENT, SDL_LASTEVENT);
+    SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
     ui.app.awake_until_ = std::min(ui.app.awake_until_, Clock::now());
     Expect(WaitSeconds(ui) > 0.5, "after the twinkle the start page sleeps");
 
@@ -484,7 +485,7 @@ void StartPageLook(const fs::path& gba) {
     ui.Frames(2);
     Expect(ui.Find("Open ROM", "Cancel") != nullptr, "Tab and Enter open the file browser");
     ui.Click("Open ROM", "Cancel");
-    ui.Press(SDL_SCANCODE_COMMA, KMOD_CTRL);
+    ui.Press(SDL_SCANCODE_COMMA, SDL_KMOD_CTRL);
     Expect(ui.app.show_settings_, "Ctrl+, opens the settings from the start page");
     ui.app.settings_.theme = Theme::Dark;
 }
@@ -1098,16 +1099,16 @@ void DsAndMenus(const fs::path& nds) {
     if (!ui.session) {
         return;
     }
-    Expect(ui.app.audio_device_ != 0, "a running game has the sound device open");
+    Expect(ui.app.audio_stream_ != nullptr, "a running game has the sound device open");
     Expect(WaitSeconds(ui) < 0.1, "a running game never waits");
     ui.app.paused_ = true;
     ui.app.awake_until_ = {};
     ui.app.status_.clear();
-    SDL_FlushEvents(SDL_FIRSTEVENT, SDL_LASTEVENT);
-    Expect(WaitSeconds(ui) > 0.5 && ui.app.audio_device_ == 0, "a paused one sleeps, with the sound device closed");
+    SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
+    Expect(WaitSeconds(ui) > 0.5 && ui.app.audio_stream_ == nullptr, "a paused one sleeps, with the sound device closed");
     ui.app.paused_ = false;
     ui.Frames(1);
-    Expect(ui.app.audio_device_ != 0, "and sound is back with the game");
+    Expect(ui.app.audio_stream_ != nullptr, "and sound is back with the game");
     ui.Click("##MainMenuBar", "Game");
     ui.Shot("menu-game");
     ui.Click("##Menu", "Close the DS lid");
@@ -1287,15 +1288,15 @@ void ShortcutsAndLayout(const fs::path& gba, const fs::path& nds) {
         ui.Frames(1);
         ImGui::SetNextWindowSize(ImVec2(800, 850));
         ui.app.capture_hotkey_ = static_cast<int>(Hotkey::Pause);
-        ui.Press(SDL_SCANCODE_LCTRL, KMOD_LCTRL);
+        ui.Press(SDL_SCANCODE_LCTRL, SDL_KMOD_LCTRL);
         Expect(ui.app.capture_hotkey_ >= 0, "Ctrl alone waits for the key");
-        ui.Press(SDL_SCANCODE_F8, KMOD_LCTRL);
+        ui.Press(SDL_SCANCODE_F8, SDL_KMOD_LCTRL);
         Expect(ui.app.settings_.hotkeys[static_cast<size_t>(Hotkey::Pause)] == "Ctrl+F8", "a shortcut can be changed");
         ui.Press(SDL_SCANCODE_F8);
         Expect(!ui.app.paused_ && ui.app.settings_.ds_swap, "the plain key still has its own job");
-        ui.Press(SDL_SCANCODE_F8, KMOD_LCTRL);
+        ui.Press(SDL_SCANCODE_F8, SDL_KMOD_LCTRL);
         Expect(ui.app.paused_, "and the new one works");
-        ui.Press(SDL_SCANCODE_F8, KMOD_LCTRL);
+        ui.Press(SDL_SCANCODE_F8, SDL_KMOD_LCTRL);
         ui.app.capture_hotkey_ = static_cast<int>(Hotkey::Mute);
         ui.Press(SDL_SCANCODE_F8);
         Expect(ui.app.settings_.hotkeys[static_cast<size_t>(Hotkey::SwapScreens)].empty(), "a key taken over leaves the old shortcut without one");
@@ -1615,9 +1616,8 @@ void FewerPictures(const fs::path& nds) {
     ui.app.ShowStatus("Hello");
     Expect(drawn(), "and a new message");
     SDL_Event event{};
-    event.type = SDL_WINDOWEVENT;
+    event.type = SDL_EVENT_WINDOW_EXPOSED;
     event.window.windowID = SDL_GetWindowID(ui.app.window_);
-    event.window.event = SDL_WINDOWEVENT_EXPOSED;
     SDL_PushEvent(&event);
     Expect(drawn(), "and a window that was covered");
 
@@ -1673,12 +1673,12 @@ void Sound(const fs::path& gba) {
     ui.app.QueueAudio(chunk);
     Expect(ui.app.audio_tail_ == loud, "then plays as it is");
     ui.app.busy_ = 1.25; // the PC manages 80% of full speed
-    SDL_PauseAudioDevice(ui.app.audio_device_, 1);
-    SDL_ClearQueuedAudio(ui.app.audio_device_);
+    SDL_PauseAudioStreamDevice(ui.app.audio_stream_);
+    SDL_ClearAudioStream(ui.app.audio_stream_);
     const std::vector<uint8_t> queued(kAudioQueueTargetBytes);
-    SDL_QueueAudio(ui.app.audio_device_, queued.data(), kAudioQueueTargetBytes);
+    SDL_PutAudioStreamData(ui.app.audio_stream_, queued.data(), static_cast<int>(kAudioQueueTargetBytes));
     ui.app.QueueAudio(chunk);
-    SDL_PauseAudioDevice(ui.app.audio_device_, 0);
+    SDL_ResumeAudioStreamDevice(ui.app.audio_stream_);
     Expect(ui.app.audio_tail_.size() == loud.size() / 4u * 5u && ui.app.audio_tail_.front() == 10000 && ui.app.audio_tail_.back() == 10000,
         "sound slows down with the game instead of stopping in between");
     ui.app.busy_ = 0.0;
@@ -1721,13 +1721,13 @@ void Sound(const fs::path& gba) {
 
     // The device goes away and another one comes: events from SDL, as when headphones are pulled out.
     SDL_Event event{};
-    event.type = SDL_AUDIODEVICEREMOVED;
-    event.adevice.which = ui.app.audio_device_;
+    event.type = SDL_EVENT_AUDIO_DEVICE_REMOVED;
+    event.adevice.which = SDL_GetAudioStreamDevice(ui.app.audio_stream_);
     ui.app.HandleEvent(event);
-    Expect(ui.app.audio_device_ == 0, "a device that went away is closed");
+    Expect(ui.app.audio_stream_ == nullptr, "a device that went away is closed");
     ui.app.paused_ = false;
     ui.Frames(1);
-    Expect(ui.app.audio_device_ != 0 && ui.session->kernel().state() == runtime::RuntimeState::Running, "and the game goes on with the next one");
+    Expect(ui.app.audio_stream_ != nullptr && ui.session->kernel().state() == runtime::RuntimeState::Running, "and the game goes on with the next one");
 }
 
 #ifdef _WIN32
@@ -1745,10 +1745,11 @@ void Stalls(const fs::path& rom) {
     ui.Frames(20);
     Expect(app.covered_ == 0u && app.underruns_ == 0u, "nobody steps in while frames come in time");
 
-    SDL_SetWindowsMessageHook([](void*, void*, unsigned int message, Uint64, Sint64) {
-        if (message == WM_APP) {
+    SDL_SetWindowsMessageHook([](void*, MSG* msg) -> bool {
+        if (msg != nullptr && msg->message == WM_APP) {
             Stall();
         }
+        return true;
     }, nullptr);
     ImGuiContextHook hook;
     hook.Type = ImGuiContextHookType_RenderPre;
@@ -1829,17 +1830,17 @@ void SoundRefills(const fs::path& gba) {
     ui.Drop(gba);
     app.options_.uncapped = false;
     ui.Frames(20);
-    const auto queued = [&app] { return SDL_GetQueuedAudioSize(app.audio_device_); };
+    const auto queued = [&app] { return static_cast<uint32_t>(std::max(0, SDL_GetAudioStreamQueued(app.audio_stream_))); };
     std::vector<uint8_t> played(kAudioQueueTargetBytes);
-    SDL_PauseAudioDevice(app.audio_device_, 1); // so that the queue changes only as the test wants
-    SDL_ClearQueuedAudio(app.audio_device_);
-    SDL_QueueAudio(app.audio_device_, played.data(), kAudioQueueTargetBytes / 4u);
+    SDL_PauseAudioStreamDevice(app.audio_stream_); // so that the queue changes only as the test wants
+    SDL_ClearAudioStream(app.audio_stream_);
+    SDL_PutAudioStreamData(app.audio_stream_, played.data(), static_cast<int>(kAudioQueueTargetBytes / 4u));
     app.next_frame_ = Clock::now() - std::chrono::milliseconds(80);
     const Clock::time_point begin = Clock::now();
     app.Pace(begin, true, false);
     const double behind = std::chrono::duration<double>(Clock::now() - app.next_frame_).count();
     Expect(queued() == kAudioQueueTargetBytes / 4u && behind > 0.040 && behind < 0.055, "a drained queue is made up for by the next frames");
-    SDL_QueueAudio(app.audio_device_, played.data(), kAudioQueueTargetBytes);
+    SDL_PutAudioStreamData(app.audio_stream_, played.data(), static_cast<int>(kAudioQueueTargetBytes));
     app.next_frame_ = Clock::now() - std::chrono::milliseconds(80);
     app.Pace(Clock::now(), true, false);
     Expect(std::chrono::duration<double>(Clock::now() - app.next_frame_).count() < 0.010, "a full one is not: no rush, and no added delay");
@@ -1850,8 +1851,16 @@ void Gamepads(const fs::path& gba) {
     Ui ui;
     App& app = ui.app;
     ui.Drop(gba);
-    const int index = SDL_JoystickAttachVirtual(SDL_JOYSTICK_TYPE_GAMECONTROLLER, SDL_CONTROLLER_AXIS_MAX, SDL_CONTROLLER_BUTTON_MAX, 0);
-    Expect(index >= 0, "a virtual gamepad");
+    const auto attach = [] {
+        SDL_VirtualJoystickDesc desc{};
+        SDL_INIT_INTERFACE(&desc);
+        desc.type = SDL_JOYSTICK_TYPE_GAMEPAD;
+        desc.naxes = SDL_GAMEPAD_AXIS_COUNT;
+        desc.nbuttons = SDL_GAMEPAD_BUTTON_COUNT;
+        return SDL_AttachVirtualJoystick(&desc);
+    };
+    const SDL_JoystickID first_id = attach();
+    Expect(first_id != 0, "a virtual gamepad");
     SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1"); // the window is hidden
     for (int i = 0; i < 100 && !app.pad_; ++i) {
         ui.Frames(1);
@@ -1859,16 +1868,16 @@ void Gamepads(const fs::path& gba) {
     }
     Expect(app.pad_ != nullptr, "a new gamepad is found");
     if (app.pad_) {
-        SDL_Joystick* stick = SDL_GameControllerGetJoystick(app.pad_);
-        const uint32_t button = 1u << static_cast<uint32_t>(std::find(app.pad_bindings_.begin(), app.pad_bindings_.end(), SDL_CONTROLLER_BUTTON_A) - app.pad_bindings_.begin());
-        SDL_JoystickSetVirtualButton(stick, SDL_CONTROLLER_BUTTON_A, 1);
+        SDL_Joystick* stick = SDL_GetGamepadJoystick(app.pad_);
+        const uint32_t button = 1u << static_cast<uint32_t>(std::find(app.pad_bindings_.begin(), app.pad_bindings_.end(), SDL_GAMEPAD_BUTTON_SOUTH) - app.pad_bindings_.begin());
+        SDL_SetJoystickVirtualButton(stick, SDL_GAMEPAD_BUTTON_SOUTH, true);
         ui.Frames(1);
         Expect((app.pad_mask_ & button) != 0u, "a button counts in the very next frame");
-        SDL_JoystickSetVirtualButton(stick, SDL_CONTROLLER_BUTTON_A, 0);
+        SDL_SetJoystickVirtualButton(stick, SDL_GAMEPAD_BUTTON_SOUTH, false);
         ui.Frames(1);
         Expect((app.pad_mask_ & button) == 0u, "and so does letting go");
     }
-    SDL_JoystickDetachVirtual(index);
+    SDL_DetachVirtualJoystick(first_id);
     for (int i = 0; i < 100 && app.pad_; ++i) {
         ui.Frames(1);
         SDL_Delay(10);
@@ -1876,8 +1885,8 @@ void Gamepads(const fs::path& gba) {
     Expect(app.pad_ == nullptr && app.pads_.empty(), "one that is unplugged is let go");
     Expect(app.paused_ && app.pad_paused_, "and the game waits, as it was being played with it");
     SDL_Event stale{};
-    stale.type = SDL_CONTROLLERBUTTONDOWN;
-    stale.cbutton.which = 42;
+    stale.type = SDL_EVENT_GAMEPAD_BUTTON_DOWN;
+    stale.gbutton.which = 42;
     app.HandleEvent(stale);
     Expect(app.pad_paused_ && app.paused_, "a stale button event cannot resume the game");
     app.status_.clear();
@@ -1886,7 +1895,6 @@ void Gamepads(const fs::path& gba) {
     ui.Shot("gamepad-gone");
     app.fullscreen_ = false;
 
-    const auto attach = [] { return SDL_JoystickAttachVirtual(SDL_JOYSTICK_TYPE_GAMECONTROLLER, SDL_CONTROLLER_AXIS_MAX, SDL_CONTROLLER_BUTTON_MAX, 0); };
     const auto until = [&ui](const auto& done) {
         for (int i = 0; i < 100 && !done(); ++i) {
             ui.Frames(1);
@@ -1894,19 +1902,11 @@ void Gamepads(const fs::path& gba) {
         }
         return done();
     };
-    const auto press = [&ui](SDL_GameController* pad, Uint8 down) {
-        SDL_JoystickSetVirtualButton(SDL_GameControllerGetJoystick(pad), SDL_CONTROLLER_BUTTON_A, down);
+    const auto press = [&ui](SDL_Gamepad* pad, bool down) {
+        SDL_SetJoystickVirtualButton(SDL_GetGamepadJoystick(pad), SDL_GAMEPAD_BUTTON_SOUTH, down);
         ui.Frames(1);
     };
-    const auto index_of = [](SDL_GameController* pad) {
-        const SDL_JoystickID id = SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(pad));
-        for (int i = 0; i < SDL_NumJoysticks(); ++i) {
-            if (SDL_JoystickGetDeviceInstanceID(i) == id) {
-                return i;
-            }
-        }
-        return -1;
-    };
+    const auto id_of = [](SDL_Gamepad* pad) { return SDL_GetGamepadID(pad); };
     attach();
     Expect(until([&] { return app.pad_ != nullptr; }) && !app.paused_ && !app.pad_paused_, "it goes on when the gamepad is back");
 
@@ -1914,46 +1914,46 @@ void Gamepads(const fs::path& gba) {
     attach();
     Expect(until([&] { return app.pads_.size() == 2u; }), "a second gamepad is opened as well");
     if (app.pads_.size() == 2u) {
-        SDL_GameController* const one = app.pads_[0];
-        SDL_GameController* const two = app.pads_[1];
+        SDL_Gamepad* const one = app.pads_[0];
+        SDL_Gamepad* const two = app.pads_[1];
         Expect(app.pad_ == one, "but the first one plays on");
-        SDL_JoystickSetVirtualAxis(SDL_GameControllerGetJoystick(two), SDL_CONTROLLER_AXIS_LEFTX, 32000);
+        SDL_SetJoystickVirtualAxis(SDL_GetGamepadJoystick(two), SDL_GAMEPAD_AXIS_LEFTX, 32000);
         ui.Frames(2);
         Expect(app.pad_ == one && app.stick_mask_ == 0u, "a worn stick on the second changes nothing");
-        press(one, 1);
-        press(two, 1);
+        press(one, true);
+        press(two, true);
         Expect(app.pad_ == two && app.pad_mask_ != 0u && app.stick_mask_ != 0u, "a button on it hands over");
-        press(one, 0);
+        press(one, false);
         Expect(app.pad_mask_ != 0u, "letting go of the first is not letting go of the second");
-        press(two, 0);
+        press(two, false);
         Expect(app.pad_mask_ == 0u && !app.paused_, "and the second lets go by itself");
         ui.Settings("Controls");
         ui.Shot("settings-two-gamepads");
         app.show_settings_ = false;
 
-        SDL_JoystickDetachVirtual(index_of(two));
+        SDL_DetachVirtualJoystick(id_of(two));
         Expect(until([&] { return app.pads_.size() == 1u; }) && app.pad_ == one && app.paused_, "losing the one in use pauses, with another one at hand");
-        press(one, 1);
+        press(one, true);
         Expect(!app.paused_ && app.pad_mask_ == 0u, "a button there goes on, and is not pressed in the game");
-        press(one, 0);
+        press(one, false);
 
         // Someone at the keyboard does not care.
         ui.Press(SDL_SCANCODE_Z);
-        SDL_JoystickDetachVirtual(index_of(one));
+        SDL_DetachVirtualJoystick(id_of(one));
         Expect(until([&] { return app.pads_.empty(); }) && !app.paused_, "unplugging one that is not in use pauses nothing");
 
         // Paused for the gamepad, then by hand: only the player's own choice counts.
         attach();
         until([&] { return app.pad_ != nullptr; });
-        press(app.pad_, 1);
-        SDL_JoystickDetachVirtual(index_of(app.pad_));
+        press(app.pad_, true);
+        SDL_DetachVirtualJoystick(id_of(app.pad_));
         Expect(until([&] { return app.pad_paused_; }), "paused again");
         ui.Press(SDL_SCANCODE_P);
         Expect(!app.paused_ && !app.pad_paused_, "P goes on without it");
         app.SetPaused(true);
         attach();
         Expect(until([&] { return app.pad_ != nullptr; }) && app.paused_, "a pause by hand outlasts a new gamepad");
-        SDL_JoystickDetachVirtual(index_of(app.pad_));
+        SDL_DetachVirtualJoystick(id_of(app.pad_));
         until([&] { return app.pads_.empty(); });
     }
     SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "0");
@@ -2084,8 +2084,7 @@ int main(int argc, char** argv) {
         std::cerr << "usage: emugbds_ui_tests <fixture folder> [folder for screenshots]\n";
         return 1;
     }
-    SDL_SetMainReady();
-    SDL_setenv("SDL_AUDIODRIVER", "dummy", 1);
+    SDL_SetHint(SDL_HINT_AUDIO_DRIVER, "dummy");
 #ifdef _WIN32
     const bool recover = argc == 3 && std::string(argv[1]) == "--recover";
     if (recover || (argc == 5 && std::string(argv[1]) == "--switch")) {

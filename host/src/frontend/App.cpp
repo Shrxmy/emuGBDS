@@ -134,7 +134,7 @@ void App::Frame() {
     const bool hidden = Hidden();
     if (!hidden) {
         ImGui_ImplOpenGL3_NewFrame();
-        ImGui_ImplSDL2_NewFrame();
+        ImGui_ImplSDL3_NewFrame();
         // Arrow keys and Enter work the start page and the dialogs; otherwise they are the game's, or being bound.
         ImGuiIO& io = ImGui::GetIO();
         io.ConfigFlags = (!session_ || DialogHasKeys()) && !Capturing() ? io.ConfigFlags | ImGuiConfigFlags_NavEnableKeyboard
@@ -151,7 +151,7 @@ void App::Frame() {
     was_playing_ = playing;
     if (const bool ahead = playing && !fast; ahead != ahead_) {
         // A game sleeps most of each frame but must wake in time. Other programs can wait those milliseconds.
-        SDL_SetThreadPriority(ahead ? SDL_THREAD_PRIORITY_HIGH : SDL_THREAD_PRIORITY_NORMAL);
+        SDL_SetCurrentThreadPriority(ahead ? SDL_THREAD_PRIORITY_HIGH : SDL_THREAD_PRIORITY_NORMAL);
         ahead_ = ahead;
     }
     const bool emulate = session_ && (!paused_ || step_);
@@ -265,7 +265,11 @@ void App::WaitWhileIdle() {
         wake_at(fullscreen_ ? kPointerSeconds - SecondsSince(mouse_time_) : 0.0);
         wake_at(ImGui::GetIO().WantTextInput ? 0.1 : 0.0); // the text cursor blinks
     }
-    if (SDL_NumJoysticks() == 0) {
+    int joystick_count = 0;
+    if (SDL_JoystickID* joysticks = SDL_GetJoysticks(&joystick_count)) {
+        SDL_free(joysticks);
+    }
+    if (joystick_count == 0) {
         SDL_WaitEventTimeout(nullptr, static_cast<int>(seconds * 1000.0));
         return;
     }
@@ -273,9 +277,9 @@ void App::WaitWhileIdle() {
     while (SecondsSince(now) < seconds) {
         AskPads();
         SDL_PumpEvents();
-        SDL_FlushEvent(SDL_JOYAXISMOTION);
-        SDL_FlushEvent(SDL_CONTROLLERAXISMOTION);
-        if (SDL_HasEvents(SDL_FIRSTEVENT, SDL_LASTEVENT)) {
+        SDL_FlushEvent(SDL_EVENT_JOYSTICK_AXIS_MOTION);
+        SDL_FlushEvent(SDL_EVENT_GAMEPAD_AXIS_MOTION);
+        if (SDL_HasEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST)) {
             break;
         }
         SDL_Delay(15);
@@ -285,9 +289,8 @@ void App::WaitWhileIdle() {
 
 
 bool App::InitSdl(std::string& error) {
-    SDL_SetHint(SDL_HINT_WINDOWS_DPI_AWARENESS, "permonitorv2"); // sharp at any scale: sizes here are real pixels
     SDL_SetHint(SDL_HINT_AUTO_UPDATE_JOYSTICKS, "0"); // WatchPads does
-    if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS) != 0) {
+    if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS)) {
         error = std::string("SDL_Init failed: ") + SDL_GetError();
         return false;
     }
@@ -298,8 +301,8 @@ bool App::InitSdl(std::string& error) {
     SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
     SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 0); // everything drawn is flat
 
-    window_ = SDL_CreateWindow(kTitle, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, 240 * 3,
-        160 * 3 + menu_height_, SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIDDEN); // Run shows it, once it has its size and place
+    window_ = SDL_CreateWindow(kTitle, 240 * 3, 160 * 3 + menu_height_,
+        SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIDDEN); // Run shows it, once it has its size and place
     if (!window_) {
         error = std::string("SDL_CreateWindow failed: ") + SDL_GetError();
         return false;
@@ -324,7 +327,7 @@ bool App::InitSdl(std::string& error) {
 
     ui_scale_ = DisplayScale();
 
-    // Gamepads are optional; connected ones arrive as SDL_CONTROLLERDEVICEADDED events.
+    // Gamepads are optional; connected ones arrive as SDL_EVENT_GAMEPAD_ADDED events.
     if (std::string problem; !StartPads(problem)) {
         std::cerr << "[gamepad] disabled: " << problem << "\n";
     }
@@ -336,13 +339,13 @@ bool App::InitSdl(std::string& error) {
     io.IniFilename = nullptr; // window positions are not worth a second file
     io.ConfigNavCaptureKeyboard = false; // the shortcuts work on the start page too
     LoadFonts();
-    if (!ImGui_ImplSDL2_InitForOpenGL(window_, gl_context_)) {
+    if (!ImGui_ImplSDL3_InitForOpenGL(window_, gl_context_)) {
         ImGui::DestroyContext();
-        error = "ImGui_ImplSDL2_InitForOpenGL failed";
+        error = "ImGui_ImplSDL3_InitForOpenGL failed";
         return false;
     }
     if (!ImGui_ImplOpenGL3_Init("#version 130")) {
-        ImGui_ImplSDL2_Shutdown();
+        ImGui_ImplSDL3_Shutdown();
         ImGui::DestroyContext();
         error = "ImGui_ImplOpenGL3_Init failed";
         return false;
@@ -391,11 +394,8 @@ float App::DisplayScale() const {
     if (options_.ui_scale > 0.0f) {
         return options_.ui_scale;
     }
-    float dpi = 96.0f;
-    if (SDL_GetDisplayDPI(SDL_GetWindowDisplayIndex(window_), nullptr, &dpi, nullptr) != 0) {
-        return 1.0f;
-    }
-    return std::clamp(dpi / 96.0f, 1.0f, 4.0f);
+    const float scale = SDL_GetWindowDisplayScale(window_);
+    return scale > 0.0f ? std::clamp(scale, 1.0f, 4.0f) : 1.0f;
 }
 
 
@@ -443,15 +443,23 @@ void App::PlaceWindow() {
     if (settings_.window_position) {
         title.x = settings_.window_position->first;
         title.y = settings_.window_position->second;
-        for (int i = 0; i < SDL_GetNumVideoDisplays(); ++i) {
+        int count = 0;
+        SDL_DisplayID* displays = SDL_GetDisplays(&count);
+        bool placed = false;
+        for (int i = 0; displays != nullptr && i < count; ++i) {
             SDL_Rect screen;
             // Enough of the title bar to take hold of.
             const int grip = std::min(title.w, static_cast<int>(Px(120.0f)));
-            if (SDL_GetDisplayUsableBounds(i, &screen) == 0 && title.x + title.w >= screen.x + grip &&
+            if (SDL_GetDisplayUsableBounds(displays[i], &screen) && title.x + title.w >= screen.x + grip &&
                 title.x <= screen.x + screen.w - grip && title.y >= screen.y && title.y <= screen.y + screen.h - grip) {
                 SDL_SetWindowPosition(window_, title.x, title.y);
-                return;
+                placed = true;
+                break;
             }
+        }
+        SDL_free(displays);
+        if (placed) {
+            return;
         }
     }
     SDL_SetWindowPosition(window_, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
@@ -459,14 +467,14 @@ void App::PlaceWindow() {
 
 
 void App::ShutdownSdl() {
-    for (SDL_GameController* pad : pads_) {
-        SDL_GameControllerClose(pad);
+    for (SDL_Gamepad* pad : pads_) {
+        SDL_CloseGamepad(pad);
     }
     pads_.clear();
     pad_ = nullptr;
     if (imgui_ready_) {
         ImGui_ImplOpenGL3_Shutdown();
-        ImGui_ImplSDL2_Shutdown();
+        ImGui_ImplSDL3_Shutdown();
         ImGui::DestroyContext();
         imgui_ready_ = false;
     }
@@ -474,9 +482,9 @@ void App::ShutdownSdl() {
         UnwatchFileDrags(window_);
     }
     CloseAudio();
-    if (mic_device_ != 0) {
-        SDL_CloseAudioDevice(mic_device_);
-        mic_device_ = 0;
+    if (mic_stream_ != nullptr) {
+        SDL_DestroyAudioStream(mic_stream_);
+        mic_stream_ = nullptr;
     }
     StopThreads(); // after ImGui, which holds gamepads of its own
     if (texture_ != 0u && gl_context_) {
@@ -490,7 +498,7 @@ void App::ShutdownSdl() {
         texture_ = 0u;
     }
     if (gl_context_) {
-        SDL_GL_DeleteContext(gl_context_);
+        SDL_GL_DestroyContext(gl_context_);
         gl_context_ = nullptr;
     }
     if (window_) {
@@ -505,14 +513,12 @@ std::filesystem::path App::BasePath() const {
     if (!options_.home.empty()) {
         return options_.home;
     }
-    char* base = SDL_GetBasePath();
+    const char* base = SDL_GetBasePath();
     if (!base) {
         std::error_code error;
         return std::filesystem::current_path(error);
     }
-    const std::filesystem::path path = std::filesystem::u8path(base);
-    SDL_free(base);
-    return path;
+    return std::filesystem::u8path(base);
 }
 
 
@@ -568,7 +574,7 @@ void App::RebuildBindings() {
     std::transform(settings_.hotkeys.begin(), settings_.hotkeys.end(), hotkeys_.begin(), ParseChord);
     for (size_t i = 0; i < Settings::kButtonCount; ++i) {
         bindings_[i] = SDL_GetScancodeFromName(Keys()[i].c_str());
-        pad_bindings_[i] = SDL_GameControllerGetButtonFromString(Pad()[i].c_str());
+        pad_bindings_[i] = SDL_GetGamepadButtonFromString(Pad()[i].c_str());
     }
     pad_mask_ = 0u;
     held_mask_ = 0u; // a held key may no longer map to its button; the release reaches the core next frame

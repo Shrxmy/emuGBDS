@@ -102,14 +102,14 @@ void App::OpenFilePicker(Browse kind, const std::string& title, const std::files
     // Use the native OS file explorer for interactive runs; hidden UI tests keep the in-app picker.
     if (!options_.hidden) {
         FadeOutAudio();
-        if (audio_device_ != 0) {
-            SDL_PauseAudioDevice(audio_device_, 1);
+        if (audio_stream_ != nullptr) {
+            SDL_PauseAudioStreamDevice(audio_stream_);
         }
         std::filesystem::path chosen;
         std::filesystem::path visited;
         const FileDialogResult result = OpenNativeFileDialog(window_, title, start, filters, chosen, &visited);
-        if (audio_device_ != 0) {
-            SDL_PauseAudioDevice(audio_device_, 0);
+        if (audio_stream_ != nullptr) {
+            SDL_ResumeAudioStreamDevice(audio_stream_);
         }
         // Reset frame pacing so time spent browsing in Explorer is not counted as a stall.
         last_frame_ = Clock::time_point{};
@@ -703,10 +703,10 @@ void App::DrawAbout() {
     ImGui::Spacing();
     ImGui::TextWrapped("Written from hardware documentation alone. No accounts, no ads, no telemetry. It never goes online and does not update itself: new versions are on its release page.");
     ImGui::SeparatorText("Thanks to");
-    SDL_version sdl{};
-    SDL_GetVersion(&sdl);
+    const int sdl_ver = SDL_GetVersion();
     ImGui::BulletText("Martin Korth, for GBATEK");
-    ImGui::BulletText("Sam Lantinga and contributors, for SDL %u.%u.%u", sdl.major, sdl.minor, sdl.patch);
+    ImGui::BulletText("Sam Lantinga and contributors, for SDL %d.%d.%d",
+        SDL_VERSIONNUM_MAJOR(sdl_ver), SDL_VERSIONNUM_MINOR(sdl_ver), SDL_VERSIONNUM_MICRO(sdl_ver));
     ImGui::BulletText("Omar Cornut and contributors, for Dear ImGui %s", IMGUI_VERSION);
     ImGui::BulletText("The authors of the public test ROMs");
     ImGui::Spacing();

@@ -9,33 +9,32 @@
 namespace emugbds::frontend {
 
 void App::OpenAudio() {
-    if (audio_device_ != 0 || audio_failed_) {
+    if (audio_stream_ != nullptr || audio_failed_) {
         return;
     }
     // Audio is optional: without a device the loop falls back to the frame timer.
-    if (SDL_WasInit(SDL_INIT_AUDIO) != 0u || SDL_InitSubSystem(SDL_INIT_AUDIO) == 0) {
+    if (SDL_WasInit(SDL_INIT_AUDIO) != 0u || SDL_InitSubSystem(SDL_INIT_AUDIO)) {
         SDL_AudioSpec want{};
         want.freq = kSampleRate;
-        want.format = AUDIO_S16SYS;
+        want.format = SDL_AUDIO_S16;
         want.channels = 2;
-        want.samples = 512;
-        audio_device_ = SDL_OpenAudioDevice(nullptr, 0, &want, nullptr, 0); // SDL converts to the device format.
+        audio_stream_ = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &want, nullptr, nullptr);
     }
-    if (audio_device_ == 0) {
+    if (audio_stream_ == nullptr) {
         audio_failed_ = true;
         std::cerr << "[audio] disabled: " << SDL_GetError() << "\n";
         return;
     }
     audio_gain_ = 0.0f;
     audio_fed_ = false;
-    SDL_PauseAudioDevice(audio_device_, 0);
+    SDL_ResumeAudioStreamDevice(audio_stream_);
 }
 
 
 void App::CloseAudio() {
-    if (audio_device_ != 0) {
-        SDL_CloseAudioDevice(audio_device_);
-        audio_device_ = 0;
+    if (audio_stream_ != nullptr) {
+        SDL_DestroyAudioStream(audio_stream_);
+        audio_stream_ = nullptr;
     }
     audio_failed_ = false;
 }
@@ -58,8 +57,8 @@ void App::RunEmulation(Clock::time_point frame_begin) {
         TickOnce(!step_);
         return;
     }
-    if (audio_device_ != 0) {
-        SDL_ClearQueuedAudio(audio_device_); // sped-up sound is noise; drop it
+    if (audio_stream_ != nullptr) {
+        SDL_ClearAudioStream(audio_stream_); // sped-up sound is noise; drop it
         audio_gain_ = 0.0f;
         audio_fed_ = false;
     }
@@ -99,7 +98,7 @@ bool App::TickOnce(bool queue_audio) {
         became_gba_ = true; // the window's thread does the rest: CoverStalls ticks as well
         FadeOutAudio();
     }
-    if (queue_audio && audio_device_ != 0) {
+    if (queue_audio && audio_stream_ != nullptr) {
         runtime::OutputBundle output{};
         session_->kernel().PollOutputs(output);
         if (output.audio.has_value()) {
@@ -144,10 +143,11 @@ void App::StretchAudio(uint32_t queued) {
 
 
 void App::QueueAudio(const runtime::AudioChunk& audio) {
-    const uint32_t queued = SDL_GetQueuedAudioSize(audio_device_);
+    const int queued_signed = SDL_GetAudioStreamQueued(audio_stream_);
+    const uint32_t queued = queued_signed > 0 ? static_cast<uint32_t>(queued_signed) : 0u;
     if (queued > kAudioQueueTargetBytes * 4u) {
         // Uncapped runs or a stalled device outpace playback; drop instead of lagging.
-        SDL_ClearQueuedAudio(audio_device_);
+        SDL_ClearAudioStream(audio_stream_);
         audio_gain_ = 0.0f;
         audio_fed_ = false;
     } else if (queued == 0u) {
@@ -158,7 +158,7 @@ void App::QueueAudio(const runtime::AudioChunk& audio) {
     const bool priming = !audio_fed_;
     if (priming) {
         const std::vector<uint8_t> silence(kAudioQueueTargetBytes, 0u); // the head start the queue should always have
-        SDL_QueueAudio(audio_device_, silence.data(), kAudioQueueTargetBytes);
+        SDL_PutAudioStreamData(audio_stream_, silence.data(), static_cast<int>(kAudioQueueTargetBytes));
         audio_level_ = static_cast<double>(kAudioQueueTargetBytes) / (kSampleBytes * kSampleRate);
         audio_fed_ = true;
     }
@@ -179,12 +179,12 @@ void App::QueueAudio(const runtime::AudioChunk& audio) {
         audio_last_ = {audio_tail_[audio_tail_.size() - 2u], audio_tail_.back()};
     }
     frame_time_ = std::chrono::duration<double>(static_cast<double>(pairs) / kSampleRate);
-    SDL_QueueAudio(audio_device_, audio_tail_.data(), static_cast<uint32_t>(audio_tail_.size() * sizeof(int16_t)));
+    SDL_PutAudioStreamData(audio_stream_, audio_tail_.data(), static_cast<int>(audio_tail_.size() * sizeof(int16_t)));
 }
 
 
 void App::FadeOutAudio() {
-    if (audio_device_ == 0 || !audio_fed_ || audio_tail_.empty()) {
+    if (audio_stream_ == nullptr || !audio_fed_ || audio_tail_.empty()) {
         return;
     }
     const size_t pairs = audio_tail_.size() / 2u;
@@ -195,7 +195,7 @@ void App::FadeOutAudio() {
             fade[i * 2u + side] = static_cast<int16_t>(static_cast<float>(audio_tail_[(pairs - 1u - i) * 2u + side]) * gain);
         }
     }
-    SDL_QueueAudio(audio_device_, fade.data(), static_cast<uint32_t>(fade.size() * sizeof(int16_t)));
+    SDL_PutAudioStreamData(audio_stream_, fade.data(), static_cast<int>(fade.size() * sizeof(int16_t)));
     audio_gain_ = 0.0f;
     audio_fed_ = false;
 }
@@ -387,9 +387,10 @@ void App::Pace(Clock::time_point frame_begin, bool emulated, bool fast) {
         // percent. A virtual one can be off by 1%, and a limit below that lets the queue run dry again and again.
         std::chrono::duration<double> length = frame_time_;
         double missing = 0.0; // seconds of sound, from what the queue should hold
-        if (audio_device_ != 0 && audio_fed_) {
+        if (audio_stream_ != nullptr && audio_fed_) {
             constexpr double kTarget = static_cast<double>(kAudioQueueTargetBytes) / (kSampleBytes * kSampleRate);
-            const double queued = static_cast<double>(SDL_GetQueuedAudioSize(audio_device_)) / (kSampleBytes * kSampleRate);
+            const int queued_signed = SDL_GetAudioStreamQueued(audio_stream_);
+            const double queued = static_cast<double>(queued_signed > 0 ? queued_signed : 0) / (kSampleBytes * kSampleRate);
             missing = queued > 0.0 ? std::clamp(kTarget - queued, 0.0, 0.05) : 0.0; // an empty one starts over, see QueueAudio
             audio_level_ += (queued - audio_level_) * 0.05;
             length *= 1.0 + std::clamp((audio_level_ - kTarget) * 0.5, -0.015, 0.015);
@@ -479,7 +480,7 @@ void App::ToggleFullscreen() {
         SDL_GetWindowPosition(window_, &windowed_.x, &windowed_.y);
         resize_pending_ = false;
     }
-    if (SDL_SetWindowFullscreen(window_, fullscreen_ ? 0u : SDL_WINDOW_FULLSCREEN_DESKTOP) != 0) {
+    if (!SDL_SetWindowFullscreen(window_, !fullscreen_)) {
         ShowNotice(std::string("Could not change to or from fullscreen: ") + SDL_GetError());
         return;
     }
@@ -502,13 +503,12 @@ void App::SaveScreenshot() {
     const runtime::VideoFrame& frame = *output.video;
     const std::string stamp = LocalTime(static_cast<int64_t>(std::time(nullptr)), "%Y%m%d-%H%M%S");
     const std::filesystem::path path = NewOutputFile("screenshots", GameName() + "-" + stamp, ".bmp");
-    SDL_Surface* source = SDL_CreateRGBSurfaceWithFormatFrom(const_cast<uint32_t*>(frame.pixels),
-        static_cast<int>(frame.width), static_cast<int>(frame.height), 32, static_cast<int>(frame.width * 4u),
-        SDL_PIXELFORMAT_ABGR8888);
-    SDL_Surface* rgb = source ? SDL_ConvertSurfaceFormat(source, SDL_PIXELFORMAT_RGB24, 0) : nullptr;
-    const bool saved = rgb && SDL_SaveBMP(rgb, path.u8string().c_str()) == 0;
-    SDL_FreeSurface(rgb);
-    SDL_FreeSurface(source);
+    SDL_Surface* source = SDL_CreateSurfaceFrom(static_cast<int>(frame.width), static_cast<int>(frame.height),
+        SDL_PIXELFORMAT_ABGR8888, const_cast<uint32_t*>(frame.pixels), static_cast<int>(frame.width * 4u));
+    SDL_Surface* rgb = source ? SDL_ConvertSurface(source, SDL_PIXELFORMAT_RGB24) : nullptr;
+    const bool saved = rgb && SDL_SaveBMP(rgb, path.u8string().c_str());
+    SDL_DestroySurface(rgb);
+    SDL_DestroySurface(source);
     if (saved) {
         ShowStatus("Saved " + ShortPath(path));
     } else {

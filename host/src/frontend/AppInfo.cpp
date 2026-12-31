@@ -162,7 +162,7 @@ std::string App::Diagnostics(bool name_game) {
     };
     const auto on = [](bool flag) { return std::string(flag ? "on" : "off"); };
     line("Written", LocalTime(static_cast<int64_t>(std::time(nullptr)), kTimeFormat));
-    line("System", std::string(SDL_GetPlatform()) + ", " + std::to_string(SDL_GetCPUCount()) + " threads, " + std::to_string(SDL_GetSystemRAM()) + " MB");
+    line("System", std::string(SDL_GetPlatform()) + ", " + std::to_string(SDL_GetNumLogicalCPUCores()) + " threads, " + std::to_string(SDL_GetSystemRAM()) + " MB");
     line("Graphics", gl(GL_RENDERER) + ", OpenGL " + gl(GL_VERSION));
     int width = 0;
     int height = 0;

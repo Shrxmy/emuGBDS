@@ -6,40 +6,32 @@
 namespace emugbds::frontend {
 namespace {
 
-constexpr std::array<std::pair<std::string_view, Uint16>, 3> kModifiers = {{
-    {"Ctrl+", static_cast<Uint16>(KMOD_CTRL)}, {"Alt+", static_cast<Uint16>(KMOD_ALT)}, {"Shift+", static_cast<Uint16>(KMOD_SHIFT)}}};
+constexpr std::array<std::pair<std::string_view, SDL_Keymod>, 3> kModifiers = {{
+    {"Ctrl+", SDL_KMOD_CTRL}, {"Alt+", SDL_KMOD_ALT}, {"Shift+", SDL_KMOD_SHIFT}}};
 
-// -1 for no gamepad, which no event has.
-SDL_JoystickID PadId(SDL_GameController* pad) { return pad ? SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(pad)) : -1; }
+// 0 for no gamepad, which no valid SDL3 joystick ID has.
+SDL_JoystickID PadId(SDL_Gamepad* pad) { return pad ? SDL_GetGamepadID(pad) : 0; }
 
 bool IsModifier(SDL_Scancode key) { return key >= SDL_SCANCODE_LCTRL && key <= SDL_SCANCODE_RGUI; }
 
 } // namespace
 
 void App::HandleEvent(const SDL_Event& event) {
-    if (event.type != SDL_KEYDOWN || !Capturing()) { // a key being bound must not press a button as well
-        ImGui_ImplSDL2_ProcessEvent(&event);
+    if (event.type != SDL_EVENT_KEY_DOWN || !Capturing()) { // a key being bound must not press a button as well
+        ImGui_ImplSDL3_ProcessEvent(&event);
     }
-    if (event.type != SDL_JOYAXISMOTION && event.type != SDL_CONTROLLERAXISMOTION) {
+    if (event.type != SDL_EVENT_JOYSTICK_AXIS_MOTION && event.type != SDL_EVENT_GAMEPAD_AXIS_MOTION) {
         awake_until_ = Clock::now() + kAwakeTime;
     }
     const ImGuiIO& io = ImGui::GetIO();
-    switch (event.type) {
-    case SDL_QUIT:
-        quit_ = true;
-        break;
-    case SDL_DROPFILE:
-        OpenRom(std::filesystem::u8path(event.drop.file));
-        SDL_free(event.drop.file);
-        break;
-    case SDL_WINDOWEVENT:
+    if (event.type >= SDL_EVENT_WINDOW_FIRST && event.type <= SDL_EVENT_WINDOW_LAST) {
         presented_ = {}; // uncovered, resized, moved to another screen...
         if (event.window.windowID != SDL_GetWindowID(window_)) {
-            break;
+            return;
         }
-        if (event.window.event == SDL_WINDOWEVENT_CLOSE) {
+        if (event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) {
             quit_ = true;
-        } else if (event.window.event == SDL_WINDOWEVENT_FOCUS_LOST) {
+        } else if (event.type == SDL_EVENT_WINDOW_FOCUS_LOST) {
             held_mask_ = 0u; // keys released while unfocused never send KEYUP
             pad_mask_ = 0u;
             stick_mask_ = 0u;
@@ -50,7 +42,7 @@ void App::HandleEvent(const SDL_Event& event) {
                 paused_ = true;
                 auto_paused_ = true;
             }
-        } else if (event.window.event == SDL_WINDOWEVENT_FOCUS_GAINED) {
+        } else if (event.type == SDL_EVENT_WINDOW_FOCUS_GAINED) {
             recents_stale_ = true; // a game may have come back, or gone
             bios_stale_ = true;
             if (auto_paused_) {
@@ -58,28 +50,38 @@ void App::HandleEvent(const SDL_Event& event) {
                 auto_paused_ = false;
             }
         }
+        return;
+    }
+    switch (event.type) {
+    case SDL_EVENT_QUIT:
+        quit_ = true;
         break;
-    case SDL_CONTROLLERDEVICEADDED:
-        OpenPads();
-        break;
-    case SDL_AUDIODEVICEREMOVED:
-        // The open devices are closed here and opened again, on whatever is the default now, by the next frame.
-        if (event.adevice.which == audio_device_ && event.adevice.iscapture == 0) {
-            std::cerr << "[audio] the output device went away\n";
-            CloseAudio();
-        } else if (event.adevice.which == mic_device_ && event.adevice.iscapture != 0) {
-            SDL_CloseAudioDevice(mic_device_);
-            mic_device_ = 0;
+    case SDL_EVENT_DROP_FILE:
+        if (event.drop.data != nullptr) {
+            OpenRom(std::filesystem::u8path(event.drop.data));
         }
         break;
-    case SDL_AUDIODEVICEADDED:
-        (event.adevice.iscapture != 0 ? mic_failed_ : audio_failed_) = false; // worth another try
+    case SDL_EVENT_GAMEPAD_ADDED:
+        OpenPads();
         break;
-    case SDL_CONTROLLERDEVICEREMOVED:
-        ClosePad(event.cdevice.which);
+    case SDL_EVENT_AUDIO_DEVICE_REMOVED:
+        // The open devices are closed here and opened again, on whatever is the default now, by the next frame.
+        if (audio_stream_ != nullptr && event.adevice.which == SDL_GetAudioStreamDevice(audio_stream_) && !event.adevice.recording) {
+            std::cerr << "[audio] the output device went away\n";
+            CloseAudio();
+        } else if (mic_stream_ != nullptr && event.adevice.which == SDL_GetAudioStreamDevice(mic_stream_) && event.adevice.recording) {
+            SDL_DestroyAudioStream(mic_stream_);
+            mic_stream_ = nullptr;
+        }
         break;
-    case SDL_CONTROLLERBUTTONDOWN:
-        if (const auto pressed = std::find_if(pads_.begin(), pads_.end(), [&](SDL_GameController* pad) { return PadId(pad) == event.cbutton.which; });
+    case SDL_EVENT_AUDIO_DEVICE_ADDED:
+        (event.adevice.recording ? mic_failed_ : audio_failed_) = false; // worth another try
+        break;
+    case SDL_EVENT_GAMEPAD_REMOVED:
+        ClosePad(event.gdevice.which);
+        break;
+    case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
+        if (const auto pressed = std::find_if(pads_.begin(), pads_.end(), [&](SDL_Gamepad* pad) { return PadId(pad) == event.gbutton.which; });
             pressed == pads_.end()) {
             break; // A queued button press can outlive the controller.
         } else if (*pressed != pad_) {
@@ -91,7 +93,7 @@ void App::HandleEvent(const SDL_Event& event) {
             break; // the button was for that, not for the game
         }
         if (capture_pad_button_ >= 0) {
-            const char* name = SDL_GameControllerGetStringForButton(static_cast<SDL_GameControllerButton>(event.cbutton.button));
+            const char* name = SDL_GetGamepadStringForButton(static_cast<SDL_GamepadButton>(event.gbutton.button));
             if (name != nullptr) {
                 (capture_for_game_ ? Pad() : settings_.pad)[static_cast<size_t>(capture_pad_button_)] = name;
                 RebuildBindings();
@@ -101,33 +103,33 @@ void App::HandleEvent(const SDL_Event& event) {
             break;
         }
         for (size_t i = 0; i < Settings::kButtonCount; ++i) {
-            if (pad_bindings_[i] != SDL_CONTROLLER_BUTTON_INVALID && pad_bindings_[i] == event.cbutton.button) {
+            if (pad_bindings_[i] != SDL_GAMEPAD_BUTTON_INVALID && pad_bindings_[i] == event.gbutton.button) {
                 pad_mask_ |= 1u << i;
             }
         }
         break;
-    case SDL_CONTROLLERBUTTONUP:
-        if (event.cbutton.which != PadId(pad_)) {
+    case SDL_EVENT_GAMEPAD_BUTTON_UP:
+        if (event.gbutton.which != PadId(pad_)) {
             break;
         }
         for (size_t i = 0; i < Settings::kButtonCount; ++i) {
-            if (pad_bindings_[i] == event.cbutton.button) {
+            if (pad_bindings_[i] == event.gbutton.button) {
                 pad_mask_ &= ~(1u << i);
             }
         }
         break;
-    case SDL_CONTROLLERAXISMOTION:
+    case SDL_EVENT_GAMEPAD_AXIS_MOTION:
         UpdateStick();
         break;
-    case SDL_KEYDOWN:
+    case SDL_EVENT_KEY_DOWN:
         if (capture_pad_button_ >= 0) {
-            if (event.key.keysym.scancode == SDL_SCANCODE_ESCAPE) {
+            if (event.key.scancode == SDL_SCANCODE_ESCAPE) {
                 capture_pad_button_ = -1;
             }
             break;
         }
         if (capture_hotkey_ >= 0) {
-            const SDL_Scancode pressed = event.key.keysym.scancode;
+            const SDL_Scancode pressed = event.key.scancode;
             if (IsModifier(pressed)) {
                 break; // goes with the key still to come
             }
@@ -135,24 +137,24 @@ void App::HandleEvent(const SDL_Event& event) {
             if (pressed == SDL_SCANCODE_DELETE || pressed == SDL_SCANCODE_BACKSPACE) {
                 SetHotkey(index, "");
             } else if (pressed != SDL_SCANCODE_ESCAPE && *SDL_GetScancodeName(pressed) != '\0') {
-                Chord chord{pressed, 0};
+                Chord chord{pressed, SDL_KMOD_NONE};
                 for (const auto& [prefix, modifier] : kModifiers) {
-                    chord.modifiers = static_cast<Uint16>(chord.modifiers | ((event.key.keysym.mod & modifier) != 0 ? modifier : 0));
+                    chord.modifiers = static_cast<SDL_Keymod>(chord.modifiers | ((event.key.mod & modifier) != 0 ? modifier : SDL_KMOD_NONE));
                 }
                 SetHotkey(index, ChordName(chord));
             }
             break;
         }
         if (capture_button_ >= 0) {
-            if (event.key.keysym.scancode != SDL_SCANCODE_ESCAPE) {
-                (capture_for_game_ ? Keys() : settings_.keys)[static_cast<size_t>(capture_button_)] = SDL_GetScancodeName(event.key.keysym.scancode);
+            if (event.key.scancode != SDL_SCANCODE_ESCAPE) {
+                (capture_for_game_ ? Keys() : settings_.keys)[static_cast<size_t>(capture_button_)] = SDL_GetScancodeName(event.key.scancode);
                 RebuildBindings();
                 SaveSettings();
             }
             capture_button_ = -1;
             break;
         }
-        if (event.key.repeat != 0 || io.WantCaptureKeyboard) {
+        if (event.key.repeat || io.WantCaptureKeyboard) {
             break;
         }
         HandleHotkey(event.key);
@@ -160,39 +162,39 @@ void App::HandleEvent(const SDL_Event& event) {
             break;
         }
         for (size_t i = 0; i < Settings::kButtonCount; ++i) {
-            if (bindings_[i] != SDL_SCANCODE_UNKNOWN && bindings_[i] == event.key.keysym.scancode) {
+            if (bindings_[i] != SDL_SCANCODE_UNKNOWN && bindings_[i] == event.key.scancode) {
                 held_mask_ |= 1u << i;
                 pad_used_ = false;
             }
         }
         break;
-    case SDL_KEYUP:
-        if (event.key.keysym.scancode == hotkeys_[static_cast<size_t>(Hotkey::FastForward)].key) {
+    case SDL_EVENT_KEY_UP:
+        if (event.key.scancode == hotkeys_[static_cast<size_t>(Hotkey::FastForward)].key) {
             fast_forward_hold_ = false;
         }
         for (size_t i = 0; i < Settings::kButtonCount; ++i) {
-            if (bindings_[i] == event.key.keysym.scancode) {
+            if (bindings_[i] == event.key.scancode) {
                 held_mask_ &= ~(1u << i);
             }
         }
         break;
-    case SDL_MOUSEBUTTONDOWN:
+    case SDL_EVENT_MOUSE_BUTTON_DOWN:
         if (event.button.windowID == SDL_GetWindowID(window_) &&
             event.button.button == SDL_BUTTON_LEFT && !io.WantCaptureMouse) {
             mouse_down_ = true;
-            mouse_x_ = event.button.x;
-            mouse_y_ = event.button.y;
+            mouse_x_ = static_cast<int>(event.button.x);
+            mouse_y_ = static_cast<int>(event.button.y);
         }
         break;
-    case SDL_MOUSEBUTTONUP:
+    case SDL_EVENT_MOUSE_BUTTON_UP:
         if (event.button.button == SDL_BUTTON_LEFT) {
             mouse_down_ = false;
         }
         break;
-    case SDL_MOUSEMOTION:
+    case SDL_EVENT_MOUSE_MOTION:
         if (event.motion.windowID == SDL_GetWindowID(window_)) {
-            mouse_x_ = event.motion.x;
-            mouse_y_ = event.motion.y;
+            mouse_x_ = static_cast<int>(event.motion.x);
+            mouse_y_ = static_cast<int>(event.motion.y);
             mouse_time_ = Clock::now();
         }
         break;
@@ -207,7 +209,7 @@ App::Chord App::ParseChord(const std::string& name) {
     std::string_view rest = name;
     for (const auto& [prefix, modifier] : kModifiers) {
         if (rest.substr(0, prefix.size()) == prefix) {
-            chord.modifiers = static_cast<Uint16>(chord.modifiers | modifier);
+            chord.modifiers = static_cast<SDL_Keymod>(chord.modifiers | modifier);
             rest.remove_prefix(prefix.size());
         }
     }
@@ -255,7 +257,7 @@ void App::SwapScreens() {
 
 
 void App::HandleHotkey(const SDL_KeyboardEvent& key) {
-    if (key.keysym.scancode == SDL_SCANCODE_ESCAPE) {
+    if (key.scancode == SDL_SCANCODE_ESCAPE) {
         if (DialogHasKeys()) {
             return; // it closes that, see BeginDialog and the questions
         }
@@ -272,11 +274,11 @@ void App::HandleHotkey(const SDL_KeyboardEvent& key) {
         return; // a question is waiting for its answer
     }
     const auto matches = [&key](const Chord& chord) {
-        const auto held = [&key](int modifier) { return (key.keysym.mod & modifier) != 0; };
-        const auto wanted = [&chord](int modifier) { return (chord.modifiers & modifier) != 0; };
+        const auto held = [&key](SDL_Keymod modifier) { return (key.mod & modifier) != 0; };
+        const auto wanted = [&chord](SDL_Keymod modifier) { return (chord.modifiers & modifier) != 0; };
         // Shift may be a game button that is held right now, so it only counts where it is asked for.
-        return chord.key != SDL_SCANCODE_UNKNOWN && chord.key == key.keysym.scancode && held(KMOD_CTRL) == wanted(KMOD_CTRL) &&
-            held(KMOD_ALT) == wanted(KMOD_ALT) && (held(KMOD_SHIFT) || !wanted(KMOD_SHIFT));
+        return chord.key != SDL_SCANCODE_UNKNOWN && chord.key == key.scancode && held(SDL_KMOD_CTRL) == wanted(SDL_KMOD_CTRL) &&
+            held(SDL_KMOD_ALT) == wanted(SDL_KMOD_ALT) && (held(SDL_KMOD_SHIFT) || !wanted(SDL_KMOD_SHIFT));
     };
     size_t found = kHotkeyCount;
     for (size_t i = 0; i < kHotkeyCount; ++i) {
@@ -329,15 +331,18 @@ void App::HandleHotkey(const SDL_KeyboardEvent& key) {
 // All of them, or a button on the second one would say nothing. Only pad_ plays.
 void App::OpenPads() {
     const size_t before = pads_.size();
-    for (int i = 0; i < SDL_NumJoysticks(); ++i) {
-        const SDL_JoystickID id = SDL_JoystickGetDeviceInstanceID(i);
-        if (!SDL_IsGameController(i) || std::any_of(pads_.begin(), pads_.end(), [id](SDL_GameController* pad) { return PadId(pad) == id; })) {
+    int count = 0;
+    SDL_JoystickID* ids = SDL_GetGamepads(&count);
+    for (int i = 0; ids != nullptr && i < count; ++i) {
+        const SDL_JoystickID id = ids[i];
+        if (std::any_of(pads_.begin(), pads_.end(), [id](SDL_Gamepad* pad) { return PadId(pad) == id; })) {
             continue;
         }
-        if (SDL_GameController* pad = SDL_GameControllerOpen(i)) {
+        if (SDL_Gamepad* pad = SDL_OpenGamepad(id)) {
             pads_.push_back(pad);
         }
     }
+    SDL_free(ids);
     if (pads_.size() == before) {
         return;
     }
@@ -350,23 +355,23 @@ void App::OpenPads() {
 }
 
 
-void App::UsePad(SDL_GameController* pad) {
+void App::UsePad(SDL_Gamepad* pad) {
     pad_ = pad;
     pad_mask_ = 0u; // what was held on the other one
     UpdateStick();
     if (pad_) {
-        const char* name = SDL_GameControllerName(pad_);
+        const char* name = SDL_GetGamepadName(pad_);
         ShowStatus(std::string("Gamepad: ") + (name != nullptr ? name : "connected"));
     }
 }
 
 
 void App::ClosePad(SDL_JoystickID which) {
-    const auto gone = std::find_if(pads_.begin(), pads_.end(), [which](SDL_GameController* pad) { return PadId(pad) == which; });
+    const auto gone = std::find_if(pads_.begin(), pads_.end(), [which](SDL_Gamepad* pad) { return PadId(pad) == which; });
     if (gone == pads_.end()) {
         return;
     }
-    SDL_GameController* const pad = *gone;
+    SDL_Gamepad* const pad = *gone;
     pads_.erase(gone);
     if (pad == pad_) {
         // An empty battery must not cost a life. Someone at the keyboard is not disturbed.
@@ -382,7 +387,7 @@ void App::ClosePad(SDL_JoystickID which) {
             status_.clear(); // the status bar says why it is paused, for as long as it is
         }
     }
-    SDL_GameControllerClose(pad);
+    SDL_CloseGamepad(pad);
 }
 
 
@@ -402,13 +407,13 @@ void App::UpdateStick() {
     if (!pad_) {
         return;
     }
-    const int x = SDL_GameControllerGetAxis(pad_, SDL_CONTROLLER_AXIS_LEFTX);
-    const int y = SDL_GameControllerGetAxis(pad_, SDL_CONTROLLER_AXIS_LEFTY);
+    const int x = SDL_GetGamepadAxis(pad_, SDL_GAMEPAD_AXIS_LEFTX);
+    const int y = SDL_GetGamepadAxis(pad_, SDL_GAMEPAD_AXIS_LEFTY);
     using input::GbaKey;
     using input::GbaKeyMask;
     stick_mask_ |= x > kThreshold ? GbaKeyMask(GbaKey::Right) : x < -kThreshold ? GbaKeyMask(GbaKey::Left) : 0u;
     stick_mask_ |= y > kThreshold ? GbaKeyMask(GbaKey::Down) : y < -kThreshold ? GbaKeyMask(GbaKey::Up) : 0u;
-    trigger_fast_forward_ = SDL_GameControllerGetAxis(pad_, SDL_CONTROLLER_AXIS_TRIGGERRIGHT) > kThreshold;
+    trigger_fast_forward_ = SDL_GetGamepadAxis(pad_, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) > kThreshold;
     pad_used_ = pad_used_ || stick_mask_ != 0u;
 }
 
@@ -417,8 +422,8 @@ void App::UpdateStick() {
 void App::ReadMotion(runtime::InputSnapshot& input) {
     if (pad_) {
         constexpr int kDeadZone = 12; // percent
-        const int x = SDL_GameControllerGetAxis(pad_, SDL_CONTROLLER_AXIS_RIGHTX) * 100 / 32767;
-        const int y = SDL_GameControllerGetAxis(pad_, SDL_CONTROLLER_AXIS_RIGHTY) * 100 / 32767;
+        const int x = SDL_GetGamepadAxis(pad_, SDL_GAMEPAD_AXIS_RIGHTX) * 100 / 32767;
+        const int y = SDL_GetGamepadAxis(pad_, SDL_GAMEPAD_AXIS_RIGHTY) * 100 / 32767;
         input.motion_x = std::abs(x) > kDeadZone ? x : 0;
         input.motion_y = std::abs(y) > kDeadZone ? y : 0;
     }
@@ -433,41 +438,46 @@ void App::ReadMotion(runtime::InputSnapshot& input) {
 
 void App::UpdateMicrophone() {
     const bool wanted = settings_.use_microphone && !mic_failed_ && session_ && ShowingDs() && !paused_;
-    if (wanted && mic_device_ == 0) {
-        SDL_AudioSpec want{};
-        want.freq = 16000;
-        want.format = AUDIO_S16SYS;
-        want.channels = 1;
-        want.samples = 512;
-        mic_device_ = SDL_OpenAudioDevice(nullptr, 1, &want, nullptr, 0); // SDL converts from the device format
-        if (mic_device_ == 0) {
+    if (wanted && mic_stream_ == nullptr) {
+        if (SDL_WasInit(SDL_INIT_AUDIO) == 0u && !SDL_InitSubSystem(SDL_INIT_AUDIO)) {
             mic_failed_ = true;
             ShowError(std::string("No microphone: ") + SDL_GetError());
             return;
         }
-        SDL_PauseAudioDevice(mic_device_, 0);
-    } else if (!wanted && mic_device_ != 0) {
-        SDL_CloseAudioDevice(mic_device_);
-        mic_device_ = 0;
+        SDL_AudioSpec want{};
+        want.freq = 16000;
+        want.format = SDL_AUDIO_S16;
+        want.channels = 1;
+        mic_stream_ = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_RECORDING, &want, nullptr, nullptr);
+        if (mic_stream_ == nullptr) {
+            mic_failed_ = true;
+            ShowError(std::string("No microphone: ") + SDL_GetError());
+            return;
+        }
+        SDL_ResumeAudioStreamDevice(mic_stream_);
+    } else if (!wanted && mic_stream_ != nullptr) {
+        SDL_DestroyAudioStream(mic_stream_);
+        mic_stream_ = nullptr;
     }
 }
 
 
 void App::SendInput() {
     runtime::InputSnapshot input{};
-    if (mic_device_ != 0) {
+    if (mic_stream_ != nullptr) {
         // Only the newest quarter second: anything older is a backlog nobody will hear.
-        constexpr Uint32 kKeepBytes = 16000u / 4u * 2u;
-        Uint32 bytes = SDL_GetQueuedAudioSize(mic_device_) & ~1u;
+        constexpr int kKeepBytes = 16000 / 4 * 2;
+        int bytes = SDL_GetAudioStreamAvailable(mic_stream_) & ~1;
         std::vector<int16_t> discard;
         if (bytes > kKeepBytes) {
-            discard.resize((bytes - kKeepBytes) / 2u);
-            SDL_DequeueAudio(mic_device_, discard.data(), bytes - kKeepBytes);
+            discard.resize(static_cast<size_t>((bytes - kKeepBytes) / 2));
+            SDL_GetAudioStreamData(mic_stream_, discard.data(), bytes - kKeepBytes);
             bytes = kKeepBytes;
         }
-        if (bytes != 0u) {
-            input.microphone.resize(bytes / 2u);
-            input.microphone.resize(SDL_DequeueAudio(mic_device_, input.microphone.data(), bytes) / 2u);
+        if (bytes > 0) {
+            input.microphone.resize(static_cast<size_t>(bytes / 2));
+            const int got = SDL_GetAudioStreamData(mic_stream_, input.microphone.data(), bytes);
+            input.microphone.resize(got > 0 ? static_cast<size_t>(got / 2) : 0u);
         }
     }
     const uint32_t held = held_mask_ | pad_mask_ | stick_mask_;
