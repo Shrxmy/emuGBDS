@@ -660,7 +660,7 @@ bool VideoVulkan::Render(ImDrawData* data, VsyncMode vsync, const std::array<Scr
                     int(params.color_correction),
                     int(params.lcd_ghosting && v.has_previous),
                     params.console_type,
-                    0};
+                    quads[i].rotation / 90};
                 v.CmdPushConstants(frame.CommandBuffer, v.pipeline_layout,
                                    VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(push), &push);
                 v.CmdDraw(frame.CommandBuffer, 6, 1, 0, 0);

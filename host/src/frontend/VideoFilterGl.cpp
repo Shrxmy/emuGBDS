@@ -366,7 +366,7 @@ void VideoFilterGl::Draw(
         // Each DS screen clamps independently so interpolation cannot cross the hinge.
         glUniform2f_(loc_uv_min_, u0 + 0.5f * inv_w, v0 + 0.5f * inv_h);
         glUniform2f_(loc_uv_max_, u1 - 0.5f * inv_w, v1 - 0.5f * inv_h);
-        const float verts[24] = {
+        float verts[24] = {
             x0, y0, u0, v0,
             x1, y0, u1, v0,
             x1, y1, u1, v1,
@@ -374,6 +374,13 @@ void VideoFilterGl::Draw(
             x1, y1, u1, v1,
             x0, y1, u0, v1,
         };
+        for (int vertex = 0; vertex < 6; ++vertex) {
+            float& u = verts[vertex * 4 + 2];
+            float& v = verts[vertex * 4 + 3];
+            const auto uv = ScreenUv((u - u0) / (u1 - u0), (v - v0) / (v1 - v0), quads[i].rotation);
+            u = u0 + uv.first * (u1 - u0);
+            v = v0 + uv.second * (v1 - v0);
+        }
         glBufferData_(GL_ARRAY_BUFFER, sizeof(verts), verts, GL_STREAM_DRAW);
         glDrawArrays(GL_TRIANGLES, 0, 6);
     }

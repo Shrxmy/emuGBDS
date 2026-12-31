@@ -54,6 +54,28 @@ int32_t Vector10(uint32_t value) noexcept {
 
 } // namespace
 
+void Gpu3d::SetVideoOptions(int scale, bool texture_filter) {
+    const uint32_t wanted = static_cast<uint32_t>(std::clamp(scale, 1, 4));
+    if (wanted == scale_ && texture_filter == texture_filter_) return;
+    FinishRender();
+    // A helper specializes its raster loops for these options. Recreate it after an option change.
+    if (helper_.joinable()) {
+        { const std::lock_guard<std::mutex> lock(helper_mutex_); helper_stop_ = true; }
+        helper_cv_.notify_all();
+        helper_.join();
+        helper_stop_ = false;
+    }
+    scale_ = wanted;
+    texture_filter_ = texture_filter;
+    const size_t count = kWidth * kHeight * scale_ * scale_;
+    hd_color_.assign(scale_ > 1 ? count : 0, 0);
+    hd_alpha_.assign(scale_ > 1 ? count : 0, 0);
+    rgb6_.resize(count); depth_.resize(count); translucent_id_.resize(count);
+    opaque_id_.resize(count); pixel_flags_.resize(count); coverage_.resize(count);
+    behind_rgb_.resize(count); behind_depth_.resize(count); behind_alpha_.resize(count);
+    frame_current_ = false;
+}
+
 void Gpu3d::Reset() {
     FinishRender();
     fifo_.clear();
@@ -95,17 +117,19 @@ void Gpu3d::Reset() {
     geometry_flags_ = rendering_flags_ = 0u;
     render_regs_.fill(0u);
     one_dot_depth_ = 0x7FFFu;
+    std::fill(hd_color_.begin(), hd_color_.end(), 0u);
+    std::fill(hd_alpha_.begin(), hd_alpha_.end(), 0u);
     color_.fill(0u);
     alpha_.fill(0u);
-    rgb6_.assign(kWidth * kHeight, 0u);
-    depth_.assign(kWidth * kHeight, 0u);
-    translucent_id_.assign(kWidth * kHeight, -1);
-    opaque_id_.assign(kWidth * kHeight, 0u);
-    pixel_flags_.assign(kWidth * kHeight, 0u);
-    coverage_.assign(kWidth * kHeight, 0u);
-    behind_rgb_.assign(kWidth * kHeight, 0u);
-    behind_depth_.assign(kWidth * kHeight, 0u);
-    behind_alpha_.assign(kWidth * kHeight, 0u);
+    rgb6_.assign(kWidth * kHeight * scale_ * scale_, 0u);
+    depth_.assign(kWidth * kHeight * scale_ * scale_, 0u);
+    translucent_id_.assign(kWidth * kHeight * scale_ * scale_, -1);
+    opaque_id_.assign(kWidth * kHeight * scale_ * scale_, 0u);
+    pixel_flags_.assign(kWidth * kHeight * scale_ * scale_, 0u);
+    coverage_.assign(kWidth * kHeight * scale_ * scale_, 0u);
+    behind_rgb_.assign(kWidth * kHeight * scale_ * scale_, 0u);
+    behind_depth_.assign(kWidth * kHeight * scale_ * scale_, 0u);
+    behind_alpha_.assign(kWidth * kHeight * scale_ * scale_, 0u);
 }
 
 
@@ -911,6 +935,13 @@ void Gpu3d::SyncState(core::StateStream& s) {
     s.Value(one_dot_depth_);
     s.Value(color_);
     s.Value(alpha_);
+    if (s.loading() && s.ok() && scale_ > 1) {
+        // Presentation buffers are derived; initialize from the saved native picture until the next render.
+        for (uint32_t y = 0; y < kHeight * scale_; ++y) for (uint32_t x = 0; x < kWidth * scale_; ++x) {
+            hd_color_[y * kWidth * scale_ + x] = color_[(y / scale_) * kWidth + x / scale_];
+            hd_alpha_[y * kWidth * scale_ + x] = alpha_[(y / scale_) * kWidth + x / scale_];
+        }
+    }
     if (s.version() >= 7u) {
         s.Value(busy_);
         s.Value(executing_);

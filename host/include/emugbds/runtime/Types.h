@@ -27,6 +27,9 @@ enum class TransitionTrigger {
 };
 
 struct BootConfig {
+    int ds_3d_scale = 1;
+    bool ds_3d_texture_filter = false;
+    core::Slot2Accessory slot2_accessory = core::Slot2Accessory::Auto;
     core::ModeHint mode_hint = core::ModeHint::Auto;
     std::optional<std::filesystem::path> nds_rom_path;
     std::optional<std::filesystem::path> gba_rom_path;

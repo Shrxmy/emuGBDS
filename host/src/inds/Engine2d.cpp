@@ -173,6 +173,47 @@ void Engine2d::RenderLine(uint32_t y, bool enabled, uint32_t* out) noexcept {
 }
 
 
+void Engine2d::RenderLineHd(uint32_t y, bool enabled, const uint32_t* native, uint32_t* out, uint32_t scale) noexcept {
+    if (unseen_) return;
+    const uint32_t control = dispcnt() & ~(static_cast<uint32_t>(hidden_layers_) << 8u);
+    const bool use_3d = gpu3d_ && enabled && ((control >> 16u) & 3u) == 1u &&
+        (control & (1u << 7)) == 0u && (control & (1u << 8)) != 0u &&
+        ((control & (1u << 3)) != 0u || (control & 7u) == 6u);
+    if (!use_3d) {
+        for (uint32_t dy = 0; dy < scale; ++dy) for (uint32_t x = 0; x < kWidth; ++x)
+            std::fill_n(out + dy * kWidth * scale + x * scale, scale, native[x]);
+        return;
+    }
+    const auto saved_bg = bg_line_[0];
+    const auto saved_alpha = bg0_alpha_;
+    const auto saved_composed = composed_;
+    const bool saved_active = bg_active_[0], saved_translucent = bg0_translucent_;
+    const uint32_t hofs = Reg16(kBgOfs) & 511u;
+    std::array<uint32_t, kWidth> pixels{};
+    for (uint32_t dy = 0; dy < scale; ++dy) for (uint32_t dx = 0; dx < scale; ++dx) {
+        bg_active_[0] = false;
+        bg0_translucent_ = false;
+        for (uint32_t x = 0; x < kWidth; ++x) {
+            const uint32_t sx = (x + hofs) & 511u;
+            const uint8_t alpha = sx < kWidth ? gpu3d_->hd_alpha(sx * scale + dx, y * scale + dy) : 0;
+            bg_line_[0][x] = alpha ? static_cast<int16_t>(gpu3d_->hd_color(sx * scale + dx, y * scale + dy) & 0x7FFFu) : -1;
+            bg0_alpha_[x] = alpha;
+            bg_active_[0] |= alpha != 0;
+            bg0_translucent_ |= alpha != 0 && alpha != 31;
+        }
+        const auto setup = SetupLine();
+        ComposeBlendLine(setup);
+        ShowLine(y, enabled, control, 1u, pixels.data());
+        for (uint32_t x = 0; x < kWidth; ++x) out[dy * kWidth * scale + x * scale + dx] = pixels[x];
+    }
+    bg_line_[0] = saved_bg;
+    bg0_alpha_ = saved_alpha;
+    composed_ = saved_composed;
+    bg_active_[0] = saved_active;
+    bg0_translucent_ = saved_translucent;
+}
+
+
 void Engine2d::DrawLine(uint32_t y, bool enabled, uint32_t* out) noexcept {
     const uint32_t control = dispcnt() & ~(static_cast<uint32_t>(hidden_layers_) << 8u);
     uint32_t display_mode = (control >> 16u) & 3u;

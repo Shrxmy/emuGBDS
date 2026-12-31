@@ -278,7 +278,7 @@ void App::DrawMenuBar() {
             ImGui::EndMenu();
         }
         if (ImGui::BeginMenu("DS screens")) {
-            for (const DsLayout layout : {DsLayout::Vertical, DsLayout::Horizontal}) {
+            for (const DsLayout layout : {DsLayout::Vertical, DsLayout::Horizontal, DsLayout::Hybrid, DsLayout::Single}) {
                 if (ImGui::MenuItem(LayoutLabel(layout), nullptr, Layout() == layout)) {
                     Layout() = layout;
                     ResizeWindow();

@@ -59,6 +59,9 @@ bool InHouseDsCoreAdapter::Configure(const core::BootRequest& request, std::stri
     firmware_save_in_memory_ = request.firmware_save_in_memory;
     slot2_save_in_memory_ = request.slot2_save_in_memory;
     trace_transition_ = request.trace_transition;
+    ds_3d_scale_ = request.ds_3d_scale;
+    ds_3d_texture_filter_ = request.ds_3d_texture_filter;
+    slot2_accessory_ = request.slot2_accessory;
     configured_ = true;
     return true;
 }
@@ -74,6 +77,8 @@ bool InHouseDsCoreAdapter::Initialize(std::string& error) {
 
     // Each session starts from a fresh core; allocating here keeps failures reportable.
     core_ = std::make_unique<inds::Core>(dsi_mode_ ? inds::ConsoleModel::Dsi : inds::ConsoleModel::Ds);
+    core_->SetVideoOptions(ds_3d_scale_, ds_3d_texture_filter_);
+    core_->SetSlot2Accessory(dsi_mode_ ? core::Slot2Accessory::None : slot2_accessory_);
     core_->set_menu_boot(ds_menu_);
     core_->EnableLocalWireless(local_wireless_);
     core_->set_save_in_memory(save_in_memory_);
@@ -230,8 +235,8 @@ bool InHouseDsCoreAdapter::GetVideoFrame(runtime::VideoFrame& out_frame) const n
         return false;
     }
     out_frame.format = runtime::PixelFormat::ABGR8888;
-    out_frame.width = inds::Core::kScreenWidth;
-    out_frame.height = inds::Core::kScreenHeight * 2u;
+    out_frame.width = inds::Core::kScreenWidth * core_->video_scale();
+    out_frame.height = inds::Core::kScreenHeight * 2u * core_->video_scale();
     out_frame.pixels = core_->frame_pixels();
     return true;
 }

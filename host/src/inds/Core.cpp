@@ -222,10 +222,12 @@ bool Core::RunFrame(std::string& error) {
         return false;
     }
 
+    bus_.AdvanceSlot2Rumble();
     bus_.io().sound().ClearSamples();
     if (cpus_active_ && bus_.io().sleeping()) {
         bus_.io().AdvanceClock(kArm7CyclesPerFrame);
         if (!bus_.io().WakeRequested(1)) {
+            std::fill(hd_frame_.begin(), hd_frame_.end(), 0xFF000000u);
             std::fill(frame_.begin(), frame_.end(), 0xFF000000u); // everything is off, the screens included
             ++frame_counter_;
             FlushSaveWhenIdle();
@@ -465,6 +467,18 @@ void Core::SetTouch(bool down, uint32_t x, uint32_t y) {
 }
 
 
+void Core::SetVideoOptions(int scale, bool texture_filter) {
+    bus_.gpu3d().SetVideoOptions(scale, texture_filter);
+    const uint32_t s = video_scale();
+    if (s == 1) { hd_frame_.clear(); return; }
+    const size_t count = kScreenWidth * kScreenHeight * 2u * s * s;
+    if (hd_frame_.size() == count) return;
+    hd_frame_.resize(count);
+    for (uint32_t y = 0; y < kScreenHeight * 2u * s; ++y) for (uint32_t x = 0; x < kScreenWidth * s; ++x)
+        hd_frame_[y * kScreenWidth * s + x] = frame_[(y / s) * kScreenWidth + x / s];
+}
+
+
 void Core::RenderLine(uint32_t line) {
     const uint16_t powcnt = bus_.io().powcnt(0);
     uint32_t* top = &frame_[line * kScreenWidth];
@@ -472,11 +486,23 @@ void Core::RenderLine(uint32_t line) {
     if ((powcnt & 1u) == 0u) {
         std::fill(top, top + kScreenWidth, 0xFF000000u); // LCDs off
         std::fill(bottom, bottom + kScreenWidth, 0xFF000000u);
+        if (!hd_frame_.empty()) {
+            const uint32_t s = video_scale();
+            std::fill_n(hd_frame_.data() + line * kScreenWidth * s * s, kScreenWidth * s * s, 0xFF000000u);
+            std::fill_n(hd_frame_.data() + (kScreenHeight + line) * kScreenWidth * s * s, kScreenWidth * s * s, 0xFF000000u);
+        }
         return;
     }
     const bool a_on_top = (powcnt & 0x8000u) != 0u; // POWCNT1 display swap
     bus_.engine(0).RenderLine(line, (powcnt & 2u) != 0u, a_on_top ? top : bottom);
     bus_.engine(1).RenderLine(line, (powcnt & 0x200u) != 0u, a_on_top ? bottom : top);
+    if (!hd_frame_.empty()) {
+        const uint32_t s = video_scale();
+        uint32_t* hd_top = hd_frame_.data() + line * kScreenWidth * s * s;
+        uint32_t* hd_bottom = hd_top + kScreenHeight * kScreenWidth * s * s;
+        bus_.engine(0).RenderLineHd(line, (powcnt & 2u) != 0u, a_on_top ? top : bottom, a_on_top ? hd_top : hd_bottom, s);
+        bus_.engine(1).RenderLineHd(line, (powcnt & 0x200u) != 0u, a_on_top ? bottom : top, a_on_top ? hd_bottom : hd_top, s);
+    }
 }
 
 
@@ -1077,6 +1103,11 @@ void Core::SyncState(core::StateStream& s) {
         s.Require(balance <= int64_t{kArm7CyclesPerFrame} * bus_.io().Arm9ClockScale() && balance >= -(int64_t{1} << 40));
     }
     s.Buffer(frame_);
+    if (s.loading() && s.ok() && !hd_frame_.empty()) {
+        const uint32_t scale = video_scale();
+        for (uint32_t y = 0; y < kScreenHeight * 2u * scale; ++y) for (uint32_t x = 0; x < kScreenWidth * scale; ++x)
+            hd_frame_[y * kScreenWidth * scale + x] = frame_[(y / scale) * kScreenWidth + x / scale];
+    }
     bus_.SyncBios(s, arm9_.state().r[15], arm7_.state().r[15]);
 }
 

@@ -1857,6 +1857,38 @@ void TestIndsDefaultFirmware(TestContext& t) {
     std::filesystem::remove_all(dir);
 }
 
+void TestIndsSlot2Accessories(TestContext& t) {
+    emugbds::inds::MemoryBus bus;
+    auto& arm9 = bus.arm9();
+
+    // Rumble Pak: ID bit 1 cleared in open bus, and toggling AD1 pulses rumble_active().
+    bus.SetSlot2Accessory(emugbds::core::Slot2Accessory::RumblePak);
+    t.Expect((arm9.Read16(0x08000000u) & 0x0002u) == 0u, "Rumble Pak clears bit 1 in Slot-2 open-bus ID");
+    t.Expect(!bus.rumble_active(), "Rumble Pak starts idle");
+    arm9.Write16(0x08000000u, 0x0002u);
+    t.Expect(bus.rumble_active(), "Rumble Pak pulses active when AD1 toggles");
+    for (int i = 0; i < 4; ++i) bus.AdvanceSlot2Rumble();
+    t.Expect(!bus.rumble_active(), "Rumble Pak decays back to idle after a few frames");
+
+    // 8 MiB Memory Expansion Pak: unlock at 08240000h enables read/write at 09000000h..097FFFFFh.
+    bus.SetSlot2Accessory(emugbds::core::Slot2Accessory::MemoryExpansion);
+    t.Expect(arm9.Read8(0x080000B5u) == 0x24u && arm9.Read8(0x0801FFFFu) == 0x7Fu, "Memory Expansion Pak exposes option-pak ID");
+    arm9.Write16(0x09000000u, 0xBEEFu);
+    t.Expect(arm9.Read16(0x09000000u) == 0xFFFFu, "Expansion RAM ignores writes before unlock");
+    arm9.Write16(0x08240000u, 0x0001u); // unlock
+    arm9.Write16(0x09000000u, 0x1234u);
+    arm9.Write16(0x097FFFFEu, 0xCAFEu);
+    t.Expect(arm9.Read16(0x09000000u) == 0x1234u && arm9.Read16(0x097FFFFEu) == 0xCAFEu, "Unlocked 8 MiB Expansion RAM reads back");
+
+    // Save-state round-trip preserves expansion RAM.
+    std::vector<uint8_t> state;
+    std::string error;
+    t.Expect(emugbds::core::StateStream::Save([&](emugbds::core::StateStream& s) { bus.SyncState(s); }, state), "Memory Expansion state saves");
+    arm9.Write16(0x09000000u, 0x0000u);
+    t.Expect(emugbds::core::StateStream::Load([&](emugbds::core::StateStream& s) { bus.SyncState(s); }, state, error) &&
+        arm9.Read16(0x09000000u) == 0x1234u && arm9.Read16(0x097FFFFEu) == 0xCAFEu, "Memory Expansion state restores: " + error);
+}
+
 } // namespace
 
 std::vector<NamedTest> DsDevicesTests() {
@@ -1875,6 +1907,7 @@ std::vector<NamedTest> DsDevicesTests() {
         {"inds_geometry_and_wifi_stubs", &TestIndsGeometryAndWifiStubs},
         {"inds_sound", &TestIndsSound},
         {"inds_slot2_cartridge", &TestIndsSlot2Cartridge},
+        {"inds_slot2_accessories", &TestIndsSlot2Accessories},
         {"inds_math_unit", &TestIndsMathUnit},
         {"inds_rtc", &TestIndsRtc},
         {"inds_rtc_interrupts", &TestIndsRtcInterrupts},

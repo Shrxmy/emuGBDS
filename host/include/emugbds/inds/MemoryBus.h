@@ -5,6 +5,7 @@
 
 #include "emugbds/arm/Bus.h"
 #include "emugbds/core/RomImage.h"
+#include "emugbds/core/Types.h"
 #include "emugbds/inds/Cp15.h"
 #include "emugbds/inds/DsiNand.h"
 #include "emugbds/inds/DsiSdCard.h"
@@ -100,7 +101,18 @@ public:
     bool HasBlankDsiStage1() const noexcept;
     bool HasFirmware() const noexcept { return has_real_firmware_; }
     bool HasNdsRom() const noexcept { return !nds_rom_.empty(); }
-    bool HasSlot2Rom() const noexcept { return !slot2_rom_.empty(); }
+    bool HasSlot2Rom() const noexcept { return !slot2_rom_.empty() && Slot2CartridgeVisible(); }
+    void SetSlot2Accessory(core::Slot2Accessory accessory);
+    core::Slot2Accessory slot2_accessory() const noexcept {
+        if (dsi_) return core::Slot2Accessory::None;
+        return slot2_accessory_ == core::Slot2Accessory::Auto
+            ? (slot2_rom_.empty() ? core::Slot2Accessory::RumblePak : core::Slot2Accessory::None) : slot2_accessory_;
+    }
+    bool rumble_active() const noexcept { return slot2_accessory() == core::Slot2Accessory::RumblePak && rumble_frames_ != 0; }
+    void AdvanceSlot2Rumble() noexcept { if (rumble_frames_) --rumble_frames_; }
+    bool Slot2CartridgeVisible() const noexcept {
+        return !dsi_ && (slot2_accessory_ == core::Slot2Accessory::Auto || slot2_accessory_ == core::Slot2Accessory::None);
+    }
     const core::RomImage& nds_rom() const noexcept { return nds_rom_; }
     // The Slot-2 GBA cartridge's save chip (SRAM/FLASH at 0A000000h), saved to <gba rom>.sav.
     ingba::Backup& slot2_backup() noexcept { return slot2_backup_; }
@@ -293,6 +305,11 @@ private:
     std::vector<uint8_t> itcm_;
     std::vector<uint8_t> dtcm_;
     core::RomImage nds_rom_;
+    core::Slot2Accessory slot2_accessory_ = core::Slot2Accessory::None;
+    bool slot2_ram_unlocked_ = false;
+    bool rumble_latch_ = false;
+    uint8_t rumble_frames_ = 0;
+    std::vector<uint8_t> slot2_ram_;
     core::RomImage slot2_rom_;
     ingba::Backup slot2_backup_;
     uint8_t wramcnt_ = 3u;

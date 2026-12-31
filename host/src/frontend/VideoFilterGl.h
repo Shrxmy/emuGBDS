@@ -13,7 +13,18 @@ namespace emugbds::frontend {
 struct ScreenQuad {
     SDL_Rect src{};
     SDL_Rect dst{};
+    int rotation = 0; // clockwise degrees
 };
+
+// Destination position -> source position, shared by all renderers and touch input.
+inline std::pair<float, float> ScreenUv(float x, float y, int rotation) noexcept {
+    switch (rotation) {
+    case 90: return {y, 1.0f - x};
+    case 180: return {1.0f - x, 1.0f - y};
+    case 270: return {1.0f - y, x};
+    default: return {x, y};
+    }
+}
 
 struct FilterUniforms {
     VideoFilter filter = VideoFilter::Nearest;

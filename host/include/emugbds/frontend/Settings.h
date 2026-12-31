@@ -5,6 +5,7 @@
 // are ignored so an old or hand-edited file still loads.
 
 #include "emugbds/core/SaveVault.h"
+#include "emugbds/core/Types.h"
 
 #include <array>
 #include <cstddef>
@@ -19,7 +20,8 @@
 
 namespace emugbds::frontend {
 
-enum class DsLayout { Vertical, Horizontal };
+enum class DsLayout { Vertical, Horizontal, Hybrid, Single };
+using Slot2Accessory = core::Slot2Accessory;
 enum class Theme { System, Dark, Light }; // System: what Windows' apps use
 enum class GraphicsBackend { OpenGL, Vulkan, Software };
 enum class VideoFilter { Nearest, Bilinear, SharpBilinear, LcdGrid, SubpixelLcd, CrtScanlines, EdgeSmooth };
@@ -59,6 +61,12 @@ using Bindings = std::array<std::string, kButtonCount>; // one per game button
 
 // What one game does differently. An empty field follows the settings for all games.
 struct GameOverrides {
+    std::optional<VideoFilter> video_filter;
+    std::optional<bool> color_correction;
+    std::optional<bool> lcd_ghosting;
+    std::optional<int> ds_3d_scale;
+    std::optional<bool> ds_3d_texture_filter;
+    std::optional<int> ds_rotation;
     std::optional<int> scale;
     std::optional<DsLayout> ds_layout;
     std::optional<int> volume;
@@ -66,7 +74,8 @@ struct GameOverrides {
     std::optional<Bindings> keys;
     std::optional<Bindings> pad;
 
-    bool empty() const noexcept { return !scale && !ds_layout && !volume && !muted && !keys && !pad; }
+    bool empty() const noexcept { return !scale && !ds_layout && !volume && !muted && !keys && !pad &&
+        !video_filter && !color_correction && !lcd_ghosting && !ds_3d_scale && !ds_3d_texture_filter && !ds_rotation; }
 };
 
 struct Settings {
@@ -103,6 +112,10 @@ struct Settings {
     int gba_scale = 3;
     int ds_scale = 2;
     DsLayout ds_layout = DsLayout::Vertical;
+    int ds_3d_scale = 1;
+    bool ds_3d_texture_filter = false;
+    int ds_rotation = 0; // clockwise, in quarter turns
+    Slot2Accessory slot2_accessory = Slot2Accessory::Auto;
     int ds_gap = 0;               // between the DS screens, in DS pixels
     bool ds_swap = false;         // the touch screen first
     bool integer_scaling = false; // whole multiples only: even pixels, with a border around them

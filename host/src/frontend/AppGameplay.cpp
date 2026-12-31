@@ -248,9 +248,16 @@ bool App::UpdatePicture() {
 }
 
 
+void App::ApplyDsVideo() {
+    if (ShowingDs()) session_->ds().SetVideoOptions(
+        InEffect(&GameOverrides::ds_3d_scale, settings_.ds_3d_scale),
+        InEffect(&GameOverrides::ds_3d_texture_filter, settings_.ds_3d_texture_filter));
+}
+
 FilterUniforms App::FilterParams() const {
-    return {settings_.video_filter, settings_.filter_strength / 100.0f, settings_.color_correction,
-        settings_.lcd_ghosting, ShowingDs() ? 2 : ShowingGb() ? 0 : 1};
+    return {InEffect(&GameOverrides::video_filter, settings_.video_filter), settings_.filter_strength / 100.0f,
+        InEffect(&GameOverrides::color_correction, settings_.color_correction),
+        InEffect(&GameOverrides::lcd_ghosting, settings_.lcd_ghosting), ShowingDs() ? 2 : ShowingGb() ? 0 : 1};
 }
 
 ImTextureID App::CreateUiTexture(uint32_t width, uint32_t height, const void* pixels) {
@@ -323,7 +330,10 @@ bool App::InterfaceChanged() {
         const auto* first = static_cast<const unsigned char*>(bytes);
         interface_now_.insert(interface_now_.end(), first, first + size);
     };
-    add(&settings_.video_filter, sizeof(settings_.video_filter));
+    const auto effective_filter = FilterParams();
+    add(&effective_filter.filter, sizeof(effective_filter.filter));
+    add(&effective_filter.color_correction, sizeof(effective_filter.color_correction));
+    add(&effective_filter.lcd_ghosting, sizeof(effective_filter.lcd_ghosting));
     add(&settings_.filter_strength, sizeof(settings_.filter_strength));
     add(&settings_.color_correction, sizeof(settings_.color_correction));
     add(&settings_.lcd_ghosting, sizeof(settings_.lcd_ghosting));
@@ -362,11 +372,13 @@ bool App::DriverBusy() {
 
 
 void App::Render(bool new_picture) {
+    if (pad_) SDL_RumbleGamepad(pad_, 0, ShowingDs() && !paused_ && !session_->ds().core().memory().io().sleeping() &&
+        session_->ds().core().memory().rumble_active() ? 0x8000 : 0, 50);
     filter_count_ = 0;
     if (session_ && have_frame_) {
         std::array<SDL_Rect, 2> src{}, dst{};
         filter_count_ = Screens(src, dst);
-        for (int i = 0; i < filter_count_; ++i) filter_quads_[i] = {src[i], dst[i]};
+        for (int i = 0; i < filter_count_; ++i) filter_quads_[i] = {src[i], dst[i], ShowingDs() ? Rotation() : 0};
         if (!using_vulkan_ && !using_software_) {
             ImDrawList* list = ImGui::GetBackgroundDrawList(ImGui::GetMainViewport());
             list->AddCallback([](const ImDrawList*, const ImDrawCmd* cmd) {
@@ -533,11 +545,16 @@ void App::Pace(Clock::time_point frame_begin, bool emulated, bool fast) {
 
 
 std::pair<int, int> App::ContentSize() const {
-    const int gap = ShowingDs() ? settings_.ds_gap : 0;
-    if (ShowingDs() && Layout() == DsLayout::Horizontal) {
-        return {2 * kDsWidth + gap, kDsScreenHeight};
+    if (!ShowingDs()) return {static_cast<int>(texture_width_), static_cast<int>(texture_height_)};
+    const bool sideways = Rotation() == 90 || Rotation() == 270;
+    const int w = sideways ? kDsScreenHeight : kDsWidth;
+    const int h = sideways ? kDsWidth : kDsScreenHeight;
+    switch (Layout()) {
+    case DsLayout::Horizontal: return {2 * w + settings_.ds_gap, h};
+    case DsLayout::Hybrid: return {w + w / 2 + settings_.ds_gap, h};
+    case DsLayout::Single: return {w, h};
+    default: return {w, 2 * h + settings_.ds_gap};
     }
-    return {static_cast<int>(texture_width_), static_cast<int>(texture_height_) + gap};
 }
 
 
@@ -548,7 +565,6 @@ int App::Screens(std::array<SDL_Rect, 2>& src, std::array<SDL_Rect, 2>& dst) {
     const int top = fullscreen_ ? 0 : menu_height_; // in fullscreen the menu opens over the picture
     const int area_height = std::max(1, height - top - StatusBarHeight());
     const bool ds = ShowingDs();
-    const bool side_by_side = ds && Layout() == DsLayout::Horizontal;
     const auto [content_width, content_height] = ContentSize();
     float scale = std::min(static_cast<float>(width) / static_cast<float>(content_width),
         static_cast<float>(area_height) / static_cast<float>(content_height));
@@ -564,14 +580,32 @@ int App::Screens(std::array<SDL_Rect, 2>& src, std::array<SDL_Rect, 2>& dst) {
         dst[0] = {x, y, shown_width, shown_height};
         return 1;
     }
-    const int screen_width = static_cast<int>(static_cast<float>(kDsWidth) * scale);
-    const int screen_height = static_cast<int>(static_cast<float>(kDsScreenHeight) * scale);
+    const bool sideways = Rotation() == 90 || Rotation() == 270;
+    const int logical_w = sideways ? kDsScreenHeight : kDsWidth;
+    const int logical_h = sideways ? kDsWidth : kDsScreenHeight;
+    const int screen_width = static_cast<int>(logical_w * scale);
+    const int screen_height = static_cast<int>(logical_h * scale);
     const size_t first = settings_.ds_swap ? 1u : 0u;
-    src[0] = {0, 0, kDsWidth, kDsScreenHeight};
-    src[1] = {0, kDsScreenHeight, kDsWidth, kDsScreenHeight};
+    const int sw = static_cast<int>(texture_width_), sh = static_cast<int>(texture_height_ / 2u);
+    src[0] = {0, 0, sw, sh};
+    src[1] = {0, sh, sw, sh};
+    dst = {};
     dst[first] = {x, y, screen_width, screen_height};
-    dst[1u - first] = side_by_side ? SDL_Rect{x + shown_width - screen_width, y, screen_width, screen_height}
-                                   : SDL_Rect{x, y + shown_height - screen_height, screen_width, screen_height};
+    if (Layout() == DsLayout::Single) {
+        src[0] = src[first];
+        dst[0] = dst[first];
+        dst[1] = {};
+        return 1;
+    }
+    if (Layout() == DsLayout::Hybrid) {
+        const int small_w = static_cast<int>((logical_w / 2) * scale);
+        const int small_h = static_cast<int>((logical_h / 2) * scale);
+        dst[1u - first] = {x + shown_width - small_w, y + (shown_height - small_h) / 2, small_w, small_h};
+    } else if (Layout() == DsLayout::Horizontal) {
+        dst[1u - first] = {x + shown_width - screen_width, y, screen_width, screen_height};
+    } else {
+        dst[1u - first] = {x, y + shown_height - screen_height, screen_width, screen_height};
+    }
     return 2;
 }
 

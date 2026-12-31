@@ -52,7 +52,9 @@ bool VideoSoftware::Draw(const std::vector<uint32_t>& picture, const std::vector
             SDL_SetTextureScaleMode(texture_, SDL_SCALEMODE_NEAREST);
             pixels_.resize(size_t(width_) * height_);
         }
-        const float sx = float(q.dst.w) / q.src.w, sy = float(q.dst.h) / q.src.h;
+        const bool sideways = q.rotation == 90 || q.rotation == 270;
+        const float sx = float(sideways ? q.dst.h : q.dst.w) / q.src.w;
+        const float sy = float(sideways ? q.dst.w : q.dst.h) / q.src.h;
         const float visibility = std::clamp((std::min(sx, sy) - 1.5f) * 0.5f, 0.0f, 1.0f) * p.strength;
         const auto sample = [&](const std::vector<uint32_t>& image, float x, float y) {
             const auto get = [&](int ix, int iy) {
@@ -88,7 +90,8 @@ bool VideoSoftware::Draw(const std::vector<uint32_t>& picture, const std::vector
         };
         for (int y = 0; y < height_; ++y)
             for (int x = 0; x < width_; ++x) {
-                const float u = q.src.x + (x + 0.5f) / sx, v = q.src.y + (y + 0.5f) / sy;
+                const auto uv = ScreenUv((x + 0.5f) / width_, (y + 0.5f) / height_, q.rotation);
+                const float u = q.src.x + uv.first * q.src.w, v = q.src.y + uv.second * q.src.h;
                 Color color = sample(picture, u, v);
                 if (blend && p.lcd_ghosting && previous.size() == picture.size())
                     color = Mix(sample(previous, u, v), color, 0.55f);

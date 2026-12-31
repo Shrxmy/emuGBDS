@@ -23,7 +23,11 @@ vertex = '''#version 450
 void main() {
     const vec2 corners[6] = vec2[](vec2(0,0),vec2(1,0),vec2(1,1),vec2(0,0),vec2(1,1),vec2(0,1));
     vec2 corner = corners[gl_VertexIndex];
-    vUv = videoParams.uv.xy + corner * videoParams.uv.zw;
+    vec2 uv = corner;
+    if (videoParams.padding == 1) uv = vec2(corner.y, 1-corner.x);
+    else if (videoParams.padding == 2) uv = vec2(1-corner.x, 1-corner.y);
+    else if (videoParams.padding == 3) uv = vec2(1-corner.y, corner.x);
+    vUv = videoParams.uv.xy + uv * videoParams.uv.zw;
     gl_Position = vec4(videoParams.rect.xy + corner * videoParams.rect.zw, 0, 1);
 }
 '''

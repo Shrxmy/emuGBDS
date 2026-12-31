@@ -41,6 +41,11 @@ public:
     Gpu3d(const Gpu3d&) = delete;
     Gpu3d& operator=(const Gpu3d&) = delete;
     void Reset();
+    void SetVideoOptions(int scale, bool texture_filter);
+    uint32_t scale() const noexcept { return scale_; }
+    bool texture_filter() const noexcept { return texture_filter_; }
+    uint16_t hd_color(uint32_t x, uint32_t y) const noexcept { return hd_color_[y * kWidth * scale_ + x]; }
+    uint8_t hd_alpha(uint32_t x, uint32_t y) const noexcept { return hd_alpha_[y * kWidth * scale_ + x]; }
 
     // 4000320h-40006A3h (word aligned; mask selects byte lanes).
     uint32_t ReadWord(uint32_t address) const noexcept;
@@ -174,25 +179,44 @@ private:
     };
 
     void Render(uint16_t disp3dcnt) noexcept;
+    template <uint32_t Scale, bool Filter> void RenderScaled(uint16_t disp3dcnt) noexcept;
     void RenderEmpty(uint16_t disp3dcnt) noexcept;
+    template <uint32_t Scale, bool Filter>
     void RenderBand(int32_t band, bool split, uint16_t disp3dcnt, bool w_buffer, bool frame_aa, bool frame_edges,
         bool frame_fog, bool has_translucent, bool need_opaque_id, bool need_flags, bool do_post) noexcept;
+    template <uint32_t Scale>
     void ClearBand(int32_t band, bool split, uint16_t disp3dcnt, bool need_translucent_id, bool need_opaque_id,
         bool need_flags, bool need_coverage) noexcept;
+    template <uint32_t Scale>
     bool PreparePolygon(const Polygon& polygon, uint16_t disp3dcnt, int32_t alpha_ref, PreparedPolygon& out) const noexcept;
+    template <uint32_t Scale, bool Filter>
     void DrawPreparedPolygon(const PreparedPolygon& poly, uint16_t disp3dcnt, bool w_buffer, bool frame_aa, bool frame_edges,
         bool need_opaque_id, bool need_flags, int32_t band, bool split) noexcept;
-    template <uint32_t Format, bool FrameAa>
+    template <uint32_t Format, bool FrameAa, uint32_t Scale>
     void DrawOpaquePolygon(const PreparedPolygon& poly, bool frame_edges, bool need_opaque_id, bool need_flags,
         int32_t band, bool split) noexcept;
-    template <uint32_t Format>
+    template <uint32_t Format, uint32_t Scale, bool Filter>
     void DrawGeneralPolygon(const PreparedPolygon& poly, uint16_t disp3dcnt, bool w_buffer, bool frame_aa, bool frame_edges,
         bool need_opaque_id, bool need_flags, int32_t band, bool split) noexcept;
+    template <uint32_t Scale>
     void ResolveAntialiasingBand(int32_t band, bool split) noexcept;
+    template <uint32_t Scale>
     void MarkEdges() noexcept;
+    template <uint32_t Scale>
     void ApplyFogBand(uint16_t disp3dcnt, int32_t band, bool split) noexcept;
+    template <uint32_t Scale>
     void ConvertColorBand(int32_t band, bool split) noexcept;
 
+    template <uint32_t Scale> auto& RenderColor() noexcept {
+        if constexpr (Scale == 1) return color_; else return hd_color_;
+    }
+    template <uint32_t Scale> auto& RenderAlpha() noexcept {
+        if constexpr (Scale == 1) return alpha_; else return hd_alpha_;
+    }
+    uint32_t scale_ = 1;
+    bool texture_filter_ = false;
+    std::vector<uint16_t> hd_color_;
+    std::vector<uint8_t> hd_alpha_;
     const VideoMemory& video_;
 
     // Command FIFO and packed-command decoding

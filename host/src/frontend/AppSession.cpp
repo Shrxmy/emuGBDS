@@ -278,6 +278,12 @@ void App::Boot(const runtime::BootConfig& config, const std::vector<std::string>
     bios_calls_warned_ = false;
     std::string error;
     runtime::BootConfig boot = config;
+    const auto& video_rom = config.nds_rom_path;
+    const auto video_game = video_rom ? settings_.games.find(AbsoluteKey(*video_rom)) : settings_.games.end();
+    const auto video = video_game == settings_.games.end() ? GameOverrides{} : video_game->second;
+    boot.ds_3d_scale = video.ds_3d_scale.value_or(settings_.ds_3d_scale);
+    boot.ds_3d_texture_filter = video.ds_3d_texture_filter.value_or(settings_.ds_3d_texture_filter);
+    boot.slot2_accessory = settings_.slot2_accessory;
     boot.local_wireless = settings_.local_wireless;
     boot.dsi_sd_card = boot.dsi_sd_card && (!options_.boot.dsi_sd_image.empty() || settings_.dsi_sd_card);
     if (boot.dsi_sd_image.empty()) boot.dsi_sd_image = settings_.dsi_sd_image;

@@ -20,10 +20,13 @@ constexpr std::array<const char*, 3> kThemeNames = {"system", "dark", "light"};
 constexpr std::array<const char*, 3> kBackendNames = {"opengl", "vulkan", "software"};
 constexpr std::array<const char*, 7> kFilterNames = {
     "nearest", "bilinear", "sharp_bilinear", "lcd_grid", "subpixel_lcd", "crt_scanlines", "edge_smooth"};
+constexpr std::array<const char*, 4> kLayoutNames = {"vertical", "horizontal", "hybrid", "single"};
+constexpr std::array<const char*, 4> kSlot2Names = {"auto", "none", "rumble", "ram"};
 constexpr std::array<const char*, 3> kVsyncNames = {"off", "on", "adaptive"};
 
-constexpr std::array<std::pair<const char*, bool Settings::*>, 16> kFlags = {{
+constexpr std::array<std::pair<const char*, bool Settings::*>, 17> kFlags = {{
     {"ds_swap", &Settings::ds_swap},
+    {"ds_3d_texture_filter", &Settings::ds_3d_texture_filter},
     {"integer_scaling", &Settings::integer_scaling},
     {"color_correction", &Settings::color_correction},
     {"lcd_ghosting", &Settings::lcd_ghosting},
@@ -52,15 +55,12 @@ void ReadNumber(const std::string& text, T min, T max, T& out) {
 
 
 void ReadLayout(const std::string& text, DsLayout& out) {
-    if (text == "vertical") {
-        out = DsLayout::Vertical;
-    } else if (text == "horizontal") {
-        out = DsLayout::Horizontal;
-    }
+    const auto name = std::find(kLayoutNames.begin(), kLayoutNames.end(), text);
+    if (name != kLayoutNames.end()) out = static_cast<DsLayout>(name - kLayoutNames.begin());
 }
 
 const char* LayoutName(DsLayout layout) {
-    return layout == DsLayout::Horizontal ? "horizontal" : "vertical";
+    return kLayoutNames[static_cast<size_t>(layout)];
 }
 
 // "A=Z" style settings: `name` is the game button after "key." or "pad.".
@@ -92,11 +92,23 @@ void ReadGameSetting(const std::string& name, const std::string& value, Settings
     };
     if (name == "scale") {
         read_int(1, Settings::kMaxScale, game.scale);
+    } else if (name == "ds_3d_scale") {
+        read_int(1, 4, game.ds_3d_scale);
+    } else if (name == "ds_rotation") {
+        if (text == "0" || text == "90" || text == "180" || text == "270") read_int(0, 270, game.ds_rotation);
+    } else if (name == "ds_3d_texture_filter" || name == "color_correction" || name == "lcd_ghosting") {
+        if (text == "0" || text == "1") {
+            auto& flag = name == "color_correction" ? game.color_correction : name == "lcd_ghosting" ? game.lcd_ghosting : game.ds_3d_texture_filter;
+            flag = text == "1";
+        }
+    } else if (name == "video_filter") {
+        const auto item = std::find(kFilterNames.begin(), kFilterNames.end(), text);
+        if (item != kFilterNames.end()) game.video_filter = static_cast<VideoFilter>(item - kFilterNames.begin());
     } else if (name == "volume") {
         read_int(0, 100, game.volume);
     } else if (name == "muted") {
         game.muted = text == "1";
-    } else if (name == "ds_layout" && (text == "vertical" || text == "horizontal")) {
+    } else if (name == "ds_layout" && (std::find(kLayoutNames.begin(), kLayoutNames.end(), text) != kLayoutNames.end())) {
         ReadLayout(text, game.ds_layout.emplace());
     } else if (name.rfind("key.", 0) == 0) {
         ReadBinding(name.substr(4), text, game.keys ? *game.keys : game.keys.emplace(Settings{}.keys));
@@ -112,6 +124,12 @@ void WriteGame(std::ostream& output, const std::string& rom, const GameOverrides
     const auto line = [&](const std::string& name) -> std::ostream& {
         return output << "game." << name << "=" << rom << "|";
     };
+    if (game.video_filter) line("video_filter") << kFilterNames[static_cast<size_t>(*game.video_filter)] << "\n";
+    if (game.color_correction) line("color_correction") << (*game.color_correction ? 1 : 0) << "\n";
+    if (game.lcd_ghosting) line("lcd_ghosting") << (*game.lcd_ghosting ? 1 : 0) << "\n";
+    if (game.ds_3d_scale) line("ds_3d_scale") << *game.ds_3d_scale << "\n";
+    if (game.ds_3d_texture_filter) line("ds_3d_texture_filter") << (*game.ds_3d_texture_filter ? 1 : 0) << "\n";
+    if (game.ds_rotation) line("ds_rotation") << *game.ds_rotation << "\n";
     if (game.scale) {
         line("scale") << *game.scale << "\n";
     }
@@ -260,6 +278,13 @@ bool Settings::Load(const std::filesystem::path& path, std::string& error, bool*
             }
         } else if (key == "gba_scale") {
             ReadNumber(value, 1, kMaxScale, gba_scale);
+        } else if (key == "ds_3d_scale") {
+            ReadNumber(value, 1, 4, ds_3d_scale);
+        } else if (key == "ds_rotation") {
+            if (value == "0" || value == "90" || value == "180" || value == "270") ReadNumber(value, 0, 270, ds_rotation);
+        } else if (key == "slot2_accessory") {
+            const auto name = std::find(kSlot2Names.begin(), kSlot2Names.end(), value);
+            if (name != kSlot2Names.end()) slot2_accessory = static_cast<Slot2Accessory>(name - kSlot2Names.begin());
         } else if (key == "ds_scale") {
             ReadNumber(value, 1, kMaxScale, ds_scale);
         } else if (key == "ds_layout") {
@@ -352,6 +377,9 @@ bool Settings::Save(const std::filesystem::path& path, std::string& error) const
         output << "slot2=" << nds << "|" << gba << "\n";
     }
     output << "gba_scale=" << gba_scale << "\n"
+           << "ds_3d_scale=" << ds_3d_scale << "\n"
+           << "ds_rotation=" << ds_rotation << "\n"
+           << "slot2_accessory=" << kSlot2Names[static_cast<size_t>(slot2_accessory)] << "\n"
            << "ds_scale=" << ds_scale << "\n"
            << "ds_layout=" << LayoutName(ds_layout) << "\n"
            << "ds_gap=" << ds_gap << "\n"

@@ -265,6 +265,9 @@ std::vector<uint8_t> WithoutVersion15(std::vector<uint8_t> state) {
     };
     state.resize(state.size() - 8u);
     if (FindTag(state, "SPI_") < state.size()) {
+        if (const size_t sl2 = FindTag(state, "SL2A"); sl2 < state.size()) {
+            erase(sl2 + 19u, 19); // version 19: SL2A tag + Slot-2 accessory state + empty expansion RAM length
+        }
         erase(FindTag(state, "WIFI"), 19);
         erase(FindTag(state, "SPI_") - 32u, 2);
     } else {

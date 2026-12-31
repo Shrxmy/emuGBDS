@@ -62,11 +62,14 @@ public:
     const MemoryBus& memory() const noexcept { return bus_; }
     bool arm9_halted() const noexcept { return arm9_halted_; }
     bool arm7_halted() const noexcept { return arm7_halted_; }
+    void SetVideoOptions(int scale, bool texture_filter);
+    void SetSlot2Accessory(core::Slot2Accessory accessory) noexcept { bus_.SetSlot2Accessory(accessory); }
+    uint32_t video_scale() const noexcept { return bus_.gpu3d().scale(); }
     uint64_t frame_counter() const noexcept { return frame_counter_; }
     // Both screens, top above bottom, as ABGR8888 (256 x 384).
     static constexpr uint32_t kScreenWidth = 256u;
     static constexpr uint32_t kScreenHeight = 192u;
-    const uint32_t* frame_pixels() const noexcept { return frame_.data(); }
+    const uint32_t* frame_pixels() const noexcept { return hd_frame_.empty() ? frame_.data() : hd_frame_.data(); }
     // Interleaved stereo samples at Sound::kSampleRate produced by the last RunFrame.
     const std::vector<int16_t>& audio_samples() const noexcept { return bus_.io().sound().samples(); }
     // Input: held buttons as input::GbaKey bits (X in bit 10, Y in 11), and the pen on the
@@ -185,6 +188,7 @@ private:
     bool slot2_save_in_memory_ = false;
     uint64_t firmware_flushed_revision_ = 0; // SPI firmware revision last written to <firmware>.sav
     uint32_t save_idle_frames_ = 0;
+    std::vector<uint32_t> hd_frame_;
     std::vector<uint32_t> frame_ = std::vector<uint32_t>(kScreenWidth * kScreenHeight * 2u, 0xFF000000u);
 };
 

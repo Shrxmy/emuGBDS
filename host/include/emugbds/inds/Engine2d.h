@@ -41,6 +41,8 @@ public:
     void StartLine(uint32_t vcount) noexcept;
     // Renders line y (0-191) into ABGR8888 pixels; `enabled` is the engine's POWCNT1 bit.
     void RenderLine(uint32_t y, bool enabled, uint32_t* out) noexcept;
+    // Uses the just-rendered native layers, replacing only BG0's 3D samples at subpixel positions.
+    void RenderLineHd(uint32_t y, bool enabled, const uint32_t* native, uint32_t* out, uint32_t scale) noexcept;
     // Debug: layers to leave out (bits 0-3 BG0-BG3, bit 4 OBJ); kept across Reset.
     void set_hidden_layers(uint8_t mask) noexcept { hidden_layers_ = mask; }
     // Nobody will look at the picture: do only what the console itself can notice (display capture, the

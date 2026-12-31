@@ -789,8 +789,31 @@ void TestGbSession(TestContext& t) {
         !boot::CheckSystemFile(dir / "boot.bin", boot::SystemFile::GbcBoot).error.empty(), "boot ROM sizes are checked");
     frontend::Settings settings, loaded;
     settings.gb_scale = 5; settings.gb_boot_rom = "dmg.bin"; settings.gbc_boot_rom = "cgb.bin";
+    settings.ds_layout = frontend::DsLayout::Hybrid;
+    settings.ds_rotation = 90;
+    settings.ds_3d_scale = 3;
+    settings.ds_3d_texture_filter = true;
+    settings.slot2_accessory = core::Slot2Accessory::RumblePak;
+    frontend::GameOverrides ov;
+    ov.video_filter = frontend::VideoFilter::LcdGrid;
+    ov.color_correction = true;
+    ov.lcd_ghosting = true;
+    ov.ds_3d_scale = 2;
+    ov.ds_3d_texture_filter = true;
+    ov.ds_rotation = 270;
+    settings.games["C:/roms/demo.nds"] = ov;
     t.Expect(settings.Save(dir / "settings.ini", error) && loaded.Load(dir / "settings.ini", error) && loaded.gb_scale == 5 &&
-        loaded.gb_boot_rom == "dmg.bin" && loaded.gbc_boot_rom == "cgb.bin", "GB settings persist");
+        loaded.gb_boot_rom == "dmg.bin" && loaded.gbc_boot_rom == "cgb.bin" &&
+        loaded.ds_layout == frontend::DsLayout::Hybrid && loaded.ds_rotation == 90 &&
+        loaded.ds_3d_scale == 3 && loaded.ds_3d_texture_filter &&
+        loaded.slot2_accessory == core::Slot2Accessory::RumblePak &&
+        loaded.games.count("C:/roms/demo.nds") == 1u &&
+        loaded.games["C:/roms/demo.nds"].video_filter == frontend::VideoFilter::LcdGrid &&
+        loaded.games["C:/roms/demo.nds"].color_correction == true &&
+        loaded.games["C:/roms/demo.nds"].lcd_ghosting == true &&
+        loaded.games["C:/roms/demo.nds"].ds_3d_scale == 2 &&
+        loaded.games["C:/roms/demo.nds"].ds_3d_texture_filter == true &&
+        loaded.games["C:/roms/demo.nds"].ds_rotation == 270, "GB, HD 3D, layout, rotation, Slot-2, and per-game settings persist");
     std::filesystem::remove_all(dir);
 }
 

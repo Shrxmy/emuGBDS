@@ -119,7 +119,12 @@ inline double SecondsSince(Clock::time_point time) {
 }
 
 inline const char* LayoutLabel(DsLayout layout) {
-    return layout == DsLayout::Horizontal ? "Side by side" : "Top above bottom";
+    switch (layout) {
+    case DsLayout::Horizontal: return "Side by side";
+    case DsLayout::Hybrid: return "Large primary + small secondary";
+    case DsLayout::Single: return "Single screen";
+    default: return "Top above bottom";
+    }
 }
 
 inline GLuint NewTexture() {
@@ -324,6 +329,13 @@ private:
         const auto game = settings_.games.find(game_key_);
         return game != settings_.games.end() && game->second.*own ? *(game->second.*own) : all;
     }
+    template <typename T>
+    T InEffect(std::optional<T> GameOverrides::*own, const T& all) const {
+        const auto game = settings_.games.find(game_key_);
+        return game != settings_.games.end() && game->second.*own ? *(game->second.*own) : all;
+    }
+    int Rotation() const { return InEffect(&GameOverrides::ds_rotation, settings_.ds_rotation); }
+    void ApplyDsVideo();
     int& Scale() { return InEffect(&GameOverrides::scale, ShowingDs() ? settings_.ds_scale : ShowingGb() ? settings_.gb_scale : settings_.gba_scale); }
     DsLayout Layout() const {
         const auto game = settings_.games.find(game_key_);
@@ -341,7 +353,7 @@ private:
 
     // Layout
     bool ShowingGb() const noexcept { return session_ && session_->kernel().active_mode() == core::EmuMode::GB; }
-    bool ShowingDs() const noexcept { return texture_height_ == 2u * kDsScreenHeight; }
+    bool ShowingDs() const noexcept { return session_ && session_->kernel().active_mode() == core::EmuMode::DS; }
     bool FastForward() const noexcept { return fast_forward_toggle_ || fast_forward_hold_ || trigger_fast_forward_; }
     void UpdateStick();
     std::pair<int, int> ContentSize() const; // of the picture, in the console's pixels

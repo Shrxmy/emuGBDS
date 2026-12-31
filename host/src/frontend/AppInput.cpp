@@ -486,13 +486,21 @@ void App::SendInput() {
     previous_mask_ = held;
     std::array<SDL_Rect, 2> src{};
     std::array<SDL_Rect, 2> dst{};
-    if (mouse_down_ && ShowingDs() && Screens(src, dst) == 2) {
-        const SDL_Rect& bottom = dst[1];
-        if (bottom.w > 0 && bottom.h > 0 && mouse_x_ >= bottom.x && mouse_x_ < bottom.x + bottom.w &&
-            mouse_y_ >= bottom.y && mouse_y_ < bottom.y + bottom.h) {
-            input.touch_down = true;
-            input.touch_x = static_cast<uint32_t>((mouse_x_ - bottom.x) * kDsWidth / bottom.w);
-            input.touch_y = static_cast<uint32_t>((mouse_y_ - bottom.y) * kDsScreenHeight / bottom.h);
+    if (mouse_down_ && ShowingDs()) {
+        const int count = Screens(src, dst);
+        for (int i = 0; i < count; ++i) {
+            if (src[i].y == 0) continue; // only the bottom screen has a digitizer
+            const SDL_Rect& bottom = dst[i];
+            if (bottom.w > 0 && bottom.h > 0 && mouse_x_ >= bottom.x && mouse_x_ < bottom.x + bottom.w &&
+                mouse_y_ >= bottom.y && mouse_y_ < bottom.y + bottom.h) {
+                const auto [u, v] = ScreenUv(
+                    static_cast<float>(mouse_x_ - bottom.x) / static_cast<float>(bottom.w),
+                    static_cast<float>(mouse_y_ - bottom.y) / static_cast<float>(bottom.h),
+                    Rotation());
+                input.touch_down = true;
+                input.touch_x = static_cast<uint32_t>(std::clamp(static_cast<int>(u * kDsWidth), 0, kDsWidth - 1));
+                input.touch_y = static_cast<uint32_t>(std::clamp(static_cast<int>(v * kDsScreenHeight), 0, kDsScreenHeight - 1));
+            }
         }
     }
     const bool touch_changed = input.touch_down != previous_touch_ ||

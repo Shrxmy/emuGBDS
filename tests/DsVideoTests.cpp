@@ -728,6 +728,56 @@ void TestIndsEngine2dRendering(TestContext& t) {
     t.Expect(line[3] == 0xFFFFFFFFu, "a powered-off engine shows white");
 }
 
+void TestIndsGpu3dHdScale(TestContext& t) {
+    emugbds::inds::MemoryBus bus;
+    auto& arm9 = bus.arm9();
+    auto& gpu = bus.gpu3d();
+    auto& engine = bus.engine(0);
+    // Power on 3D + Engine A with BG0 = 3D.
+    arm9.Write16(0x04000304u, 0x800Fu);
+    arm9.Write32(0x04000000u, 0x00010109u); // graphics display, BG0 enabled + BG0 3D
+    arm9.Write16(0x04000060u, 0x0000u);     // DISP3DCNT: untextured vertex color
+    arm9.Write32(0x04000350u, 0x00000000u); // CLEAR_COLOR: black, alpha 0
+    arm9.Write16(0x04000354u, 0x7FFFu);     // CLEAR_DEPTH
+    // Simple full-viewport colored triangle via geometry commands.
+    gpu.WriteWord(0x04000400u + 0x10u * 4u, 0u, 0xFFFFFFFFu); // MTX_MODE projection
+    gpu.WriteWord(0x04000400u + 0x15u * 4u, 0u, 0xFFFFFFFFu); // MTX_IDENTITY
+    gpu.WriteWord(0x04000400u + 0x10u * 4u, 1u, 0xFFFFFFFFu); // MTX_MODE position
+    gpu.WriteWord(0x04000400u + 0x15u * 4u, 0u, 0xFFFFFFFFu); // MTX_IDENTITY
+    gpu.WriteWord(0x04000400u + 0x60u * 4u, (191u << 24u) | (255u << 16u), 0xFFFFFFFFu); // VIEWPORT 0,0..255,191
+    gpu.WriteWord(0x04000400u + 0x29u * 4u, 0x001F00C0u, 0xFFFFFFFFu); // POLYGON_ATTR: alpha 31, front+back
+    gpu.WriteWord(0x04000400u + 0x40u * 4u, 0u, 0xFFFFFFFFu);          // BEGIN_VTXS triangles
+    gpu.WriteWord(0x04000400u + 0x20u * 4u, 0x001Fu, 0xFFFFFFFFu);     // COLOR red
+    gpu.WriteWord(0x04000400u + 0x23u * 4u, 0xF000F000u, 0xFFFFFFFFu); // (-1, -1)
+    gpu.WriteWord(0x04000400u + 0x23u * 4u, 0u, 0xFFFFFFFFu);
+    gpu.WriteWord(0x04000400u + 0x23u * 4u, 0xF0001000u, 0xFFFFFFFFu); // (+1, -1)
+    gpu.WriteWord(0x04000400u + 0x23u * 4u, 0u, 0xFFFFFFFFu);
+    gpu.WriteWord(0x04000400u + 0x23u * 4u, 0x10000000u, 0xFFFFFFFFu); // (0, +1)
+    gpu.WriteWord(0x04000400u + 0x23u * 4u, 0u, 0xFFFFFFFFu);
+    gpu.WriteWord(0x04000400u + 0x50u * 4u, 0u, 0xFFFFFFFFu);          // SWAP_BUFFERS
+
+    gpu.SetVideoOptions(2, true);
+    gpu.Advance(1u << 20);
+    gpu.StartVBlank();
+    gpu.Advance(1u << 20);
+    gpu.RenderFrame(arm9.Read16(0x04000060u));
+    t.Expect(gpu.scale() == 2u && gpu.texture_filter(), "GPU 3D stores HD scale and texture filter settings");
+
+    std::array<uint32_t, 256u> native_line{};
+    std::vector<uint32_t> hd_line(256u * 2u * 2u, 0u);
+    engine.RenderLine(96u, true, native_line.data());
+    engine.RenderLineHd(96u, true, native_line.data(), hd_line.data(), 2u);
+    bool has_red = false;
+    for (uint32_t px : hd_line) {
+        if ((px & 0xFFu) > 0xD0u && ((px >> 8u) & 0xFFu) < 0x20u && ((px >> 16u) & 0xFFu) < 0x20u) {
+            has_red = true;
+            break;
+        }
+    }
+    t.Expect(has_red, "2x HD 3D composites the red triangle onto the 512px scanline");
+    gpu.SetVideoOptions(1, false);
+}
+
 } // namespace
 
 std::vector<NamedTest> DsVideoTests() {
@@ -736,6 +786,7 @@ std::vector<NamedTest> DsVideoTests() {
         {"inds_window_lines", &TestIndsWindowLines},
         {"inds_display_capture", &TestIndsDisplayCapture},
         {"inds_gpu3d", &TestIndsGpu3d},
+        {"inds_gpu3d_hd_scale", &TestIndsGpu3dHdScale},
         {"inds_gpu3d_effects", &TestIndsGpu3dEffects},
         {"inds_gpu3d_memory", &TestIndsGpu3dMemory},
         {"inds_engine2d_mosaic", &TestIndsEngine2dMosaic},

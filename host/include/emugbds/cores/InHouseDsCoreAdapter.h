@@ -48,11 +48,21 @@ public:
             core_->SetUnseen(unseen);
         }
     }
+    void SetVideoOptions(int scale, bool texture_filter) {
+        ds_3d_scale_ = scale;
+        ds_3d_texture_filter_ = texture_filter;
+        if (core_) {
+            core_->SetVideoOptions(scale, texture_filter);
+        }
+    }
 
 private:
     // Heap-owned: the core is large and its CPUs are bound to its own buses, so Initialize replaces it.
     // Allocated by Initialize and freed by Shutdown, so an unused DS core costs nothing.
     std::unique_ptr<inds::Core> core_;
+    int ds_3d_scale_ = 1;
+    bool ds_3d_texture_filter_ = false;
+    core::Slot2Accessory slot2_accessory_ = core::Slot2Accessory::Auto;
     bool configured_ = false;
     bool initialized_ = false;
     bool primary_loaded_ = false;

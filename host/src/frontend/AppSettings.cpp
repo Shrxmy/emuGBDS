@@ -164,7 +164,7 @@ bool App::LayoutCombo(const char* label, DsLayout& current) {
     bool changed = false;
     ImGui::SetNextItemWidth(Px(180.0f));
     if (ImGui::BeginCombo(label, LayoutLabel(current))) {
-        for (const DsLayout layout : {DsLayout::Vertical, DsLayout::Horizontal}) {
+        for (const DsLayout layout : {DsLayout::Vertical, DsLayout::Horizontal, DsLayout::Hybrid, DsLayout::Single}) {
             if (ImGui::Selectable(LayoutLabel(layout), current == layout)) {
                 current = layout;
                 changed = true;
@@ -215,7 +215,21 @@ void App::DrawVideoPage() {
     ImGui::SetNextItemWidth(Px(220.0f));
     video_changed |= ImGui::Combo("VSync", &vsync, "Off\0On\0Adaptive\0");
     settings_.vsync = static_cast<VsyncMode>(vsync);
-    if (video_changed) SaveSettings();
+    int hd = settings_.ds_3d_scale - 1;
+    ImGui::SetNextItemWidth(Px(220.0f));
+    if (ImGui::Combo("HD 3D resolution", &hd, "1x (native)\0" "2x\0" "3x\0" "4x\0")) {
+        settings_.ds_3d_scale = hd + 1;
+        video_changed = true;
+    }
+    video_changed |= ImGui::Checkbox("3D texture smoothing", &settings_.ds_3d_texture_filter);
+    int rotation = settings_.ds_rotation / 90;
+    ImGui::SetNextItemWidth(Px(220.0f));
+    if (ImGui::Combo("DS rotation", &rotation, "0 degrees\0" "90 degrees clockwise\0" "180 degrees\0" "270 degrees clockwise\0")) {
+        settings_.ds_rotation = rotation * 90;
+        ResizeWindow();
+        video_changed = true;
+    }
+    if (video_changed) { ApplyDsVideo(); SaveSettings(); }
     ImGui::Separator();
     bool changed = ScaleCombo("GB / GBC window size", settings_.gb_scale);
     changed |= ScaleCombo("GBA window size", settings_.gba_scale);
@@ -370,6 +384,14 @@ void App::DrawBindings(Bindings& keys, Bindings& pad, bool for_game) {
 
 
 void App::DrawDsPage() {
+    int accessory = static_cast<int>(settings_.slot2_accessory);
+    ImGui::SetNextItemWidth(Px(240.0f));
+    if (ImGui::Combo("Slot-2 accessory", &accessory, "Auto\0None\0Rumble Pak\0Memory Expansion Pak (8 MiB)\0")) {
+        settings_.slot2_accessory = static_cast<Slot2Accessory>(accessory);
+        SaveSettings();
+        ShowStatus("Takes effect when the game is restarted");
+    }
+    ImGui::TextWrapped("Auto keeps an inserted GBA cartridge, otherwise offers a Rumble Pak. Explicit accessories replace the GBA cartridge. DSi has no Slot-2.");
     if (ImGui::Checkbox("Local wireless between windows on this PC", &settings_.local_wireless)) {
         SaveSettings();
         ShowStatus("Takes effect when the game is restarted");
@@ -542,6 +564,36 @@ void App::DrawGamePage() {
         }
         ImGui::Unindent();
     }
+    const auto own_bool = [&](const char* label, const char* control, std::optional<bool>& value, bool fallback) {
+        if (own(label, value.has_value())) value = value ? std::nullopt : std::optional<bool>(fallback);
+        if (value) { ImGui::Indent(); changed |= ImGui::Checkbox(control, &*value); ImGui::Unindent(); }
+    };
+    if (own("Video filter override", game.video_filter.has_value()))
+        game.video_filter = game.video_filter ? std::nullopt : std::optional<VideoFilter>(settings_.video_filter);
+    if (game.video_filter) {
+        int filter = static_cast<int>(*game.video_filter);
+        changed |= ImGui::Combo("Video filter##game", &filter, "Nearest\0Bilinear\0Sharp Bilinear\0LCD Grid\0Subpixel LCD\0CRT Scanlines\0Edge Smooth (xBR)\0");
+        game.video_filter = static_cast<VideoFilter>(filter);
+    }
+    own_bool("Color correction override", "Handheld color correction##game", game.color_correction, settings_.color_correction);
+    own_bool("LCD ghosting override", "LCD ghosting##game", game.lcd_ghosting, settings_.lcd_ghosting);
+    if (ds) {
+        if (own("HD 3D resolution override", game.ds_3d_scale.has_value()))
+            game.ds_3d_scale = game.ds_3d_scale ? std::nullopt : std::optional<int>(settings_.ds_3d_scale);
+        if (game.ds_3d_scale) {
+            int hd = *game.ds_3d_scale - 1;
+            changed |= ImGui::Combo("HD 3D resolution##game", &hd, "1x (native)\0" "2x\0" "3x\0" "4x\0");
+            game.ds_3d_scale = hd + 1;
+        }
+        own_bool("3D texture smoothing override", "3D texture smoothing##game", game.ds_3d_texture_filter, settings_.ds_3d_texture_filter);
+        if (own("DS rotation override", game.ds_rotation.has_value()))
+            game.ds_rotation = game.ds_rotation ? std::nullopt : std::optional<int>(settings_.ds_rotation);
+        if (game.ds_rotation) {
+            int rotation = *game.ds_rotation / 90;
+            changed |= ImGui::Combo("DS rotation##game", &rotation, "0 degrees\0" "90 degrees clockwise\0" "180 degrees\0" "270 degrees clockwise\0");
+            game.ds_rotation = rotation * 90;
+        }
+    }
     if (own("Sound", game.volume || game.muted)) {
         const bool on = !(game.volume || game.muted);
         game.volume = on ? std::optional<int>(settings_.volume) : std::nullopt;
@@ -602,9 +654,10 @@ void App::DrawGamePage() {
         if (game.keys != before.keys || game.pad != before.pad) {
             RebuildBindings();
         }
-        if (game.scale != before.scale || game.ds_layout != before.ds_layout) {
+        if (game.scale != before.scale || game.ds_layout != before.ds_layout || game.ds_rotation != before.ds_rotation) {
             ResizeWindow();
         }
+        ApplyDsVideo();
         SaveSettings();
     }
 }

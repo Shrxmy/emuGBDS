@@ -443,6 +443,15 @@ bool MemoryBus::LoadNdsRom(const std::filesystem::path& rom_path, std::string& e
     return nds_rom_.Load(rom_path, error);
 }
 
+void MemoryBus::SetSlot2Accessory(core::Slot2Accessory accessory) {
+    slot2_accessory_ = dsi_ ? core::Slot2Accessory::None : accessory;
+    slot2_ram_unlocked_ = false;
+    rumble_latch_ = false;
+    rumble_frames_ = 0;
+    slot2_ram_.assign(slot2_accessory() == core::Slot2Accessory::MemoryExpansion ? 0x800000u : 0u, 0u);
+    RefreshCpuMaps();
+}
+
 bool MemoryBus::LoadSlot2Rom(const std::filesystem::path& rom_path, std::string& error) {
     core::RomImage rom;
     if (!rom.Load(rom_path, error)) {
@@ -472,6 +481,10 @@ void MemoryBus::ClearSlot2Rom() {
 }
 
 void MemoryBus::ResetMemory(bool warm) {
+    rumble_frames_ = 0;
+    rumble_latch_ = false;
+    slot2_ram_unlocked_ = false;
+    if (!warm) std::fill(slot2_ram_.begin(), slot2_ram_.end(), 0u);
     arm7_main_ram_accessed_ = false;
     for (auto* region : {&main_ram_, &shared_wram_, &arm7_wram_, &itcm_, &dtcm_}) {
         std::fill(region->begin(), region->end(), 0u);
@@ -535,7 +548,7 @@ uint8_t* MemoryBus::Arm9Pointer(uint32_t address, bool write, bool use_tcm) {
         return video_.CpuPointer(true, address);
     case 0x08u:
     case 0x09u:
-        return !write && !slot2_rom_.empty() && io_.Slot2Owner() == 0 ? const_cast<uint8_t*>(&slot2_rom_[(address - kSlot2Base) % slot2_rom_.size()]) : nullptr; // never for writes: the image may be a read-only mapping
+        return !write && Slot2CartridgeVisible() && !slot2_rom_.empty() && io_.Slot2Owner() == 0 ? const_cast<uint8_t*>(&slot2_rom_[(address - kSlot2Base) % slot2_rom_.size()]) : nullptr; // never for writes: the image may be a read-only mapping
     case 0xFFu: { // The 32 KiB BIOS region is not mirrored beyond itself.
         if (write || address - kArm9BiosBase >= (dsi_ ? ((dsi_->rom & 1u) ? 0x8000u : 0x10000u) : kArm9BiosRegionSize)) {
             return nullptr;
@@ -585,7 +598,7 @@ uint8_t* MemoryBus::Arm7Pointer(uint32_t address, bool write) {
         return video_.CpuPointer(false, address); // VRAM C/D in ARM7 mode
     case 0x08u:
     case 0x09u:
-        return !write && !slot2_rom_.empty() && io_.Slot2Owner() == 1 ? const_cast<uint8_t*>(&slot2_rom_[(address - kSlot2Base) % slot2_rom_.size()]) : nullptr; // never for writes: the image may be a read-only mapping
+        return !write && Slot2CartridgeVisible() && !slot2_rom_.empty() && io_.Slot2Owner() == 1 ? const_cast<uint8_t*>(&slot2_rom_[(address - kSlot2Base) % slot2_rom_.size()]) : nullptr; // never for writes: the image may be a read-only mapping
     default:
         return nullptr;
     }
@@ -718,7 +731,23 @@ uint32_t MemoryBus::Read(bool arm9, uint32_t address, uint32_t size, bool use_tc
         if (self.io_.Slot2Owner() != (arm9 ? 0 : 1)) {
             return 0u;
         }
-        const uint32_t halfwords = ((address >> 1u) & 0xFFFFu) | ((((address + 2u) >> 1u) & 0xFFFFu) << 16u);
+        const auto accessory = slot2_accessory();
+        if (accessory == core::Slot2Accessory::MemoryExpansion) {
+            uint32_t value = 0;
+            // Read-only option-pak identification; normal ROM space is pulled high.
+            constexpr std::array<uint8_t, 16> header = {0xFF,0xFF,0,0,0,0x24,0x24,0x24,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0x7F};
+            for (uint32_t lane = 0; lane < size; ++lane) {
+                const uint32_t at = address + lane;
+                uint8_t byte = 0xFF;
+                if (at >= 0x080000B0u && at < 0x080000C0u) byte = header[at - 0x080000B0u];
+                else if (at == 0x0801FFFFu) byte = 0x7F;
+                else if (at >= 0x09000000u && at < 0x09800000u && slot2_ram_unlocked_) byte = slot2_ram_[at - 0x09000000u];
+                value |= uint32_t(byte) << (lane * 8);
+            }
+            return value;
+        }
+        const uint32_t id_mask = accessory == core::Slot2Accessory::RumblePak ? 0xFFFDu : 0xFFFFu;
+        const uint32_t halfwords = ((address >> 1u) & id_mask) | ((((address + 2u) >> 1u) & id_mask) << 16u);
         return (halfwords >> ((address & 1u) * 8u)) & (size == 1u ? 0xFFu : size == 2u ? 0xFFFFu : 0xFFFFFFFFu);
     }
     if ((address >> 24u) == kSlot2RamRegion) {
@@ -727,7 +756,7 @@ uint32_t MemoryBus::Read(bool arm9, uint32_t address, uint32_t size, bool use_tc
         if (self.io_.Slot2Owner() != (arm9 ? 0 : 1)) {
             return 0u;
         }
-        const uint8_t byte = slot2_rom_.empty() ? 0xFFu : slot2_backup_.Read8(address & 0xFFFFu);
+        const uint8_t byte = (!Slot2CartridgeVisible() || slot2_rom_.empty()) ? 0xFFu : slot2_backup_.Read8(address & 0xFFFFu);
         return byte * (size == 1u ? 1u : size == 2u ? 0x0101u : 0x01010101u);
     }
     const bool io = (address >> 24u) == kIoRegion;
@@ -757,8 +786,31 @@ void MemoryBus::Write(bool arm9, uint32_t address, uint32_t value, uint32_t size
         return;
     }
 
+    if ((address >> 24u) == 0x08u || (address >> 24u) == 0x09u) {
+        if (dsi_ || io_.Slot2Owner() != (arm9 ? 0 : 1) || size == 1u) return;
+        const auto accessory = slot2_accessory();
+        if (accessory == core::Slot2Accessory::RumblePak) {
+            // AD1 drives a spring actuator: changes produce pulses, a steady level does not.
+            for (uint32_t lane = 0; lane < size; lane += 2) {
+                const bool next = ((value >> (lane * 8)) & 2u) != 0;
+                if (next != rumble_latch_) rumble_frames_ = 3;
+                rumble_latch_ = next;
+            }
+        } else if (accessory == core::Slot2Accessory::MemoryExpansion) {
+            for (uint32_t lane = 0; lane < size; lane += 2) {
+                const uint32_t at = address + lane;
+                const uint16_t half = static_cast<uint16_t>(value >> (lane * 8));
+                if (at == 0x08240000u) slot2_ram_unlocked_ = half == 1u;
+                else if (at >= 0x09000000u && at < 0x09800000u && slot2_ram_unlocked_) {
+                    slot2_ram_[at - 0x09000000u] = static_cast<uint8_t>(half);
+                    slot2_ram_[at - 0x09000000u + 1] = static_cast<uint8_t>(half >> 8);
+                }
+            }
+        }
+        return;
+    }
     if ((address >> 24u) == kSlot2RamRegion) {
-        if (io_.Slot2Owner() == (arm9 ? 0 : 1) && !slot2_rom_.empty()) {
+        if (io_.Slot2Owner() == (arm9 ? 0 : 1) && Slot2CartridgeVisible() && !slot2_rom_.empty()) {
             slot2_backup_.Write8(address & 0xFFFFu, static_cast<uint8_t>(value)); // one byte reaches the 8-bit bus
         }
         return;
@@ -790,6 +842,22 @@ void MemoryBus::SyncState(core::StateStream& s) {
     engines_[1].SyncState(s);
     io_.SyncState(s);
     slot2_backup_.SyncState(s);
+    if (s.version() >= core::StateStream::kSlot2AccessoryVersion) {
+        s.Tag("SL2A");
+        s.Value(slot2_accessory_);
+        s.Require(slot2_accessory_ >= core::Slot2Accessory::Auto && slot2_accessory_ <= core::Slot2Accessory::MemoryExpansion);
+        s.Value(slot2_ram_unlocked_);
+        s.Value(rumble_latch_);
+        s.Value(rumble_frames_);
+        s.Require(rumble_frames_ <= 3);
+        if (s.loading() && s.ok()) slot2_ram_.resize(slot2_accessory() == core::Slot2Accessory::MemoryExpansion ? 0x800000u : 0u);
+        s.Buffer(slot2_ram_);
+    } else if (s.loading()) {
+        slot2_ram_unlocked_ = false;
+        rumble_latch_ = false;
+        rumble_frames_ = 0;
+        std::fill(slot2_ram_.begin(), slot2_ram_.end(), 0u);
+    }
     if (dsi_) {
         s.Tag("TWLM");
         s.Buffer(dsi_->wram);

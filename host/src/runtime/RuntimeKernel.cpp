@@ -288,6 +288,9 @@ std::optional<core::EmuMode> RuntimeKernel::ResolveMode(const BootConfig& config
 
 core::BootRequest RuntimeKernel::BuildCoreRequest(const BootConfig& config) const {
     core::BootRequest request;
+    request.ds_3d_scale = config.ds_3d_scale;
+    request.ds_3d_texture_filter = config.ds_3d_texture_filter;
+    request.slot2_accessory = config.slot2_accessory;
     request.mode_hint = config.mode_hint;
     request.nds_rom_path = config.nds_rom_path;
     request.gba_rom_path = config.gba_rom_path;

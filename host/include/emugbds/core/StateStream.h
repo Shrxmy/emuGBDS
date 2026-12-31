@@ -216,13 +216,14 @@ public:
     static constexpr uint32_t kBiosVersion = 12u; // from here on a state says which BIOS files it needs
     static constexpr uint32_t kDsiWifiVersion = 16u;
     static constexpr uint32_t kDsiSdVersion = 18u;
+    static constexpr uint32_t kSlot2AccessoryVersion = 19u;
     static constexpr uint32_t kDsiArbitrationVersion = 17u;
     // Tells BIOS files apart; 0 stands for the built-in replacement.
     static uint64_t BiosId(const std::vector<uint8_t>& file) noexcept { return file.empty() ? 0u : Checksum(file, file.size()); }
 
 private:
     // Bump when any SyncState layout changes, and gate the change on version() so older files still load.
-    static constexpr uint32_t kVersion = 18u;      // External DSi SD card and independent port state
+    static constexpr uint32_t kVersion = 19u;      // Slot-2 accessories and volatile expansion RAM
     static constexpr uint32_t kOldestVersion = 6u; // 0.4.0
     static constexpr uint32_t kSavesUnknown = 1u << 31; // goes with the version number
 
