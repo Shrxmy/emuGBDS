@@ -510,7 +510,10 @@ void App::CheckLook() {
         io.FontDefault = nullptr;
         title_font_ = nullptr;
         LoadFonts();
-        if (using_vulkan_) vulkan_.RebuildFonts();
+        if (using_vulkan_) {
+            try { vulkan_.RebuildFonts(); }
+            catch (const std::exception& e) { std::cerr << "[video] " << e.what() << "\n"; quit_ = true; }
+        }
         else if (using_software_) {
             ImGui_ImplSDLRenderer3_DestroyFontsTexture();
             ImGui_ImplSDLRenderer3_CreateFontsTexture();

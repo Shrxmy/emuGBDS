@@ -286,7 +286,10 @@ FilterUniforms App::FilterParams() const {
 }
 
 ImTextureID App::CreateUiTexture(uint32_t width, uint32_t height, const void* pixels) {
-    if (using_vulkan_) return vulkan_.CreateTexture(width, height, pixels);
+    if (using_vulkan_) {
+        try { return vulkan_.CreateTexture(width, height, pixels); }
+        catch (const std::exception& e) { std::cerr << "[video] " << e.what() << "\n"; return 0; }
+    }
     if (using_software_) {
         SDL_Texture* texture = SDL_CreateTexture(software_.renderer(), SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_STATIC, width, height);
         if (texture && !SDL_UpdateTexture(texture, nullptr, pixels, width * 4)) { SDL_DestroyTexture(texture); return 0; }
@@ -304,7 +307,10 @@ ImTextureID App::CreateUiTexture(uint32_t width, uint32_t height, const void* pi
 
 void App::DeleteUiTexture(ImTextureID& texture) {
     if (!texture) return;
-    if (using_vulkan_) vulkan_.DeleteTexture(texture);
+    if (using_vulkan_) {
+        try { vulkan_.DeleteTexture(texture); }
+        catch (const std::exception& e) { std::cerr << "[video] " << e.what() << "\n"; }
+    }
     else if (using_software_) SDL_DestroyTexture(reinterpret_cast<SDL_Texture*>(static_cast<uintptr_t>(texture)));
     else { const GLuint id = static_cast<GLuint>(texture); glDeleteTextures(1, &id); }
     texture = 0;
@@ -314,7 +320,14 @@ void App::UploadPicture() {
     const bool reset = new_shape_ || uploaded_picture_.size() != picture_.size();
     has_prev_ = !reset && uploaded_picture_ != picture_;
     if (using_vulkan_) {
-        vulkan_.Upload(texture_width_, texture_height_, picture_.data(), reset);
+        try {
+            vulkan_.Upload(texture_width_, texture_height_, picture_.data(), reset);
+        } catch (const std::exception& e) {
+            std::cerr << "[video] " << e.what() << "\n";
+            ShowError(e.what());
+            quit_ = true;
+            return;
+        }
     } else if (using_software_) {
         software_previous_ = has_prev_ ? uploaded_picture_ : picture_;
     } else {
@@ -473,13 +486,19 @@ void App::Render(bool new_picture) {
             quit_ = true;
         }
         if (!quit_ && (ImGui::GetIO().ConfigFlags & ImGuiConfigFlags_ViewportsEnable) != 0) {
-            ImGui::UpdatePlatformWindows();
-            ImGui::RenderPlatformWindowsDefault();
-            const int cur_vp = ImGui::GetPlatformIO().Viewports.Size;
-            if (cur_vp < vulkan_viewports_) {
-                vulkan_.MarkRebuild();
+            try {
+                ImGui::UpdatePlatformWindows();
+                ImGui::RenderPlatformWindowsDefault();
+                const int cur_vp = ImGui::GetPlatformIO().Viewports.Size;
+                if (cur_vp < vulkan_viewports_) {
+                    vulkan_.MarkRebuild();
+                }
+                vulkan_viewports_ = cur_vp;
+            } catch (const std::exception& e) {
+                std::cerr << "[video] " << e.what() << "\n";
+                ShowError(e.what());
+                quit_ = true;
             }
-            vulkan_viewports_ = cur_vp;
         }
         const Clock::time_point end = Clock::now();
         if (shown_ != Clock::time_point{} && frame_stats_skip_ == 0u)

@@ -65,7 +65,15 @@ void PrepareDialogWindow(const ImVec2& default_size) {
         // Never larger than the screen, whatever its scale. With one viewport the dialog lives inside the window.
         ImVec2 room = viewport->WorkSize;
         if (ImGuiPlatformIO& platform = ImGui::GetPlatformIO(); platform.Monitors.Size > 0 && viewports) {
+            const ImVec2 center = viewport->GetCenter();
             room = platform.Monitors[0].WorkSize;
+            for (const ImGuiPlatformMonitor& monitor : platform.Monitors) {
+                if (center.x >= monitor.MainPos.x && center.x < monitor.MainPos.x + monitor.MainSize.x &&
+                    center.y >= monitor.MainPos.y && center.y < monitor.MainPos.y + monitor.MainSize.y) {
+                    room = monitor.WorkSize;
+                    break;
+                }
+            }
         }
         ImGui::SetNextWindowSize(ImVec2(std::min(Px(default_size.x), room.x), std::min(Px(default_size.y), room.y)), ImGuiCond_Appearing);
     }

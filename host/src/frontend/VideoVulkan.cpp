@@ -602,6 +602,9 @@ bool VideoVulkan::Render(ImDrawData* data, VsyncMode vsync, const std::array<Scr
                          const FilterUniforms& params, std::string& error) {
     auto& v = *impl_;
     try {
+        if ((SDL_GetWindowFlags(v.window) & SDL_WINDOW_MINIMIZED) != 0) {
+            return true;
+        }
         int width = 0, height = 0;
         SDL_GetWindowSizeInPixels(v.window, &width, &height);
         if (width <= 0 || height <= 0) {

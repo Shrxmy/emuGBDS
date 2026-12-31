@@ -269,7 +269,7 @@ void App::Boot(const runtime::BootConfig& config, const std::vector<std::string>
         keep = session_->locks();
     }
     EndSession();
-    const std::pair<int, DsLayout> old_layout(Scale(), Layout());
+    const auto old_layout = std::make_tuple(Scale(), Layout(), Rotation(), Widescreen());
     game_key_.clear();
     slots_stale_ = true;
     vault_stale_ = true;
@@ -319,7 +319,8 @@ void App::Boot(const runtime::BootConfig& config, const std::vector<std::string>
         game_key_ = rom ? AbsoluteKey(*rom) : std::string();
     }
     RebuildBindings();
-    if (old_layout != std::make_pair(Scale(), Layout()) || (from_start_page && Scale() < 2)) {
+    ApplyDsVideo();
+    if (old_layout != std::make_tuple(Scale(), Layout(), Rotation(), Widescreen()) || (from_start_page && Scale() < 2)) {
         ResizeWindow();
     }
     paused_ = false;

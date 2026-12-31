@@ -80,7 +80,9 @@ void App::DrawCheatsWindow() {
             : mode == core::EmuMode::GBA
             ? "GBA CodeBreaker / raw RAM format (AAAAAAAA VVVV or AAAAAAAA VVVVVVVV)."
             : "Game Boy GameShark (01XXYYYY) or raw RAM (AAAA:VV) format.";
+        ImGui::PushTextWrapPos(0.0f);
         ImGui::TextDisabled("%s", hint);
+        ImGui::PopTextWrapPos();
         ImGui::Separator();
 
         // Existing cheat list

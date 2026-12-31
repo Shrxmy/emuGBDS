@@ -140,8 +140,9 @@ void App::DrawMemoryWindow() {
     if (memory_bad_address_) {
         ImGui::TextColored(ErrorColor(), "That address is not in any region of this list.");
     } else {
-        ImGui::TextDisabled("%s, %08X to %08X. Read-only.%s", gba ? "GBA" : region.arm9 ? "DS, ARM9" : "DS, ARM7", region.base,
-            region.base + region.size - 1u, gba ? "" : " -- : no memory mapped there now.");
+        const bool gb = ShowingGb();
+        ImGui::TextDisabled("%s, %08X to %08X. Read-only.%s", gb ? "GB" : gba ? "GBA" : region.arm9 ? "DS, ARM9" : "DS, ARM7", region.base,
+            region.base + region.size - 1u, (gba || gb) ? "" : " -- : no memory mapped there now.");
     }
 
     ImGui::PushFont(mono_font_);
@@ -152,7 +153,7 @@ void App::DrawMemoryWindow() {
             ImGui::SetScrollY(static_cast<float>(*row) * height);
         }
         ImGuiListClipper clipper; // only the rows in sight are read
-        clipper.Begin(static_cast<int>(region.size / kRowBytes), height);
+        clipper.Begin(static_cast<int>((region.size + kRowBytes - 1u) / kRowBytes), height);
         while (clipper.Step()) {
             for (int i = clipper.DisplayStart; i < clipper.DisplayEnd; ++i) {
                 const uint32_t first = region.base + static_cast<uint32_t>(i) * kRowBytes;

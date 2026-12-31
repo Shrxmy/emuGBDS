@@ -11,10 +11,10 @@ constexpr std::array<const char*, 5> kLayerNames = {"BG0", "BG1", "BG2", "BG3", 
 
 bool App::BeginDialog(const char* name, bool* open, const ImVec2& size) {
     PrepareDialogWindow(size);
-    const bool visible = ImGui::Begin(name, open);
+    const bool visible = ImGui::Begin(name, open, ImGuiWindowFlags_NoCollapse);
     if (ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows)) {
         dialog_focus_ = true;
-        if (!Capturing() && !ImGui::IsAnyItemActive() && ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
+        if (!Capturing() && !popup_open_ && !ImGui::IsAnyItemActive() && ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
             *open = false;
         }
     }
@@ -112,7 +112,11 @@ void App::OpenFilePicker(Browse kind, const std::string& title, const std::files
         }
         std::filesystem::path chosen;
         std::filesystem::path visited;
-        const FileDialogResult result = OpenNativeFileDialog(window_, title, start, filters, chosen, &visited);
+        SDL_Window* owner = SDL_GetKeyboardFocus();
+        if (owner == nullptr) {
+            owner = window_;
+        }
+        const FileDialogResult result = OpenNativeFileDialog(owner, title, start, filters, chosen, &visited);
         if (audio_stream_ != nullptr) {
             SDL_ResumeAudioStreamDevice(audio_stream_);
         }
@@ -507,9 +511,14 @@ void App::DrawDebugWindow() {
         return;
     }
     PrepareDialogWindow(ImVec2(430.0f, 520.0f));
-    if (!ImGui::Begin("CPU / IO", &show_debug_)) {
+    if (!ImGui::Begin("CPU / IO", &show_debug_, ImGuiWindowFlags_NoCollapse)) {
         ImGui::End();
         return;
+    }
+    if (ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) && !Capturing() && !popup_open_ &&
+        !ImGui::IsAnyItemActive() && ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
+        show_debug_ = false;
+        dialog_focus_ = true;
     }
     if (ImGui::CollapsingHeader("Performance monitor")) {
         DrawMonitor();

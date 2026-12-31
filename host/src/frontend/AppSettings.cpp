@@ -237,7 +237,9 @@ void App::DrawVideoPage() {
         ImGui::EndCombo();
     }
     HintTooltip("Device selection applies to Vulkan on next restart.");
+    ImGui::PushTextWrapPos(0.0f);
     ImGui::TextDisabled("Active: %s (backend/GPU changes apply on restart)", gpu_name_.c_str());
+    ImGui::PopTextWrapPos();
     int vsync = static_cast<int>(settings_.vsync);
     ImGui::SetNextItemWidth(Px(220.0f));
     bool video_changed = ImGui::Combo("VSync", &vsync, "Off\0On\0Adaptive\0");
@@ -251,7 +253,10 @@ void App::DrawVideoPage() {
     settings_.video_filter = static_cast<VideoFilter>(filter);
     ImGui::BeginDisabled(filter < 3 || filter > 5);
     ImGui::SetNextItemWidth(Px(220.0f));
-    video_changed |= ImGui::SliderInt("Filter intensity", &settings_.filter_strength, 0, 100, "%d%%", ImGuiSliderFlags_AlwaysClamp);
+    ImGui::SliderInt("Filter intensity", &settings_.filter_strength, 0, 100, "%d%%", ImGuiSliderFlags_AlwaysClamp);
+    if (ImGui::IsItemDeactivatedAfterEdit()) {
+        video_changed = true;
+    }
     ImGui::EndDisabled();
     video_changed |= ImGui::Checkbox("Handheld color correction", &settings_.color_correction);
     video_changed |= ImGui::Checkbox("LCD ghosting (frame blend)", &settings_.lcd_ghosting);
@@ -394,8 +399,10 @@ void App::DrawHotkeys() {
         RebuildBindings();
         SaveSettings();
     }
+    ImGui::PushTextWrapPos(0.0f);
     ImGui::TextDisabled("Esc closes what is open, then leaves fullscreen, then the program.\nLeft stick = D-pad   Right trigger = fast-forward   Mouse = DS touch screen\n"
                         "WarioWare: Twisted! and the tilt games: right stick, or hold the mouse button and move away from the middle.");
+    ImGui::PopTextWrapPos();
 }
 
 
@@ -707,7 +714,8 @@ void App::DrawGamePage() {
         if (game.keys != before.keys || game.pad != before.pad) {
             RebuildBindings();
         }
-        if (game.scale != before.scale || game.ds_layout != before.ds_layout || game.ds_rotation != before.ds_rotation) {
+        if (game.scale != before.scale || game.ds_layout != before.ds_layout || game.ds_rotation != before.ds_rotation ||
+            game.ds_widescreen != before.ds_widescreen) {
             ResizeWindow();
         }
         ApplyDsVideo();

@@ -26,12 +26,20 @@ void App::HandleEvent(const SDL_Event& event) {
     const ImGuiIO& io = ImGui::GetIO();
     if (event.type >= SDL_EVENT_WINDOW_FIRST && event.type <= SDL_EVENT_WINDOW_LAST) {
         presented_ = {}; // uncovered, resized, moved to another screen...
-        if (event.window.windowID != SDL_GetWindowID(window_)) {
-            return;
-        }
-        if (event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) {
-            quit_ = true;
-        } else if (event.type == SDL_EVENT_WINDOW_FOCUS_LOST) {
+        const bool is_main = event.window.windowID == SDL_GetWindowID(window_);
+        const auto app_focused = [&]() {
+            SDL_Window* focused = SDL_GetKeyboardFocus();
+            if (focused == nullptr) return false;
+            if (focused == window_) return true;
+            for (const ImGuiViewport* vp : ImGui::GetPlatformIO().Viewports) {
+                if (vp != nullptr && vp->PlatformHandle != nullptr &&
+                    SDL_GetWindowFromID(static_cast<SDL_WindowID>(reinterpret_cast<uintptr_t>(vp->PlatformHandle))) == focused) {
+                    return true;
+                }
+            }
+            return false;
+        };
+        if (event.type == SDL_EVENT_WINDOW_FOCUS_LOST) {
             held_mask_ = 0u; // keys released while unfocused never send KEYUP
             pad_mask_ = 0u;
             stick_mask_ = 0u;
@@ -39,17 +47,30 @@ void App::HandleEvent(const SDL_Event& event) {
             fast_forward_hold_ = false;
             rewind_hold_ = false;
             trigger_fast_forward_ = false;
-            if (settings_.pause_on_focus_loss && session_ && !paused_) {
+            if (settings_.pause_on_focus_loss && session_ && !paused_ && !app_focused()) {
                 paused_ = true;
                 auto_paused_ = true;
             }
-        } else if (event.type == SDL_EVENT_WINDOW_FOCUS_GAINED) {
-            recents_stale_ = true; // a game may have come back, or gone
-            bios_stale_ = true;
-            if (auto_paused_) {
+            return;
+        }
+        if (event.type == SDL_EVENT_WINDOW_FOCUS_GAINED) {
+            if (is_main) {
+                recents_stale_ = true; // a game may have come back, or gone
+                bios_stale_ = true;
+            }
+            if (auto_paused_ && app_focused()) {
                 paused_ = false;
                 auto_paused_ = false;
             }
+            return;
+        }
+        if (!is_main) {
+            return;
+        }
+        if (event.type == SDL_EVENT_WINDOW_MOUSE_LEAVE) {
+            mouse_y_ = -1;
+        } else if (event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) {
+            quit_ = true;
         }
         return;
     }
