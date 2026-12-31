@@ -3,7 +3,7 @@
 emuGBDS runs on your PC. It has no accounts, no ads and no telemetry, and it installs no background service. Nobody
 gets usage statistics, crash reports or a list of your games.
 
-This page describes version 0.6.0.
+This page describes version 0.7.0.
 
 ## It does not go online
 
@@ -54,6 +54,12 @@ If the folder is synchronized or backed up by another program, such as OneDrive,
 - **Tools → Memory viewer** only shows memory. It writes nothing.
 - **Performance monitor**, in the CPU / IO panel (`F1`), reads emuGBDS's own processor time and memory, and the battery, once a
   second while it is open. The last two minutes stay in memory and are gone when emuGBDS closes.
+
+## Graphics devices
+
+Settings → Video lists local Vulkan graphics devices and their types. SDL loads the installed system Vulkan loader
+for this query and for Vulkan rendering. Device information stays on your PC; the selected device name is kept in
+`emugbds.ini` alongside the other video settings.
 
 ## Checking this
 

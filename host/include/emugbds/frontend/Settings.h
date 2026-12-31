@@ -21,7 +21,7 @@ namespace emugbds::frontend {
 
 enum class DsLayout { Vertical, Horizontal };
 enum class Theme { System, Dark, Light }; // System: what Windows' apps use
-enum class GraphicsBackend { OpenGL, Vulkan };
+enum class GraphicsBackend { OpenGL, Vulkan, Software };
 enum class VideoFilter { Nearest, Bilinear, SharpBilinear, LcdGrid, SubpixelLcd, CrtScanlines, EdgeSmooth };
 enum class VsyncMode { Off, On, Adaptive };
 
@@ -105,6 +105,7 @@ struct Settings {
     bool ds_swap = false;         // the touch screen first
     bool integer_scaling = false; // whole multiples only: even pixels, with a border around them
     GraphicsBackend graphics_backend = GraphicsBackend::OpenGL;
+    std::string gpu_device; // empty: automatically prefer a dedicated Vulkan GPU
     VideoFilter video_filter = VideoFilter::Nearest;
     int filter_strength = 50;     // percent, 0..100 for LCD Grid / Subpixel LCD / CRT Scanlines
     bool color_correction = false; // authentic handheld LCD gamut

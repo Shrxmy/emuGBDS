@@ -25,6 +25,10 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+extern "C" {
+__declspec(dllexport) unsigned long NvOptimusEnablement = 1;
+__declspec(dllexport) int AmdPowerXpressRequestHighPerformance = 1;
+}
 #endif
 
 #if EMUGBDS_HAS_SDL2
@@ -63,7 +67,7 @@ void PrintUsage() {
         << "emuGBDS " EMUGBDS_VERSION " - unified DS/GBA host prototype\n"
         << "Usage:\n"
         << "  emugbds [--mode auto|ds|gba|gb] [--gba-core auto|internal] [--gb <rom.gb|rom.gbc>] [--gb-boot <boot.bin>] [--gbc-boot <boot.bin>] [--no-bios-gb] [--save-state <file>] [--dump-frame <file.ppm>] [--nds <rom.nds>] [--gba <rom.gba>] [--slot2 <rom.gba>] [--bios-gba <bios.bin>] [--no-bios-gba] [--bios-nds7 <biosnds7.bin>] [--bios-nds9 <biosnds9.bin>] [--firmware-nds <firmware.bin>] [--dsi] [--dsi-menu] [--bios-dsi7 <biosdsi7.bin>] [--bios-dsi9 <biosdsi9.bin>] [--firmware-dsi <dsifirmware.bin>] [--nand-dsi <dsinand.bin>] [--boot-mode auto|ds-firmware|direct] [--ds-menu] [--trace-transition] [--frames N] [--load-state <file>] [--script <input.txt>] [--script-out <folder>] [--script-from N] [--interactive] [--uncapped] [--debug-stats] [--frame-stats <out.json>] [--version] [rom.gb|rom.gbc|rom.gba|rom.nds]\n"
-        << "Without --frames the window opens (with --frames N it runs N frames headless, unless --interactive; --load-state starts a headless run from a state; --script plays recorded input headless, see docs/TESTING.md; --frame-stats writes how evenly the window's frames came).\n";
+        << "Without --frames the window opens (with --frames N it runs N frames headless, unless --interactive; --load-state starts a headless run from a state; --script plays recorded input headless, see docs/TESTING.md; --frame-stats writes window pacing statistics, or per-frame emulation times with --script).\n";
 }
 
 bool ParseMode(const std::string& text, emugbds::core::ModeHint& out_mode) {
@@ -475,7 +479,7 @@ static int Main(const std::vector<std::string>& argv) {
         }
         if (!options.script.empty() &&
             !emugbds::frontend::RunScript(session, script, options.script_from, options.frames_explicit ? options.frames : 0u,
-                                          options.script_out, executed_frames, error)) {
+                                          options.script_out, executed_frames, error, options.frame_stats)) {
             std::cerr << "Input script stopped: " << error << '\n';
             return 1;
         }

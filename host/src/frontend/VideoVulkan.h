@@ -3,6 +3,7 @@
 #include "imgui.h"
 #include <memory>
 #include <string>
+#include <vector>
 
 namespace emugbds::frontend {
 // Vulkan entry points come exclusively from SDL's system Vulkan loader.
@@ -10,7 +11,9 @@ class VideoVulkan {
   public:
     VideoVulkan();
     ~VideoVulkan();
-    bool Init(SDL_Window* window, std::string& error);
+    struct Device { std::string name; std::string type; };
+    static std::vector<Device> DetectDevices();
+    bool Init(SDL_Window* window, std::string& error, const std::string& preferred = {});
     bool InitGui(std::string& error);
     void Shutdown();
     void NewFrame();

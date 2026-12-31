@@ -159,7 +159,7 @@ std::string App::Diagnostics(bool name_game) {
     const auto on = [](bool flag) { return std::string(flag ? "on" : "off"); };
     line("Written", LocalTime(static_cast<int64_t>(std::time(nullptr)), kTimeFormat));
     line("System", std::string(SDL_GetPlatform()) + ", " + std::to_string(SDL_GetNumLogicalCPUCores()) + " threads, " + std::to_string(SDL_GetSystemRAM()) + " MB");
-    line("Graphics", std::string(using_vulkan_ ? "Vulkan, " : "OpenGL, ") + gpu_name_);
+    line("Graphics", std::string(using_vulkan_ ? "Vulkan, " : using_software_ ? "Software, " : "OpenGL, ") + gpu_name_);
     int width = 0;
     int height = 0;
     SDL_GetWindowSize(window_, &width, &height);

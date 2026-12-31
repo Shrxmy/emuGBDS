@@ -7,6 +7,8 @@
 
 #include <algorithm>
 #include <charconv>
+#include <chrono>
+#include <fstream>
 #include <optional>
 #include <sstream>
 #include <string_view>
@@ -213,7 +215,7 @@ runtime::InputSnapshot InputScript::InputAt(uint64_t frame) const {
 
 
 bool RunScript(std::unique_ptr<Session>& session, const InputScript& script, uint64_t first, uint64_t last, const std::filesystem::path& folder,
-               uint64_t& executed_frames, std::string& error) {
+               uint64_t& executed_frames, std::string& error, const std::filesystem::path& timings) {
     const uint64_t end = last != 0u ? last : script.last_frame();
     if (first == 0u || first > end || end > kMaxFrame) {
         error = "script frame range must start at 1 or later and end between the start and " + std::to_string(kMaxFrame);
@@ -234,16 +236,20 @@ bool RunScript(std::unique_ptr<Session>& session, const InputScript& script, uin
     auto command = std::find_if(script.commands().begin(), script.commands().end(),
                                 [&](const InputScript::Command& c) { return c.frame >= first; });
     runtime::TickResult result{};
+    std::vector<double> frame_ms;
+    if (!timings.empty()) frame_ms.reserve(static_cast<size_t>(end - first + 1));
     for (uint64_t frame = first; frame <= end; ++frame) {
         core::fixed_console_time = kScriptTime + static_cast<std::time_t>(frame / kFramesPerSecond);
         bool ran = false;
         const auto run = [&] {
             ran = true;
+            const auto begin = std::chrono::steady_clock::now();
             if (!session->kernel().InjectInput(script.InputAt(frame), error) || !session->kernel().Tick(result, error)) {
                 error = "frame " + std::to_string(frame) + ": " + error;
                 return false;
             }
             ++executed_frames;
+            if (!timings.empty()) frame_ms.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - begin).count());
             return true;
         };
         for (; command != script.commands().end() && command->frame == frame; ++command) {
@@ -292,6 +298,13 @@ bool RunScript(std::unique_ptr<Session>& session, const InputScript& script, uin
             error = "the console stopped on frame " + std::to_string(frame);
             return false;
         }
+    }
+    if (!timings.empty()) {
+        std::ofstream out(timings);
+        out << "{\"first_frame\":" << first << ",\"emulate_ms\":[";
+        for (size_t i = 0; i < frame_ms.size(); ++i) out << (i ? "," : "") << frame_ms[i];
+        out << "]}\n";
+        if (!out) { error = "could not write frame timings"; return false; }
     }
     return true;
 }

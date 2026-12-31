@@ -19,7 +19,9 @@ MAY = {  # what: (how it is spelled, the files allowed to)
     "sockets": (r"(?i:winsock|ws2tcpip|ws2_32|wsock32)|WSAStartup|WSASocket|::socket\(", {"inds/UdpWifiLink.cpp"}),
     "other programs": (r"CreateProcess|ShellExecute|SHOpenFolder|WinExec|SDL_OpenURL|SDL_CreateProcess|(?m:^\s*|[;{(=!:]\s*)system\(|\b_w?(system|popen|spawn|exec)[a-z]*\(", {"frontend/WindowsShell.cpp"}),
     "the PC microphone": (r"SDL_OpenAudioDeviceStream\(\s*SDL_AUDIO_DEVICE_DEFAULT_RECORDING|SDL_OpenAudioDevice\(\s*[^,]+,\s*1\s*,", {"frontend/AppInput.cpp"}),
-    "libraries by name, which the check of the program cannot see": (r"LoadLibrary|LoadPackagedLibrary|LdrLoadDll|SDL_LoadObject|\bGetProcAddress", set()),
+    # SDL's default Vulkan driver loader is part of the graphics API. Named
+    # library requests, including SDL_Vulkan_LoadLibrary("a.dll"), still fail.
+    "libraries by name, which the check of the program cannot see": (r"(?<!SDL_Vulkan_)LoadLibrary|SDL_Vulkan_LoadLibrary\s*\((?!\s*nullptr\s*\))|LoadPackagedLibrary|LdrLoadDll|SDL_LoadObject|\bGetProcAddress", set()),
     "a service or start-up entry": (r"CreateService|CurrentVersion\\\\Run|schtasks|RegSet|RegCreate", set()),
 }
 ADDRESSES = {"https://github.com/Shrxmy/emuGBDS/releases"}  # the button in About opens it in the browser
@@ -71,12 +73,15 @@ def test_itself() -> None:
         source = Path(folder) / "src" / "new.cpp"
         source.parent.mkdir()
         for line in ('#include <WinHttp.h>', 'WSASocketW(2, 1, 6);', '_wsystem(L"x");', 'system("x");', 'LoadLibraryW(L"x.dll");',
-                     'GetProcAddress(library, "send");', 'RegSetValueExW(key);', 'SDL_OpenAudioDevice(name, 1, &a, &b, 0);', 'auto url = "https://example.com/";',
+                     'GetProcAddress(library, "send");', 'SDL_Vulkan_LoadLibrary("a.dll");', 'SDL_Vulkan_LoadLibrary(path);', 'RegSetValueExW(key);', 'SDL_OpenAudioDevice(name, 1, &a, &b, 0);', 'auto url = "https://example.com/";',
                      'auto url = "https://github.com/Shrxmy/emuGBDS/releases/latest/download/x.txt";', 'auto url = "http://127.0.0.1:8000/";'):
             source.write_text(line, encoding="utf-8")
             assert len(source_problems(Path(folder))) == 1, f"not found, or twice: {line}"
         source.write_text('SDL_GL_GetProcAddress("glFenceSync"); // https://example.com/', encoding="utf-8")
         assert not source_problems(Path(folder)), "graphics functions are fine"
+        for call in ('SDL_Vulkan_LoadLibrary(nullptr);', 'SDL_Vulkan_LoadLibrary( nullptr );'):
+            source.write_text(call, encoding="utf-8")
+            assert not source_problems(Path(folder)), "the default system Vulkan loader is fine"
         # Files that may do one thing may not do another.
         socket = Path(folder) / "src" / "inds" / "UdpWifiLink.cpp"
         socket.parent.mkdir()

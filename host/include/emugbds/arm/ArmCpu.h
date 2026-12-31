@@ -240,9 +240,48 @@ private:
     bool ExecuteArmDpImmNoFlags(uint32_t instruction, uint32_t fetch_pc, uint32_t next_pc);
     bool ExecuteArmDpImmFlags(uint32_t instruction, uint32_t fetch_pc, uint32_t next_pc);
     bool ExecuteArmDpRegShiftImmNoFlags(uint32_t instruction, uint32_t fetch_pc, uint32_t next_pc);
+    // Keep the common scalar register operations in the dispatch loop. Shifted
+    // operands and writes to PC use the full handler, including pipeline behavior.
+    EMUGBDS_ALWAYS_INLINE bool ExecuteSimpleArmRegister(uint32_t instruction, uint32_t fetch_pc, uint32_t next_pc) {
+        const uint32_t rd = (instruction >> 12u) & 15u;
+        if ((instruction & 0xFF0u) != 0u || rd == 15u) return false;
+        const uint32_t a = ReadArmRegister((instruction >> 16u) & 15u, fetch_pc);
+        const uint32_t b = ReadArmRegister(instruction & 15u, fetch_pc);
+        uint32_t result;
+        switch ((instruction >> 21u) & 15u) {
+        case 0: result = a & b; break;
+        case 1: result = a ^ b; break;
+        case 2: result = a - b; break;
+        case 3: result = b - a; break;
+        case 4: result = a + b; break;
+        case 5: result = a + b + ((cpu_.cpsr >> 29u) & 1u); break;
+        case 6: result = a + ~b + ((cpu_.cpsr >> 29u) & 1u); break;
+        case 7: result = b + ~a + ((cpu_.cpsr >> 29u) & 1u); break;
+        case 12: result = a | b; break;
+        case 13: result = b; break;
+        case 14: result = a & ~b; break;
+        case 15: result = ~b; break;
+        default: return false;
+        }
+        cpu_.r[rd] = result;
+        cpu_.r[15] = next_pc;
+        return true;
+    }
     bool ExecuteArmDpRegShiftImmFlags(uint32_t instruction, uint32_t fetch_pc, uint32_t next_pc);
     bool ExecuteArmSingleDataTransfer(uint32_t instruction, uint32_t fetch_pc, uint32_t next_pc);
     bool ExecuteArmSingleDataTransferImm(uint32_t instruction, uint32_t fetch_pc, uint32_t next_pc);
+    EMUGBDS_ALWAYS_INLINE bool ExecuteSimpleArmLoad(uint32_t instruction, uint32_t fetch_pc, uint32_t next_pc) {
+        const uint32_t rd = (instruction >> 12u) & 15u;
+        // Pre-indexed word LDR, without writeback, to an ordinary register.
+        if ((instruction & 0x01700000u) != 0x01100000u || rd == 15u) return false;
+        const uint32_t base = ReadArmRegister((instruction >> 16u) & 15u, fetch_pc);
+        const uint32_t offset = instruction & 0xFFFu;
+        const uint32_t address = (instruction & (1u << 23u)) ? base + offset : base - offset;
+        if (address & 3u) return false;
+        cpu_.r[rd] = bus_.Read32(address);
+        cpu_.r[15] = next_pc;
+        return true;
+    }
     bool ExecuteArmHalfwordTransfer(uint32_t instruction, uint32_t fetch_pc, uint32_t next_pc);
     bool ExecuteArmMultiply(uint32_t instruction, uint32_t fetch_pc, uint32_t next_pc);
     bool ExecuteArmMultiplyLong(uint32_t instruction, uint32_t fetch_pc, uint32_t next_pc);
@@ -591,6 +630,16 @@ private:
         void SyncPrefetch(core::StateStream& s);
         const FastMemory* fast_memory() const noexcept { return fast_; }
         const AccessTimes* access_times() const noexcept { return times_; }
+        const uint8_t* FastCodePage(uint32_t address, uint32_t& mask) const noexcept {
+            mask = FastMemory::kPageMask;
+            if (!fast_ || fast_->read_hole_size) return nullptr;
+            if ((address >> 28u) == 0u) return read_pages_[address >> FastMemory::kPageShift];
+            if (address - 0xFFFF0000u < fast_->high_bios_size && fast_->high_bios) {
+                mask = std::min(mask, fast_->high_bios_mask);
+                return fast_->high_bios + ((address & ~FastMemory::kPageMask) & fast_->high_bios_mask);
+            }
+            return nullptr;
+        }
         template <uint32_t Width>
         uint32_t TableCodeCost(uint32_t address, bool sequential) const noexcept {
             return TableCost<Width, true>(*times_, address, sequential);
@@ -873,6 +922,7 @@ private:
         uint32_t nonseq_cost4 = 1u;
         uint32_t seq_cost2 = 1u;
         uint32_t nonseq_cost2 = 1u;
+        uint32_t mask = FastMemory::kPageMask;
     };
 
     TimedBus bus_;
@@ -916,7 +966,7 @@ bool ArmCpu::RunNoPrefetch(int64_t& balance, CheckIrq&& check_irq, CheckStop&& c
             uint16_t thumb_instruction = 0u;
             const uint32_t page_idx = pc >> FastMemory::kPageShift;
             if (page_idx == code.tag && fast->revision == code.revision && (pc & 1u) == 0u) {
-                std::memcpy(&thumb_instruction, code.bytes + (pc & FastMemory::kPageMask), sizeof(thumb_instruction));
+                std::memcpy(&thumb_instruction, code.bytes + (pc & code.mask), sizeof(thumb_instruction));
                 if constexpr (V5) {
                     if ((pc >> 5u) != code_line) {
                         code_line = pc >> 5u;
@@ -926,10 +976,11 @@ bool ArmCpu::RunNoPrefetch(int64_t& balance, CheckIrq&& check_irq, CheckStop&& c
                 bus_.ChargeCachedFetch2(pc, code_line_cached ? 1u : code.seq_cost2, code_line_cached ? 1u : code.nonseq_cost2);
             } else {
                 thumb_instruction = bus_.Fetch16(pc);
-                if (fast != nullptr && times != nullptr && (pc >> 28u) == 0u && fast->read_hole_size == 0u) {
-                    if (const uint8_t* p = fast->read_pages[page_idx]) {
+                if (fast != nullptr && times != nullptr) {
+                    uint32_t mask;
+                    if (const uint8_t* p = bus_.FastCodePage(pc, mask)) {
                         code = {p, page_idx, fast->revision, bus_.TableCodeCost<4u>(pc, true), bus_.TableCodeCost<4u>(pc, false),
-                            bus_.TableCodeCost<2u>(pc, true), bus_.TableCodeCost<2u>(pc, false)};
+                            bus_.TableCodeCost<2u>(pc, true), bus_.TableCodeCost<2u>(pc, false), mask};
                         code_page_ = code;
                     }
                 }
@@ -943,7 +994,7 @@ bool ArmCpu::RunNoPrefetch(int64_t& balance, CheckIrq&& check_irq, CheckStop&& c
             uint32_t instruction = 0u;
             const uint32_t page_idx = pc >> FastMemory::kPageShift;
             if (page_idx == code.tag && fast->revision == code.revision && (pc & 3u) == 0u) {
-                std::memcpy(&instruction, code.bytes + (pc & FastMemory::kPageMask), sizeof(instruction));
+                std::memcpy(&instruction, code.bytes + (pc & code.mask), sizeof(instruction));
                 if constexpr (V5) {
                     if ((pc >> 5u) != code_line) {
                         code_line = pc >> 5u;
@@ -953,10 +1004,11 @@ bool ArmCpu::RunNoPrefetch(int64_t& balance, CheckIrq&& check_irq, CheckStop&& c
                 bus_.ChargeCachedFetch4(pc, code_line_cached ? 1u : code.seq_cost4, code_line_cached ? 1u : code.nonseq_cost4);
             } else {
                 instruction = bus_.Fetch32(pc);
-                if (fast != nullptr && times != nullptr && (pc >> 28u) == 0u && fast->read_hole_size == 0u) {
-                    if (const uint8_t* p = fast->read_pages[page_idx]) {
+                if (fast != nullptr && times != nullptr) {
+                    uint32_t mask;
+                    if (const uint8_t* p = bus_.FastCodePage(pc, mask)) {
                         code = {p, page_idx, fast->revision, bus_.TableCodeCost<4u>(pc, true), bus_.TableCodeCost<4u>(pc, false),
-                            bus_.TableCodeCost<2u>(pc, true), bus_.TableCodeCost<2u>(pc, false)};
+                            bus_.TableCodeCost<2u>(pc, true), bus_.TableCodeCost<2u>(pc, false), mask};
                         code_page_ = code;
                     }
                 }
@@ -1005,7 +1057,8 @@ bool ArmCpu::RunNoPrefetch(int64_t& balance, CheckIrq&& check_irq, CheckStop&& c
                 ok = ExecuteArmDpImmFlags(instruction, fetch_pc, next_pc);
                 break;
             case detail::ArmOp::DpRegShiftImmNoFlags:
-                ok = ExecuteArmDpRegShiftImmNoFlags(instruction, fetch_pc, next_pc);
+                if (!ExecuteSimpleArmRegister(instruction, fetch_pc, next_pc))
+                    ok = ExecuteArmDpRegShiftImmNoFlags(instruction, fetch_pc, next_pc);
                 break;
             case detail::ArmOp::DpRegShiftImmFlags:
                 ok = ExecuteArmDpRegShiftImmFlags(instruction, fetch_pc, next_pc);
@@ -1014,7 +1067,8 @@ bool ArmCpu::RunNoPrefetch(int64_t& balance, CheckIrq&& check_irq, CheckStop&& c
                 ok = ExecuteArmDataProcessing(instruction, fetch_pc, next_pc);
                 break;
             case detail::ArmOp::SingleDataTransferImm:
-                ok = ExecuteArmSingleDataTransferImm(instruction, fetch_pc, next_pc);
+                if (!ExecuteSimpleArmLoad(instruction, fetch_pc, next_pc))
+                    ok = ExecuteArmSingleDataTransferImm(instruction, fetch_pc, next_pc);
                 break;
             case detail::ArmOp::SingleDataTransferReg:
                 ok = ExecuteArmSingleDataTransfer(instruction, fetch_pc, next_pc);
@@ -1116,6 +1170,7 @@ bool ArmCpu::RunNoPrefetch(int64_t& balance, CheckIrq&& check_irq, CheckStop&& c
         if (check_stop(balance)) {
             return true;
         }
+
     }
     return true;
 }

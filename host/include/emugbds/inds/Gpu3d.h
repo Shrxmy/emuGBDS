@@ -51,7 +51,7 @@ public:
     // Commands are executing or ready to: Advance has work to do.
     bool working() const noexcept { return busy_ > 0 || (!fifo_.empty() && !swap_pending_); }
     // More entries were written than fit, which freezes the ARM9 until the engine takes some.
-    bool fifo_overfull() const noexcept { return fifo_.size() > kFifoEntries + kPipeEntries; }
+    bool fifo_overfull() const noexcept { return fifo_size_ > kFifoEntries + kPipeEntries; }
 
     // Line 192: a pending SWAP_BUFFERS hands the new polygon list to the renderer.
     void StartVBlank();
@@ -197,6 +197,7 @@ private:
 
     // Command FIFO and packed-command decoding
     std::deque<FifoEntry> fifo_; // FIFO and PIPE
+    size_t fifo_size_ = 0; // derived; checked after every CPU instruction, rebuilt on state load
     int32_t busy_ = 0;           // cycles left of the command being executed
     uint8_t executing_ = 0u;     // that command
     std::array<uint8_t, 4> packed_{};

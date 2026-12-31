@@ -21,6 +21,7 @@
 #include "Theme.h"
 #include "VideoFilterGl.h"
 #include "VideoVulkan.h"
+#include "VideoSoftware.h"
 #include "WindowsShell.h"
 #include "emugbds/core/SaveFile.h"
 #include "emugbds/core/SaveVault.h"
@@ -34,6 +35,7 @@
 #include "imgui.h"
 #include "imgui_impl_opengl3.h"
 #include "imgui_impl_sdl3.h"
+#include "imgui_impl_sdlrenderer3.h"
 
 #define SDL_MAIN_HANDLED
 #include <SDL3/SDL.h>
@@ -450,6 +452,11 @@ private:
     std::vector<uint32_t> uploaded_picture_;
     VideoFilterGl filter_gl_;
     VideoVulkan vulkan_;
+    VideoSoftware software_;
+    bool using_software_ = false;
+    bool opengl_failed_ = false;
+    std::vector<VideoVulkan::Device> gpu_devices_;
+    std::vector<uint32_t> software_previous_;
     bool using_vulkan_ = false;
     bool vulkan_failed_ = false;
     VsyncMode applied_vsync_ = static_cast<VsyncMode>(-1);
@@ -630,6 +637,8 @@ private:
     Clock::time_point next_frame_{};
     double audio_level_ = 0.0; // the queue's length in seconds, smoothed
     double frame_ratio_ = 1.0;     // how long frames take, 1 = as on the console, smoothed over about 20
+    double mild_audio_ratio_ = 1.0; // bounded, slowly varying correction for brief modest overload
+    unsigned mild_slow_frames_ = 0;
     double previous_work_ = 0.0; // consecutive over-budget frames can drain the queue before busy_ catches up
     double slow_work_ = 0.0;
     double busy_ = 0.0;            // the part of its time a frame needs, smoothed the same way

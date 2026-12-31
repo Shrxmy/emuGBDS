@@ -502,7 +502,7 @@ void VideoFilters(const fs::path& gba) {
     Ui ui;
     ui.Drop(gba);
     ui.Settings("Video");
-    for (const char* label : {"Graphics backend", "Video filter", "Filter intensity", "Handheld color correction", "LCD ghosting (frame blend)", "VSync"})
+    for (const char* label : {"Graphics backend", "Graphics device (GPU)", "Video filter", "Filter intensity", "Handheld color correction", "LCD ghosting (frame blend)", "VSync"})
         Expect(ui.Find("/##page", label) != nullptr, std::string("Video page offers ") + label);
     ui.Click("/##page", "Handheld color correction");
     Expect(ui.app.settings_.color_correction, "color correction is enabled from the Video page");
@@ -582,6 +582,7 @@ void VulkanWorkflow(const fs::path& gba) {
     original.Load(g_home / "emugbds.ini", error);
     Settings selected = original;
     selected.graphics_backend = GraphicsBackend::Vulkan;
+    selected.gpu_device = "missing GPU used to verify automatic fallback";
     selected.Save(g_home / "emugbds.ini", error);
     {
         Ui ui;
@@ -590,6 +591,8 @@ void VulkanWorkflow(const fs::path& gba) {
             SDL_ShowWindow(ui.app.window_);
             ui.Frames(2);
             Expect(!ui.app.gpu_name_.empty() && ui.app.gl_context_ == nullptr, "Vulkan identifies its GPU without an OpenGL context");
+            const auto discrete = std::find_if(ui.app.gpu_devices_.begin(), ui.app.gpu_devices_.end(), [](const auto& gpu) { return gpu.type == "Discrete"; });
+            if (discrete != ui.app.gpu_devices_.end()) Expect(ui.app.gpu_name_ == discrete->name, "a missing GPU preference falls back to Auto and prefers the dedicated GPU");
             Expect(ui.app.logo_ != 0, "Vulkan uploads the application logo");
             ui.Drop(gba);
             ui.app.settings_.lcd_ghosting = true;
@@ -610,6 +613,21 @@ void VulkanWorkflow(const fs::path& gba) {
             std::cout << "[Vulkan] presented all seven filters on " << ui.app.gpu_name_ << "\n";
         } else std::cout << "[Vulkan] unavailable on this machine; verified OpenGL fallback\n";
     }
+    // Select every detected physical device explicitly on a fresh renderer.
+    std::vector<VideoVulkan::Device> detected;
+    { Ui ui; detected = ui.app.gpu_devices_; }
+    for (const auto& device : detected) {
+        selected.gpu_device = device.name;
+        selected.Save(g_home / "emugbds.ini", error);
+        Ui ui;
+        Expect(ui.ready, "an explicit GPU preference initializes or falls back cleanly");
+        if (ui.ready && ui.app.using_vulkan_) {
+            Expect(ui.app.gpu_name_ == device.name, "Vulkan uses the explicitly selected physical device");
+            ui.Drop(gba); ui.Frames(2);
+            Expect(!ui.app.quit_ && ui.app.have_frame_, "the selected GPU presents game frames");
+            std::cout << "[GPU] explicit selection: " << device.name << " (" << device.type << ")\n";
+        }
+    }
     selected.Save(g_home / "emugbds.ini", error);
     SDL_SetHint(SDL_HINT_VULKAN_LIBRARY, "emugbds-missing-vulkan-test.dll");
     {
@@ -619,6 +637,102 @@ void VulkanWorkflow(const fs::path& gba) {
     SDL_ResetHint(SDL_HINT_VULKAN_LIBRARY);
     original.Save(g_home / "emugbds.ini", error);
 #endif
+}
+
+void SoftwareWorkflow(const fs::path& gba) {
+    Settings original;
+    std::string error;
+    original.Load(g_home / "emugbds.ini", error);
+    Settings selected = original;
+    selected.graphics_backend = GraphicsBackend::Software;
+    selected.Save(g_home / "emugbds.ini", error);
+    {
+        Ui ui;
+        Expect(ui.ready && ui.app.using_software_ && !ui.app.gl_context_, "Software initializes without a hardware graphics context");
+        if (ui.ready && ui.app.using_software_) {
+            auto& app = ui.app;
+            SDL_ShowWindow(app.window_);
+            ui.Drop(gba);
+            Expect(app.have_frame_ && app.logo_, "Software uploads real game frames and the application logo");
+            for (int filter = 0; filter < 7; ++filter) {
+                app.settings_.video_filter = static_cast<VideoFilter>(filter);
+                app.settings_.lcd_ghosting = true;
+                app.settings_.color_correction = true;
+                app.settings_.filter_strength = 100;
+                app.settings_.vsync = static_cast<VsyncMode>(filter % 3);
+                SDL_SetWindowSize(app.window_, 720 + 10 * filter, 560 + 10 * filter);
+                ui.Frames(2);
+                Expect(!app.quit_ && app.have_frame_ && app.applied_vsync_ == app.settings_.vsync, "Software presents every filter after resizing and changing VSync");
+            }
+            app.SaveGameState(1); app.RefreshSlots();
+            Expect(app.slots_[0].texture != 0, "Software uploads a save-state thumbnail");
+            // Read back the actual SDL render target: catches missing or incorrectly packed game textures.
+            app.paused_ = true; app.settings_.video_filter = VideoFilter::Nearest;
+            app.settings_.color_correction = app.settings_.lcd_ghosting = false;
+            app.picture_.assign(size_t(app.texture_width_) * app.texture_height_, 0xFF0000FFu);
+            app.UploadPicture();
+            std::array<ScreenQuad, 2> quads{};
+            quads[0] = {{0, 0, int(app.texture_width_), int(app.texture_height_)}, {0, 0, 480, 320}};
+            const auto red = [&](int sample_x = 100, int sample_y = 100) {
+                Expect(app.software_.Draw(app.picture_, app.software_previous_, app.texture_width_, app.texture_height_, app.has_prev_, quads, 1, app.FilterParams()), "Software CPU filter draw succeeds");
+                const SDL_Rect area{sample_x, sample_y, 1, 1};
+                SDL_Surface* surface = SDL_RenderReadPixels(app.software_.renderer(), &area);
+                SDL_Surface* rgba = surface ? SDL_ConvertSurface(surface, SDL_PIXELFORMAT_ABGR8888) : nullptr;
+                std::array<uint8_t, 3> result{};
+                if (rgba) std::copy_n(static_cast<const uint8_t*>(rgba->pixels), 3, result.data());
+                Expect(rgba != nullptr, "Software framebuffer can be read back");
+                SDL_DestroySurface(rgba); SDL_DestroySurface(surface);
+                return result;
+            };
+            Expect(red() == std::array<uint8_t,3>{255,0,0}, "Software nearest preserves packed source colors");
+            app.settings_.color_correction = true;
+            const auto corrected = red();
+            Expect(corrected[1] > 0 && corrected[2] > 0, "Software handheld gamut correction affects output pixels");
+            app.settings_.color_correction = false; app.settings_.lcd_ghosting = true;
+            app.picture_.assign(app.picture_.size(), 0xFF000000u); app.UploadPicture();
+            const auto ghost = red();
+            Expect(ghost[0] > 90 && ghost[0] < 140, "Software ghosting blends the previous frame");
+            app.UploadPicture();
+            Expect(red()[0] == 0, "Software repeated frames settle ghosting");
+            app.settings_.lcd_ghosting = false;
+            quads[0].dst = {0, 0, 960, 640};
+            app.picture_.assign(app.picture_.size(), 0xFFFFFFFFu);
+            for (VideoFilter filter : {VideoFilter::LcdGrid, VideoFilter::SubpixelLcd, VideoFilter::CrtScanlines}) {
+                app.settings_.video_filter = filter;
+                app.settings_.filter_strength = 0;
+                Expect(red() == std::array<uint8_t,3>{255,255,255}, "zero Software mask intensity preserves the picture");
+                app.settings_.filter_strength = 100;
+                const auto masked = red();
+                Expect(masked[0] < 250 || masked[1] < 250 || masked[2] < 250, "Software LCD/CRT masks respond to intensity");
+            }
+            for (size_t i = 0; i < app.picture_.size(); ++i)
+                app.picture_[i] = (i % app.texture_width_) & 1u ? 0xFFFFFFFFu : 0xFF000000u;
+            app.settings_.video_filter = VideoFilter::Nearest;
+            Expect(red()[0] == 255, "Software nearest preserves a stripe edge");
+            app.settings_.video_filter = VideoFilter::Bilinear;
+            const auto linear = red()[0];
+            Expect(linear > 50 && linear < 220, "Software bilinear interpolates between source pixels");
+            app.settings_.video_filter = VideoFilter::SharpBilinear;
+            Expect(red()[0] == 255, "Software sharp bilinear retains integer-scaled source pixels");
+            for (size_t i = 0; i < app.picture_.size(); ++i)
+                app.picture_[i] = i % app.texture_width_ >= i / app.texture_width_ ? 0xFFFFFFFFu : 0xFF000000u;
+            app.settings_.video_filter = VideoFilter::EdgeSmooth;
+            const auto edge = red(100, 103)[0];
+            Expect(edge > 50 && edge < 200, "Software edge smoothing rounds a diagonal corner");
+            Expect(app.Diagnostics(false).find("Software") != std::string::npos, "diagnostics identify Software rendering");
+            std::cout << "[Software] presented all seven filters and verified framebuffer colors, correction, blending and thumbnails\n";
+        }
+    }
+    // Exercise both fallback chains with deliberately unavailable hardware loaders.
+    for (GraphicsBackend backend : {GraphicsBackend::OpenGL, GraphicsBackend::Vulkan}) {
+        selected.graphics_backend = backend; selected.Save(g_home / "emugbds.ini", error);
+        SDL_SetHint(SDL_HINT_OPENGL_LIBRARY, "emugbds-missing-opengl-test.dll");
+        SDL_SetHint(SDL_HINT_VULKAN_LIBRARY, "emugbds-missing-vulkan-test.dll");
+        { Ui fallback; Expect(fallback.ready && fallback.app.using_software_, "unavailable hardware backends fall back to Software"); }
+        SDL_ResetHint(SDL_HINT_VULKAN_LIBRARY);
+    }
+    SDL_ResetHint(SDL_HINT_OPENGL_LIBRARY);
+    original.Save(g_home / "emugbds.ini", error);
 }
 
 void Overlay(const fs::path& gba) {
@@ -1842,6 +1956,32 @@ void Sound(const fs::path& gba) {
     Expect(!ui.app.audio_fed_ && ui.app.audio_gain_ == 0.0f, "a pause fades out");
     ui.app.settings_.volume = 100;
 
+    ui.app.frame_ratio_ = 1.0;
+    ui.app.previous_work_ = ui.app.slow_work_ = 0.0;
+    ui.app.mild_slow_frames_ = 0;
+    for (int i = 0; i < 2; ++i) {
+        ui.app.ObserveFrameRatio(1.25, 1.25);
+        ui.app.audio_tail_ = loud;
+        ui.app.StretchAudio(kAudioQueueTargetBytes / 2);
+        Expect(ui.app.audio_tail_ == loud, "a one or two frame mild dip leaves pitch steady");
+    }
+    double previous_ratio = 1.0;
+    for (int i = 0; i < 12; ++i) {
+        ui.app.ObserveFrameRatio(1.25, 1.25);
+        ui.app.audio_tail_ = loud;
+        ui.app.StretchAudio(kAudioQueueTargetBytes / 2);
+        Expect(ui.app.mild_audio_ratio_ - previous_ratio <= 0.00201 && ui.app.mild_audio_ratio_ <= 1.08, "mild slowdown changes pitch gradually within a bounded range");
+        previous_ratio = ui.app.mild_audio_ratio_;
+    }
+    for (int i = 0; i < 40; ++i) {
+        ui.app.ObserveFrameRatio(1.0, 0.5);
+        ui.app.audio_tail_ = loud;
+        ui.app.StretchAudio(kAudioQueueTargetBytes);
+        Expect(previous_ratio - ui.app.mild_audio_ratio_ <= 0.00151, "mild slowdown recovers without a pitch snap");
+        previous_ratio = ui.app.mild_audio_ratio_;
+    }
+    Expect(ui.app.mild_audio_ratio_ == 1.0, "mild audio correction settles to normal speed");
+
     // The device goes away and another one comes: events from SDL, as when headphones are pulled out.
     SDL_Event event{};
     event.type = SDL_EVENT_AUDIO_DEVICE_REMOVED;
@@ -2265,6 +2405,7 @@ int main(int argc, char** argv) {
             {"per_game_settings", [&] { PerGameSettings(roms / "ui.gba", roms / "other.gba"); }},
             {"video_filters", [&] { VideoFilters(roms / "ui.gba"); }},
             {"vulkan_workflow", [&] { VulkanWorkflow(roms / "ui.gba"); }},
+            {"software_workflow", [&] { SoftwareWorkflow(roms / "ui.gba"); }},
             {"overlay", [&] { Overlay(roms / "ui.gba"); }},
             {"performance_monitor", [&] { PerformanceMonitor(roms / "ui.gba"); }},
             {"memory_viewer", [&] { MemoryViewer(roms / "ui.gba", roms / "ds.nds"); }},

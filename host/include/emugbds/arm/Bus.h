@@ -89,6 +89,11 @@ struct FastMemory {
     uint32_t read_hole_start = 0u;
     uint32_t read_hole_size = 0u;
     uint32_t revision = 0u;
+    // ARM9 BIOS window at FFFF0000h. Its physical image may mirror within the
+    // visible window; a map revision also invalidates cached instruction pages here.
+    const uint8_t* high_bios = nullptr;
+    uint32_t high_bios_mask = 0u;
+    uint32_t high_bios_size = 0u;
 };
 
 class IBus {

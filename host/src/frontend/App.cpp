@@ -77,7 +77,7 @@ bool App::Run(uint64_t& executed_frames, std::string& error) {
             << ", \"longest_picture_gap_ms\": " << frame_stats_.longest_gap_ms() << ", \"picture_gaps_over_50_ms\": " << frame_stats_.long_gaps()
             << ", \"covered_frames\": " << covered_ << ", \"slowest_frames\": [" << slowest.str() << "], \"seconds\": [" << seconds.str() << "]"
             << ", \"sound\": \"" << (SDL_GetCurrentAudioDriver() != nullptr ? SDL_GetCurrentAudioDriver() : "none") << "\""
-            << ", \"backend\": \"" << (using_vulkan_ ? "Vulkan" : "OpenGL") << "\""
+            << ", \"backend\": \"" << (using_vulkan_ ? "Vulkan" : using_software_ ? "Software" : "OpenGL") << "\""
             << ", \"graphics\": \"" << gpu_name_ << "\"}\n";
     }
     ShutdownSdl();
@@ -134,6 +134,7 @@ void App::Frame() {
     const bool hidden = Hidden();
     if (!hidden) {
         if (using_vulkan_) vulkan_.NewFrame();
+        else if (using_software_) ImGui_ImplSDLRenderer3_NewFrame();
         else ImGui_ImplOpenGL3_NewFrame();
         ImGui_ImplSDL3_NewFrame();
         // Arrow keys and Enter work the start page and the dialogs; otherwise they are the game's, or being bound.
@@ -229,6 +230,8 @@ void App::Frame() {
     if (!even) {
         frame_ratio_ = 1.0;
         previous_work_ = slow_work_ = 0.0;
+        mild_slow_frames_ = 0u;
+        mild_audio_ratio_ = 1.0;
     }
     if (options_.frame_limit != 0u && executed_frames_ >= options_.frame_limit) {
         quit_ = true;
@@ -237,6 +240,7 @@ void App::Frame() {
 
 
 void App::ObserveFrameRatio(double ratio, double work) {
+    mild_slow_frames_ = work > 1.05 && work <= 1.5 ? std::min(mild_slow_frames_ + 1u, 60u) : 0u;
     slow_work_ = std::min(previous_work_, work);
     previous_work_ = work;
     // Track sustained slowdown down to about 17 FPS, but limit the effect of a single stall.
@@ -300,10 +304,11 @@ bool App::InitSdl(std::string& error) {
     std::string startup_error;
     startup.Load(BasePath() / "emugbds.ini", startup_error);
     settings_.vsync = startup.vsync;
+    gpu_devices_ = VideoVulkan::DetectDevices();
     if (startup.graphics_backend == GraphicsBackend::Vulkan && !vulkan_failed_) {
         window_ = SDL_CreateWindow(kTitle, 240 * 3, 160 * 3 + menu_height_,
             SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIDDEN);
-        if (window_ && vulkan_.Init(window_, startup_error)) {
+        if (window_ && vulkan_.Init(window_, startup_error, startup.gpu_device)) {
             using_vulkan_ = true;
             gpu_name_ = vulkan_.gpu();
         } else {
@@ -314,59 +319,79 @@ bool App::InitSdl(std::string& error) {
             window_ = nullptr;
         }
     }
-    if (!using_vulkan_) {
-        SDL_GL_SetAttribute(SDL_GL_CONTEXT_FLAGS, 0);
-        SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
-        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
-        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
-        SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
-        SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 0); // everything drawn is flat
+    if (!using_vulkan_ && startup.graphics_backend != GraphicsBackend::Software && !opengl_failed_) {
+        const auto init_gl = [&]() -> bool {
+            SDL_GL_SetAttribute(SDL_GL_CONTEXT_FLAGS, 0);
+            SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
+            SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
+            SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
+            SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
+            SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 0); // everything drawn is flat
 
-        window_ = SDL_CreateWindow(kTitle, 240 * 3, 160 * 3 + menu_height_,
-            SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIDDEN); // Run shows it, once it has its size and place
-        if (!window_) {
-            error = std::string("SDL_CreateWindow failed: ") + SDL_GetError();
-            return false;
+            window_ = SDL_CreateWindow(kTitle, 240 * 3, 160 * 3 + menu_height_,
+                SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIDDEN); // Run shows it, once it has its size and place
+            if (!window_) {
+                error = std::string("SDL_CreateWindow failed: ") + SDL_GetError();
+                return false;
+            }
+            gl_context_ = SDL_GL_CreateContext(window_);
+            if (!gl_context_) {
+                error = std::string("SDL_GL_CreateContext failed: ") + SDL_GetError();
+                return false;
+            }
+            if (!SDL_GL_MakeCurrent(window_, gl_context_)) {
+                error = std::string("SDL_GL_MakeCurrent failed: ") + SDL_GetError();
+                return false;
+            }
+            const int interval = settings_.vsync == VsyncMode::Off ? 0 : settings_.vsync == VsyncMode::On ? 1 : -1;
+            if (!SDL_GL_SetSwapInterval(interval) && interval == -1) SDL_GL_SetSwapInterval(1);
+            applied_vsync_ = settings_.vsync;
+            const GLubyte* gpu = glGetString(GL_RENDERER);
+            gpu_name_ = gpu ? reinterpret_cast<const char*>(gpu) : "unknown";
+            if (!filter_gl_.Init()) { error = "OpenGL video shader initialization failed"; return false; }
+            prev_texture_ = NewTexture();
+            glClientWaitSync_ = reinterpret_cast<decltype(glClientWaitSync_)>(SDL_GL_GetProcAddress("glClientWaitSync"));
+            glDeleteSync_ = reinterpret_cast<decltype(glDeleteSync_)>(SDL_GL_GetProcAddress("glDeleteSync"));
+            if (glClientWaitSync_ != nullptr && glDeleteSync_ != nullptr) {
+                glFenceSync_ = reinterpret_cast<decltype(glFenceSync_)>(SDL_GL_GetProcAddress("glFenceSync"));
+            }
+
+            texture_ = NewTexture();
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, static_cast<GLsizei>(texture_width_), static_cast<GLsizei>(texture_height_),
+                0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+            glBindTexture(GL_TEXTURE_2D, 0);
+            return true;
+        };
+        if (!init_gl()) {
+            std::cerr << "[video] OpenGL unavailable; using Software: " << error << "\n";
+            filter_gl_.Shutdown();
+            if (gl_context_) SDL_GL_DestroyContext(gl_context_);
+            gl_context_ = nullptr;
+            if (window_) SDL_DestroyWindow(window_);
+            window_ = nullptr;
+            texture_ = prev_texture_ = 0;
+            opengl_failed_ = true;
+            error.clear();
         }
-        gl_context_ = SDL_GL_CreateContext(window_);
-        if (!gl_context_) {
-            error = std::string("SDL_GL_CreateContext failed: ") + SDL_GetError();
-            return false;
-        }
-        SDL_GL_MakeCurrent(window_, gl_context_);
-        const int interval = settings_.vsync == VsyncMode::Off ? 0 : settings_.vsync == VsyncMode::On ? 1 : -1;
-        if (!SDL_GL_SetSwapInterval(interval) && interval == -1) SDL_GL_SetSwapInterval(1);
+    }
+    if (!using_vulkan_ && !gl_context_) {
+        window_ = SDL_CreateWindow(kTitle, 240 * 3, 160 * 3 + menu_height_, SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIDDEN);
+        if (!window_ || !software_.Init(window_)) { error = std::string("Software renderer initialization failed: ") + SDL_GetError(); return false; }
+        using_software_ = true;
+        gpu_name_ = "SDL software renderer (CPU)";
+        SDL_SetRenderVSync(software_.renderer(), settings_.vsync == VsyncMode::Off ? 0 : 1);
         applied_vsync_ = settings_.vsync;
-        const GLubyte* gpu = glGetString(GL_RENDERER);
-        gpu_name_ = gpu ? reinterpret_cast<const char*>(gpu) : "unknown";
-        if (!filter_gl_.Init()) { error = "OpenGL video shader initialization failed"; return false; }
-        prev_texture_ = NewTexture();
-        glClientWaitSync_ = reinterpret_cast<decltype(glClientWaitSync_)>(SDL_GL_GetProcAddress("glClientWaitSync"));
-        glDeleteSync_ = reinterpret_cast<decltype(glDeleteSync_)>(SDL_GL_GetProcAddress("glDeleteSync"));
-        if (glClientWaitSync_ != nullptr && glDeleteSync_ != nullptr) {
-            glFenceSync_ = reinterpret_cast<decltype(glFenceSync_)>(SDL_GL_GetProcAddress("glFenceSync"));
-        }
-
-        texture_ = NewTexture();
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, static_cast<GLsizei>(texture_width_), static_cast<GLsizei>(texture_height_),
-            0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
-        glBindTexture(GL_TEXTURE_2D, 0);
     }
     ui_scale_ = DisplayScale();
-
-    // Gamepads are optional; connected ones arrive as SDL_EVENT_GAMEPAD_ADDED events.
-    if (std::string problem; !StartPads(problem)) {
-        std::cerr << "[gamepad] disabled: " << problem << "\n";
-    }
 
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
     ImGuiIO& io = ImGui::GetIO();
-    if (!using_vulkan_) io.ConfigFlags |= ImGuiConfigFlags_ViewportsEnable;
+    if (!using_vulkan_ && !using_software_) io.ConfigFlags |= ImGuiConfigFlags_ViewportsEnable;
     io.IniFilename = nullptr; // window positions are not worth a second file
     io.ConfigNavCaptureKeyboard = false; // the shortcuts work on the start page too
     LoadFonts();
-    if (!(using_vulkan_ ? ImGui_ImplSDL3_InitForVulkan(window_) : ImGui_ImplSDL3_InitForOpenGL(window_, gl_context_))) {
+    if (!(using_vulkan_ ? ImGui_ImplSDL3_InitForVulkan(window_) : using_software_ ? ImGui_ImplSDL3_InitForSDLRenderer(window_, software_.renderer()) : ImGui_ImplSDL3_InitForOpenGL(window_, gl_context_))) {
         ImGui::DestroyContext();
         error = "ImGui SDL3 platform initialization failed";
         return false;
@@ -383,20 +408,37 @@ bool App::InitSdl(std::string& error) {
         error.clear();
         return InitSdl(error);
     }
-    if (!using_vulkan_ && !ImGui_ImplOpenGL3_Init("#version 130")) {
+    if (using_software_ && (!ImGui_ImplSDLRenderer3_Init(software_.renderer()) ||
+                           !ImGui_ImplSDLRenderer3_CreateDeviceObjects())) {
+        if (ImGui::GetIO().BackendRendererUserData) ImGui_ImplSDLRenderer3_Shutdown();
+        ImGui_ImplSDL3_Shutdown(); ImGui::DestroyContext(); error = "ImGui software initialization failed"; return false;
+    }
+    if (!using_vulkan_ && !using_software_ && (!ImGui_ImplOpenGL3_Init("#version 130") ||
+                                            !ImGui_ImplOpenGL3_CreateDeviceObjects())) {
+        if (ImGui::GetIO().BackendRendererUserData) ImGui_ImplOpenGL3_Shutdown();
         ImGui_ImplSDL3_Shutdown();
         ImGui::DestroyContext();
-        error = "ImGui OpenGL initialization failed";
-        return false;
+        std::cerr << "[video] ImGui OpenGL initialization failed; using Software\n";
+        filter_gl_.Shutdown();
+        glDeleteTextures(1, &texture_); glDeleteTextures(1, &prev_texture_);
+        texture_ = prev_texture_ = 0;
+        SDL_GL_DestroyContext(gl_context_); gl_context_ = nullptr;
+        SDL_DestroyWindow(window_); window_ = nullptr;
+        opengl_failed_ = true;
+        return InitSdl(error);
     }
     imgui_ready_ = true;
-    if (!using_vulkan_) ImGui_ImplOpenGL3_CreateDeviceObjects();
     ImGui::GetIO().Fonts->ClearTexData(); // the graphics card has the letters now
     ImGui::GetIO().Fonts->ClearInputData();
 
     if (const std::vector<uint8_t> icon = LoadAppIcon(kLogoPixels); !icon.empty()) {
         logo_ = CreateUiTexture(kLogoPixels, kLogoPixels, icon.data());
     }
+    // Gamepads are optional; connected ones arrive as SDL_EVENT_GAMEPAD_ADDED events.
+    if (std::string problem; !StartPads(problem)) {
+        std::cerr << "[gamepad] disabled: " << problem << "\n";
+    }
+
     WatchFileDrags(window_);
     cover_thread_ = std::thread([this] { CoverStalls(); });
     return true;
@@ -461,6 +503,10 @@ void App::CheckLook() {
         title_font_ = nullptr;
         LoadFonts();
         if (using_vulkan_) vulkan_.RebuildFonts();
+        else if (using_software_) {
+            ImGui_ImplSDLRenderer3_DestroyFontsTexture();
+            ImGui_ImplSDLRenderer3_CreateFontsTexture();
+        }
         else {
             ImGui_ImplOpenGL3_DestroyFontsTexture();
             ImGui_ImplOpenGL3_CreateFontsTexture();
@@ -514,6 +560,7 @@ void App::ShutdownSdl() {
         for (SlotView& slot : slots_) DeleteUiTexture(slot.texture);
         DeleteUiTexture(logo_);
         if (using_vulkan_) vulkan_.Shutdown();
+        else if (using_software_) ImGui_ImplSDLRenderer3_Shutdown();
         else ImGui_ImplOpenGL3_Shutdown();
         ImGui_ImplSDL3_Shutdown();
         ImGui::DestroyContext();
@@ -537,6 +584,7 @@ void App::ShutdownSdl() {
         texture_ = 0u;
     }
     if (using_vulkan_) vulkan_.Shutdown();
+    software_.Shutdown();
     if (gl_context_) {
         SDL_GL_DestroyContext(gl_context_);
         gl_context_ = nullptr;

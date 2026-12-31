@@ -500,8 +500,15 @@ void TestIndsGeometryFifoTiming(TestContext& t) {
     t.Expect((gpu.ReadWord(0x04000600u) & (3u << 25)) == 0u, "a full FIFO is neither empty nor less than half full");
     port(0x15u, 0u);
     t.Expect(gpu.fifo_overfull(), "a write to a full FIFO has to wait");
+    auto full_state = emugbds::core::StateStream::Writer();
+    gpu.SyncState(full_state);
     gpu.Advance(19u);
     t.Expect(!gpu.fifo_overfull(), "it goes through once a command has finished");
+    auto restored = emugbds::core::StateStream::Reader(full_state.data());
+    gpu.SyncState(restored);
+    t.Expect(restored.ok() && gpu.fifo_overfull(), "loading a full geometry FIFO rebuilds its derived CPU stall count");
+    gpu.Advance(19u);
+    t.Expect(!gpu.fifo_overfull(), "the restored FIFO releases the CPU after consuming a command");
     gpu.Advance(19u * 128u);
     t.Expect((gpu.ReadWord(0x04000600u) & (1u << 25)) == 0u, "exactly 128 entries are not less than half");
     gpu.Advance(19u);

@@ -160,6 +160,7 @@ set(EMUGBDS_WINDOW_SOURCES
     host/src/frontend/App.cpp
     host/src/frontend/VideoFilterGl.cpp
     host/src/frontend/VideoVulkan.cpp
+    host/src/frontend/VideoSoftware.cpp
     host/src/frontend/AppGameplay.cpp
     host/src/frontend/AppInput.cpp
     host/src/frontend/AppSaves.cpp
@@ -245,6 +246,7 @@ if(SDL3_FOUND)
         ${EMUGBDS_IMGUI_DIR}/imgui_widgets.cpp
         ${EMUGBDS_IMGUI_DIR}/backends/imgui_impl_sdl3.cpp
         ${EMUGBDS_IMGUI_DIR}/backends/imgui_impl_opengl3.cpp
+        ${EMUGBDS_IMGUI_DIR}/backends/imgui_impl_sdlrenderer3.cpp
     )
     target_include_directories(emugbds_imgui PUBLIC "${EMUGBDS_IMGUI_DIR}" "${EMUGBDS_IMGUI_DIR}/backends")
     target_link_libraries(emugbds_imgui PUBLIC ${EMUGBDS_SDL3_TARGET})
@@ -318,6 +320,7 @@ if(BUILD_TESTING)
             ${EMUGBDS_IMGUI_DIR}/imgui_widgets.cpp
             ${EMUGBDS_IMGUI_DIR}/backends/imgui_impl_sdl3.cpp
             ${EMUGBDS_IMGUI_DIR}/backends/imgui_impl_opengl3.cpp
+            ${EMUGBDS_IMGUI_DIR}/backends/imgui_impl_sdlrenderer3.cpp
         )
         target_include_directories(emugbds_ui_tests BEFORE PRIVATE "${EMUGBDS_LOCAL_SDL3_INCLUDE}")
         target_include_directories(emugbds_ui_tests PRIVATE host/src/frontend

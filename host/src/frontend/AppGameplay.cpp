@@ -110,17 +110,37 @@ bool App::TickOnce(bool queue_audio) {
 
 
 void App::StretchAudio(uint32_t queued) {
-    // Less than 2% is jitter, or one late frame, which the queue is there for.
-    const bool draining = slow_work_ > 1.2 && queued < kAudioQueueTargetBytes;
-    if ((!draining && (!Overloaded() || frame_ratio_ < 1.02)) || audio_tail_.size() < 2u) {
-        return;
-    }
+    if (audio_tail_.size() < 2u) return;
     const size_t pairs = audio_tail_.size() / 2u;
-    // Measure before adding this chunk. Recover a quarter of the missing samples per frame,
-    // and ease off when the PC speeds up before the smoothed frame time catches up.
     const double missing = (static_cast<double>(kAudioQueueTargetBytes) - queued) / kSampleBytes;
-    const double speed = draining ? std::max(frame_ratio_, slow_work_) : frame_ratio_;
-    const double ratio = std::clamp(speed + missing * 0.25 / static_cast<double>(pairs), 1.0, 4.0);
+    double ratio = 1.0;
+    if ((slow_work_ > 1.05 && slow_work_ <= 1.5 && frame_ratio_ < 1.5) || mild_audio_ratio_ > 1.0) {
+        // Let the queue absorb the first few mildly late frames. Refill gradually and recover
+        // gradually too, rather than switching pitch when a two-frame work estimate changes.
+        if (slow_work_ <= 1.5 && frame_ratio_ < 1.5) {
+            const bool critical = mild_slow_frames_ >= 8u && queued < kAudioQueueTargetBytes / 4u;
+            const double limit = critical || mild_slow_frames_ >= 30u ? 1.5 : 1.08;
+            const double target = mild_slow_frames_ >= 4u && queued < kAudioQueueTargetBytes
+                ? std::clamp(frame_ratio_ + missing * 0.05 / pairs, 1.0, limit) : 1.0;
+            // A sustained dip that nearly empties the queue needs faster protection.
+            const double recovery = mild_audio_ratio_ > 1.08 ? 0.005 : 0.001;
+            mild_audio_ratio_ += std::clamp(target - mild_audio_ratio_, -recovery, critical ? 0.02 : 0.002);
+            if (mild_audio_ratio_ < 1.0005) mild_audio_ratio_ = 1.0;
+            ratio = mild_audio_ratio_;
+        } else {
+            mild_audio_ratio_ = 1.0; // severe sustained slowdown uses the full protection below
+        }
+    }
+    if (ratio == 1.0 && slow_work_ > 1.05 && slow_work_ <= 1.5 && frame_ratio_ < 1.5) return;
+    if (ratio == 1.0) {
+        // Less than 2% is jitter, or one late frame, which the queue is there for.
+        const bool draining = slow_work_ > 1.2 && queued < kAudioQueueTargetBytes;
+        if (!draining && (!Overloaded() || frame_ratio_ < 1.02)) return;
+        // Severe slowdown keeps the existing queue protection, recovering a quarter
+        // of the missing samples per frame and easing off as the queue fills.
+        const double speed = draining ? std::max(frame_ratio_, slow_work_) : frame_ratio_;
+        ratio = std::clamp(speed + missing * 0.25 / static_cast<double>(pairs), 1.0, 4.0);
+    }
     if (ratio == 1.0) {
         return;
     }
@@ -235,6 +255,12 @@ FilterUniforms App::FilterParams() const {
 
 ImTextureID App::CreateUiTexture(uint32_t width, uint32_t height, const void* pixels) {
     if (using_vulkan_) return vulkan_.CreateTexture(width, height, pixels);
+    if (using_software_) {
+        SDL_Texture* texture = SDL_CreateTexture(software_.renderer(), SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_STATIC, width, height);
+        if (texture && !SDL_UpdateTexture(texture, nullptr, pixels, width * 4)) { SDL_DestroyTexture(texture); return 0; }
+        if (texture) { SDL_SetTextureScaleMode(texture, SDL_SCALEMODE_LINEAR); SDL_SetTextureBlendMode(texture, SDL_BLENDMODE_BLEND); }
+        return static_cast<ImTextureID>(reinterpret_cast<uintptr_t>(texture));
+    }
     const GLuint texture = NewTexture();
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
@@ -247,6 +273,7 @@ ImTextureID App::CreateUiTexture(uint32_t width, uint32_t height, const void* pi
 void App::DeleteUiTexture(ImTextureID& texture) {
     if (!texture) return;
     if (using_vulkan_) vulkan_.DeleteTexture(texture);
+    else if (using_software_) SDL_DestroyTexture(reinterpret_cast<SDL_Texture*>(static_cast<uintptr_t>(texture)));
     else { const GLuint id = static_cast<GLuint>(texture); glDeleteTextures(1, &id); }
     texture = 0;
 }
@@ -256,6 +283,8 @@ void App::UploadPicture() {
     has_prev_ = !reset && uploaded_picture_ != picture_;
     if (using_vulkan_) {
         vulkan_.Upload(texture_width_, texture_height_, picture_.data(), reset);
+    } else if (using_software_) {
+        software_previous_ = has_prev_ ? uploaded_picture_ : picture_;
     } else {
         const GLsizei width = static_cast<GLsizei>(texture_width_);
         const GLsizei height = static_cast<GLsizei>(texture_height_);
@@ -320,7 +349,7 @@ bool App::InterfaceChanged() {
 // The graphics card is still busy with the last pictures (another program's work, or its clock is low). One more
 // would have to wait in line, and we with it, inside the driver.
 bool App::DriverBusy() {
-    if (glFenceSync_ == nullptr) {
+    if (using_vulkan_ || using_software_ || glFenceSync_ == nullptr) {
         return false;
     }
     void*& oldest = fences_[fence_];
@@ -338,7 +367,7 @@ void App::Render(bool new_picture) {
         std::array<SDL_Rect, 2> src{}, dst{};
         filter_count_ = Screens(src, dst);
         for (int i = 0; i < filter_count_; ++i) filter_quads_[i] = {src[i], dst[i]};
-        if (!using_vulkan_) {
+        if (!using_vulkan_ && !using_software_) {
             ImDrawList* list = ImGui::GetBackgroundDrawList(ImGui::GetMainViewport());
             list->AddCallback([](const ImDrawList*, const ImDrawCmd* cmd) {
                 static_cast<App*>(cmd->UserCallbackData)->DrawFilteredScreens();
@@ -346,7 +375,12 @@ void App::Render(bool new_picture) {
             list->AddCallback(ImDrawCallback_ResetRenderState, nullptr);
         }
     }
-    if (!using_vulkan_ && applied_vsync_ != settings_.vsync) {
+    if (using_software_ && applied_vsync_ != settings_.vsync) {
+        // SDL software presentation supports Off/On; Adaptive falls back to On.
+        SDL_SetRenderVSync(software_.renderer(), settings_.vsync == VsyncMode::Off ? 0 : 1);
+        applied_vsync_ = settings_.vsync;
+    }
+    if (!using_vulkan_ && !using_software_ && applied_vsync_ != settings_.vsync) {
         const int interval = settings_.vsync == VsyncMode::Off ? 0 : settings_.vsync == VsyncMode::On ? 1 : -1;
         if (!SDL_GL_SetSwapInterval(interval) && interval == -1) SDL_GL_SetSwapInterval(1);
         applied_vsync_ = settings_.vsync;
@@ -373,6 +407,27 @@ void App::Render(bool new_picture) {
     presented_ = now;
     const Away away(*this); // any of the calls below may wait for the driver
     if ((new_picture || settle_ghost) && have_frame_) UploadPicture();
+    if (using_software_) {
+        SDL_Renderer* renderer = software_.renderer();
+        SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
+        SDL_RenderClear(renderer);
+        const ImGuiIO& io = ImGui::GetIO();
+        auto quads = filter_quads_;
+        for (auto& q : quads) {
+            q.dst.x = int(q.dst.x * io.DisplayFramebufferScale.x); q.dst.y = int(q.dst.y * io.DisplayFramebufferScale.y);
+            q.dst.w = int(q.dst.w * io.DisplayFramebufferScale.x); q.dst.h = int(q.dst.h * io.DisplayFramebufferScale.y);
+        }
+        if (filter_count_ && !software_.Draw(picture_, software_previous_, texture_width_, texture_height_, has_prev_, quads, filter_count_, FilterParams())) {
+            ShowError(std::string("Software video: ") + SDL_GetError()); quit_ = true;
+        }
+        ImGui_ImplSDLRenderer3_RenderDrawData(ImGui::GetDrawData(), renderer);
+        SDL_RenderPresent(renderer);
+        const Clock::time_point end = Clock::now();
+        if (shown_ != Clock::time_point{} && frame_stats_skip_ == 0u)
+            frame_stats_.AddPicture(std::chrono::duration<double, std::milli>(end - shown_).count());
+        shown_ = end;
+        return;
+    }
     if (using_vulkan_) {
         std::string error;
         if (!vulkan_.Render(ImGui::GetDrawData(), settings_.vsync, filter_quads_, filter_count_, FilterParams(), error)) {

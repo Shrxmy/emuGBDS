@@ -57,6 +57,7 @@ int32_t Vector10(uint32_t value) noexcept {
 void Gpu3d::Reset() {
     FinishRender();
     fifo_.clear();
+    fifo_size_ = 0;
     busy_ = 0;
     executing_ = 0u;
     packed_ = {};
@@ -208,6 +209,7 @@ void Gpu3d::WriteWord(uint32_t address, uint32_t value, uint32_t mask) noexcept 
 
 void Gpu3d::PushEntry(uint8_t command, uint32_t parameter) noexcept {
     fifo_.push_back({command, {}, parameter});
+    ++fifo_size_;
     ProcessFifo();
 }
 
@@ -267,6 +269,7 @@ void Gpu3d::ProcessFifo() noexcept {
         for (uint32_t i = 0u; i < std::max(count, 1u); ++i) {
             parameters[i] = fifo_.front().parameter;
             fifo_.pop_front();
+            --fifo_size_;
         }
         executing_ = command;
         busy_ += CommandCycles(command);
@@ -833,6 +836,7 @@ void Gpu3d::SyncState(core::StateStream& s) {
     frame_current_ = false;
     s.Tag("GX3D");
     s.Deque(fifo_);
+    if (s.loading()) fifo_size_ = fifo_.size();
     for (FifoEntry& entry : fifo_) {
         entry.padding = {}; // before version 10 it held whatever was there
     }

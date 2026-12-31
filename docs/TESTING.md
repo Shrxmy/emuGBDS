@@ -42,6 +42,11 @@ emugbds.exe Game.gba --script play.txt --script-out shots --load-state shots/map
 
 `--script-out` is created if it is missing.
 
+For per-frame CPU-side emulation timings, add `--frame-stats timings.json` to a scripted run.
+The JSON contains `first_frame` and an `emulate_ms` array in frame order. Each sample measures input
+injection and the emulation tick; saving states, screenshots and host presentation are outside the sample.
+Use the same script, frame range and build settings for comparisons, and run without competing workloads.
+
 ROMs are looked for in `roms/`, `tests/roms/` and every `--roms FOLDER`, by their hash.
 
 ## Save States Between Builds

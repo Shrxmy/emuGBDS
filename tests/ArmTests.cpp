@@ -427,6 +427,111 @@ void TestArmV5CoprocessorTransfers(TestContext& t) {
     t.Expect(h.cpu.unsupported_arm_stats().generic == 1u, "ARMv5 MRC to an absent coprocessor is unsupported");
 }
 
+void TestScalarDispatchEquivalence(TestContext& t) {
+    using namespace emugbds::arm;
+    for (bool v5 : {false, true}) {
+        const auto architecture = v5 ? ArmArchitecture::V5TE : ArmArchitecture::V4T;
+        const auto check = [&](uint32_t instruction, uint32_t base, bool carry) {
+            ArmCpuHarness reference(architecture), fast(architecture);
+            for (auto* machine : {&reference, &fast}) {
+                for (unsigned reg = 0; reg < 15; ++reg) machine->s().r[reg] = 0x9E3779B9u * (reg + 1u);
+                machine->s().r[1] = base;
+                machine->s().cpsr |= carry ? (1u << 29u) : 0u;
+                machine->Arm({instruction});
+                machine->bus.Write32(0x100u, 0xA55A00FFu);
+                machine->bus.Write32(0x104u, 0x5AA5FF00u);
+            }
+            const bool ok = reference.cpu.StepFast();
+            const int64_t expected = 1 - static_cast<int64_t>(reference.cpu.TakeCycles());
+            int64_t remaining = 1;
+            const bool actual = v5 ? fast.cpu.RunNoPrefetch<true>(remaining, [] {}, [](int64_t&) { return false; })
+                : fast.cpu.RunNoPrefetch<false>(remaining, [] {}, [](int64_t&) { return false; });
+            auto a = core::StateStream::Writer(), b = core::StateStream::Writer();
+            reference.cpu.SyncState(a); fast.cpu.SyncState(b);
+            t.Expect(ok == actual && remaining == expected && a.data() == b.data(), "scalar dispatch matches the reference instruction and its cycle cost");
+        };
+        for (unsigned op : {0u, 1u, 2u, 3u, 4u, 5u, 6u, 7u, 12u, 13u, 14u, 15u}) {
+            for (unsigned shift : {0u, 1u, 31u}) for (unsigned type = 0; type < 4; ++type)
+                for (unsigned rd : {0u, 1u, 15u}) for (bool carry : {false, true})
+                    check(0xE0000002u | (op << 21u) | (1u << 16u) | (rd << 12u) | (type << 5u) | (shift << 7u), 0xFFFFFFFFu, carry);
+        }
+        for (unsigned bits = 0; bits < 32; ++bits) for (unsigned rd : {0u, 1u, 15u}) for (unsigned offset : {0u, 1u, 4u})
+            check(0xE4000000u | (bits << 20u) | (1u << 16u) | (rd << 12u) | offset, 0x100u, true);
+    }
+}
+
+void TestHighBiosInstructionPages(TestContext& t) {
+    using namespace emugbds::arm;
+    ArmCpuHarness host(ArmArchitecture::V5TE);
+    const auto folder = MakeTempRoot() / "bios-code-pages";
+    std::filesystem::create_directories(folder);
+    const auto image = folder / "synthetic.bin";
+    for (bool twl : {false, true}) {
+        std::vector<uint8_t> bytes(twl ? 65536 : 4096);
+        for (size_t i = 0; i < bytes.size(); i += 4) {
+            const uint32_t ops[] = {0xE2800001u + static_cast<uint32_t>((i / 4096) % 7),
+                0xE0211002u, 0xE0800003u, 0xE1A04004u}; // ADD immediate, EOR, ADD register, MOV
+            const uint32_t add = ops[(i / 4) % 4];
+            std::memcpy(bytes.data() + i, &add, 4);
+        }
+        std::ofstream(image, std::ios::binary).write(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+        auto reference_bus = std::make_unique<inds::MemoryBus>(twl ? inds::ConsoleModel::Dsi : inds::ConsoleModel::Ds);
+        auto fast_bus = std::make_unique<inds::MemoryBus>(twl ? inds::ConsoleModel::Dsi : inds::ConsoleModel::Ds);
+        std::string error;
+        for (auto* bus : {reference_bus.get(), fast_bus.get()}) {
+            t.Expect(bus->LoadBios9(image, error), "synthetic BIOS loads");
+            auto& cp15 = bus->cp15();
+            cp15.Write(0, 6, 0, 0, 0xFFFF001Fu); // region 0: BIOS, 64 KiB
+            cp15.Write(0, 2, 0, 1, 1);
+            cp15.Write(0, 1, 0, 0, 1u | (1u << 12));
+            bus->RefreshCpuMaps();
+        }
+        auto& slow_map = *const_cast<FastMemory*>(reference_bus->arm9().fast_memory());
+        slow_map.high_bios = nullptr; ++slow_map.revision;
+        ArmCpu reference(reference_bus->arm9(), host, ArmArchitecture::V5TE);
+        ArmCpu fast(fast_bus->arm9(), host, ArmArchitecture::V5TE);
+        const auto snapshot = [](ArmCpu& cpu, inds::MemoryBus& bus) {
+            auto writer = core::StateStream::Writer(); cpu.SyncState(writer); bus.cp15().SyncState(writer); return writer.data();
+        };
+        for (uint32_t start : {0xFFFF0FF0u, 0xFFFF3FF0u, 0xFFFF7FF0u, 0xFFFFBFF0u}) {
+            if (!twl && start >= 0xFFFF8000u) continue;
+            for (bool cached : {false, true}) {
+                for (auto* bus : {reference_bus.get(), fast_bus.get()}) {
+                    bus->cp15().Write(0, 2, 0, 1, cached ? 1 : 0);
+                    bus->RefreshCpuMaps();
+                    bus->cp15().caches().code = {};
+                }
+                slow_map.high_bios = nullptr; ++slow_map.revision;
+                for (auto* cpu : {&reference, &fast}) { cpu->Reset(); cpu->state().r[15] = start; }
+                for (int budget : {1, 2, 3, 11, 32, 64, 127, 256}) {
+                    int64_t a = budget, b = budget;
+                    t.Expect(reference.RunNoPrefetch<true>(a, [] {}, [](int64_t&) { return false; }) &&
+                        fast.RunNoPrefetch<true>(b, [] {}, [](int64_t&) { return false; }), "BIOS instruction slices execute");
+                    t.Expect(a == b && snapshot(reference, *reference_bus) == snapshot(fast, *fast_bus),
+                        "fast BIOS fetch preserves instructions, mirroring, cache tags and cycle counts across page boundaries");
+                }
+            }
+        }
+        if (twl) {
+            // Lock out the upper 32 KiB after its page has been cached in the interpreter.
+            const uint32_t revision = fast_bus->arm9().fast_memory()->revision;
+            fast_bus->WriteDsiMemoryControl(1, 0x04004000u, 1, 1);
+            t.Expect(fast_bus->arm9().fast_memory()->high_bios_size == 0x8000u &&
+                fast_bus->arm9().fast_memory()->revision != revision, "DSi BIOS lockout invalidates fast instruction pages");
+        }
+        fast_bus->cp15().Write(0, 9, 1, 0, 0xFFFF000Au); // DTCM over the BIOS window
+        fast_bus->cp15().Write(0, 1, 0, 0, fast_bus->cp15().control() | (1u << 16));
+        fast_bus->RefreshCpuMaps();
+        fast_bus->arm9().Write32(0xFFFF0000u, 0xE2800009u); // ADD r0,r0,#9 in DTCM
+        fast.Reset(); fast.state().r[15] = 0xFFFF0000u;
+        int64_t budget = 1;
+        fast.RunNoPrefetch<true>(budget, [] {}, [](int64_t&) { return false; });
+        t.Expect(!fast_bus->arm9().fast_memory()->high_bios && fast.state().r[0] == 9,
+            "a high DTCM overlay retains priority over BIOS instruction pages");
+    }
+    std::filesystem::remove_all(folder);
+}
+
 } // namespace
 
 std::vector<NamedTest> ArmTests() {
@@ -438,6 +543,8 @@ std::vector<NamedTest> ArmTests() {
         {"cpu_cycle_timing", &TestCpuCycleTiming},
         {"arm_v5_coprocessor_transfers", &TestArmV5CoprocessorTransfers},
         {"arm_v4_edge_cases_and_pipeline", &TestArmV4EdgeCasesAndPipeline},
+        {"high_bios_instruction_pages", &TestHighBiosInstructionPages},
+        {"scalar_dispatch_equivalence", &TestScalarDispatchEquivalence},
     };
 }
 

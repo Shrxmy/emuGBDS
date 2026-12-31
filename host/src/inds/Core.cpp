@@ -381,12 +381,12 @@ bool Core::RunCpu(arm::ArmCpu& cpu, uint32_t cycles, std::string& error) {
     const bool ok = cpu.RunNoPrefetch<Index == 0>(
         balance,
         [&]() {
-            if (io.IrqAsserted(Index) && (state.cpsr & arm::kCpsrIrqDisableBit) == 0u) {
+            if ((state.cpsr & arm::kCpsrIrqDisableBit) == 0u && io.IrqAsserted(Index)) {
                 const uint32_t vector_base = Index == 0 ? cp15.exception_base() : 0u;
                 cpu.EnterException(arm::kCpuModeIrq, vector_base + kIrqVectorOffset, false, state.r[15] + 4u, true);
             }
             if constexpr (Index == 0) {
-                if (bus_.Arm9MainRamCodeBlocked(state.r[15])) {
+                if ((state.r[15] >> 24u) == 2u && bus_.Arm9MainRamCodeBlocked(state.r[15])) {
                     balance = 0; // a denied fetch does not accrue execution credit
                 }
             }

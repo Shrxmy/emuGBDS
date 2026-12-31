@@ -179,18 +179,27 @@ bool App::LayoutCombo(const char* label, DsLayout& current) {
 void App::DrawVideoPage() {
     int backend = static_cast<int>(settings_.graphics_backend);
     ImGui::SetNextItemWidth(Px(220.0f));
-#if !EMUGBDS_HAS_VULKAN
-    ImGui::BeginDisabled();
-#endif
-    if (ImGui::Combo("Graphics backend", &backend, "OpenGL\0Vulkan\0")) {
+    if (ImGui::Combo("Graphics backend", &backend, "OpenGL\0Vulkan\0Software\0")) {
         settings_.graphics_backend = static_cast<GraphicsBackend>(backend);
         SaveSettings();
     }
 #if !EMUGBDS_HAS_VULKAN
-    ImGui::EndDisabled();
     ImGui::TextDisabled("Vulkan support is unavailable in this build.");
 #endif
     ImGui::TextDisabled("Graphics backend changes take effect on next restart.");
+    constexpr const char* automatic = "Auto (prefer dedicated GPU)";
+    ImGui::SetNextItemWidth(Px(300.0f));
+    if (ImGui::BeginCombo("Graphics device (GPU)", settings_.gpu_device.empty() ? automatic : settings_.gpu_device.c_str())) {
+        if (ImGui::Selectable(automatic, settings_.gpu_device.empty())) { settings_.gpu_device.clear(); SaveSettings(); }
+        for (const auto& device : gpu_devices_) {
+            if (ImGui::Selectable((device.name + " (" + device.type + ")").c_str(), settings_.gpu_device == device.name)) {
+                settings_.gpu_device = device.name; SaveSettings();
+            }
+        }
+        ImGui::EndCombo();
+    }
+    ImGui::TextDisabled("Device selection applies to Vulkan on next restart.");
+    ImGui::TextDisabled("Active renderer: %s", gpu_name_.c_str());
     int filter = static_cast<int>(settings_.video_filter);
     ImGui::SetNextItemWidth(Px(220.0f));
     bool video_changed = ImGui::Combo("Video filter", &filter,

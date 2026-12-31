@@ -309,6 +309,17 @@ void MemoryBus::RefreshArm9Pages() {
             arm9_write_pages_[0] = nullptr;
         }
     }
+    const auto& bios = direct_[0][0xFF];
+    arm9_fast_.high_bios = bios.base;
+    arm9_fast_.high_bios_mask = bios.mask;
+    arm9_fast_.high_bios_size = bios.size;
+    // TCM takes priority over BIOS too. An unusual high TCM window uses the
+    // ordinary decoder rather than caching a page with mixed backing stores.
+    if (tcm_.itcm_read_end > kArm9BiosBase ||
+        (tcm_.dtcm_read_size && uint64_t(tcm_.dtcm_base) < uint64_t(kArm9BiosBase) + bios.size &&
+         uint64_t(tcm_.dtcm_base) + tcm_.dtcm_read_size > kArm9BiosBase)) {
+        arm9_fast_.high_bios = nullptr;
+    }
     ++arm9_fast_.revision;
 }
 

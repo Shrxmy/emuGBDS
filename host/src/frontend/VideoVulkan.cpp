@@ -4,6 +4,7 @@
 #include "imgui_impl_vulkan.h"
 #include "VideoShadersSpv.h"
 #include <SDL3/SDL_vulkan.h>
+#include <algorithm>
 #include <cstring>
 #include <map>
 #include <stdexcept>
@@ -379,7 +380,39 @@ VideoVulkan::~VideoVulkan() {
 const std::string& VideoVulkan::gpu() const {
     return impl_->gpu;
 }
-bool VideoVulkan::Init(SDL_Window* window, std::string& error) {
+std::vector<VideoVulkan::Device> VideoVulkan::DetectDevices() {
+    std::vector<Device> result;
+    if (!SDL_Vulkan_LoadLibrary(nullptr)) return result;
+    const auto proc = reinterpret_cast<PFN_vkGetInstanceProcAddr>(SDL_Vulkan_GetVkGetInstanceProcAddr());
+    if (!proc) { SDL_Vulkan_UnloadLibrary(); return result; }
+    const auto create = reinterpret_cast<PFN_vkCreateInstance>(proc(nullptr, "vkCreateInstance"));
+    VkInstance instance = VK_NULL_HANDLE;
+    VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
+    app.pApplicationName = "emuGBDS GPU detection"; app.apiVersion = VK_API_VERSION_1_0;
+    VkInstanceCreateInfo ci{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO}; ci.pApplicationInfo = &app;
+    if (create && create(&ci, nullptr, &instance) == VK_SUCCESS) {
+        const auto enumerate = reinterpret_cast<PFN_vkEnumeratePhysicalDevices>(proc(instance, "vkEnumeratePhysicalDevices"));
+        const auto properties = reinterpret_cast<PFN_vkGetPhysicalDeviceProperties>(proc(instance, "vkGetPhysicalDeviceProperties"));
+        uint32_t count = 0;
+        if (enumerate(instance, &count, nullptr) == VK_SUCCESS) {
+            std::vector<VkPhysicalDevice> devices(count);
+            if (enumerate(instance, &count, devices.data()) == VK_SUCCESS) {
+                for (uint32_t i = 0; i < count; ++i) {
+                    VkPhysicalDeviceProperties p{}; properties(devices[i], &p);
+                    const char* type = p.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU ? "Discrete" :
+                        p.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU ? "Integrated" :
+                        p.deviceType == VK_PHYSICAL_DEVICE_TYPE_VIRTUAL_GPU ? "Virtual" :
+                        p.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU ? "CPU" : "Other";
+                    result.push_back({p.deviceName, type});
+                }
+            }
+        }
+        reinterpret_cast<PFN_vkDestroyInstance>(proc(instance, "vkDestroyInstance"))(instance, nullptr);
+    }
+    SDL_Vulkan_UnloadLibrary();
+    return result;
+}
+bool VideoVulkan::Init(SDL_Window* window, std::string& error, const std::string& preferred) {
     auto& v = *impl_;
     v.window = window;
     try {
@@ -421,6 +454,16 @@ bool VideoVulkan::Init(SDL_Window* window, std::string& error) {
         Check(v.EnumeratePhysicalDevices(v.instance, &count, nullptr));
         std::vector<VkPhysicalDevice> devices(count);
         Check(v.EnumeratePhysicalDevices(v.instance, &count, devices.data()));
+        // Stable ordering keeps ties deterministic. A missing preference naturally falls back to Auto.
+        const auto rank = [&](VkPhysicalDevice device) {
+            VkPhysicalDeviceProperties p{}; v.GetPhysicalDeviceProperties(device, &p);
+            if (!preferred.empty() && preferred == p.deviceName) return 100;
+            return p.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU ? 40 :
+                p.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU ? 30 :
+                p.deviceType == VK_PHYSICAL_DEVICE_TYPE_VIRTUAL_GPU ? 20 :
+                p.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU ? 10 : 0;
+        };
+        std::stable_sort(devices.begin(), devices.end(), [&](auto a, auto b) { return rank(a) > rank(b); });
         for (auto physical : devices) {
             uint32_t families = 0;
             v.GetPhysicalDeviceQueueFamilyProperties(physical, &families, nullptr);
@@ -709,7 +752,8 @@ struct VideoVulkan::Impl {
 };
 VideoVulkan::VideoVulkan() : impl_(std::make_unique<Impl>()) {}
 VideoVulkan::~VideoVulkan() = default;
-bool VideoVulkan::Init(SDL_Window*, std::string& error) {
+std::vector<VideoVulkan::Device> VideoVulkan::DetectDevices() { return {}; }
+bool VideoVulkan::Init(SDL_Window*, std::string& error, const std::string&) {
     error = "Vulkan support was not compiled";
     return false;
 }

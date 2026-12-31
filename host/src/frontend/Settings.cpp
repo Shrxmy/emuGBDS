@@ -17,7 +17,7 @@ namespace {
 constexpr size_t kMaxListed = 64u; // recent games read back: eight, and any number of pinned ones
 constexpr int kFarAway = 100000;   // no screen reaches here
 constexpr std::array<const char*, 3> kThemeNames = {"system", "dark", "light"};
-constexpr std::array<const char*, 2> kBackendNames = {"opengl", "vulkan"};
+constexpr std::array<const char*, 3> kBackendNames = {"opengl", "vulkan", "software"};
 constexpr std::array<const char*, 7> kFilterNames = {
     "nearest", "bilinear", "sharp_bilinear", "lcd_grid", "subpixel_lcd", "crt_scanlines", "edge_smooth"};
 constexpr std::array<const char*, 3> kVsyncNames = {"off", "on", "adaptive"};
@@ -276,6 +276,8 @@ bool Settings::Load(const std::filesystem::path& path, std::string& error, bool*
             if (name != kThemeNames.end()) {
                 theme = static_cast<Theme>(name - kThemeNames.begin());
             }
+        } else if (key == "gpu_device") {
+            gpu_device = value;
         } else if (key == "graphics_backend") {
             const auto name = std::find(kBackendNames.begin(), kBackendNames.end(), value);
             if (name != kBackendNames.end()) {
@@ -355,6 +357,7 @@ bool Settings::Save(const std::filesystem::path& path, std::string& error) const
            << "vault_size=" << vault_size << "\n"
            << "theme=" << kThemeNames[static_cast<size_t>(theme)] << "\n"
            << "graphics_backend=" << kBackendNames[static_cast<size_t>(graphics_backend)] << "\n"
+           << "gpu_device=" << gpu_device << "\n"
            << "video_filter=" << kFilterNames[static_cast<size_t>(video_filter)] << "\n"
            << "filter_strength=" << filter_strength << "\n"
            << "vsync=" << kVsyncNames[static_cast<size_t>(vsync)] << "\n";

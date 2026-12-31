@@ -567,12 +567,13 @@ void TestFrontendSettings(TestContext& t) {
             Settings video;
             video.video_filter = static_cast<VideoFilter>(filter);
             video.vsync = static_cast<VsyncMode>(sync);
-            video.graphics_backend = filter % 2 ? GraphicsBackend::Vulkan : GraphicsBackend::OpenGL;
+            video.graphics_backend = static_cast<GraphicsBackend>((filter + sync) % 3);
+            video.gpu_device = sync == 0 ? "" : "Example GPU = Discrete";
             video.filter_strength = filter == 0 ? 0 : 100;
             t.Expect(video.Save(path, error), "video settings save");
             Settings loaded;
             t.Expect(loaded.Load(path, error) && loaded.video_filter == video.video_filter && loaded.vsync == video.vsync &&
-                loaded.graphics_backend == video.graphics_backend && loaded.filter_strength == video.filter_strength &&
+                loaded.graphics_backend == video.graphics_backend && loaded.gpu_device == video.gpu_device && loaded.filter_strength == video.filter_strength &&
                 !loaded.color_correction && !loaded.lcd_ghosting, "every filter, VSync mode, backend and intensity limit round trips");
         }
     }
