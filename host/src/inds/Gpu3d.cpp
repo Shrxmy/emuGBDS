@@ -747,8 +747,10 @@ void Gpu3d::FinishPolygon(const std::array<Vertex, 4>& corners, uint32_t count) 
     uint32_t size = count;
     bool clipped = false;
     std::copy(corners.begin(), corners.begin() + count, polygon.begin());
-    if (widescreen_) {
-        // Widen horizontal 3D FOV from 4:3 to 16:9 before frustum clipping so edge geometry stays visible.
+    const bool perspective = projection_[11] != 0 && projection_[15] == 0;
+    if (widescreen_ && perspective) {
+        // Widen horizontal 3D FOV from 4:3 to 16:9 for perspective 3D geometry only;
+        // leave orthographic 2D-on-3D UI/HUD/dialogue quads untouched so they don't pillarbox or misalign touch hitboxes.
         for (uint32_t i = 0u; i < size; ++i) {
             polygon[i].x = static_cast<int32_t>((static_cast<int64_t>(polygon[i].x) * 3) / 4);
         }

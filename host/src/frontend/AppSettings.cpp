@@ -271,6 +271,7 @@ void App::DrawVideoPage() {
         ResizeWindow();
         video_changed = true;
     }
+    HintTooltip("Widens perspective 3D FOV to 16:9. Best for 3D games with Sharp Bilinear; 2D layers stretch horizontally.");
     if (video_changed) { ApplyDsVideo(); SaveSettings(); }
 
     ImGui::SeparatorText("Window & DS Layout");
