@@ -13,11 +13,11 @@ emuGBDS never connects to the internet. It does not look for new versions, and n
 browser's own rules and the
 [GitHub Privacy Statement](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement) apply.
 
-## Local wireless and link cable
+## Local wireless, infrared and link cable
 
 DS wireless connects emulator windows on the same PC. While a DS game runs, emuGBDS listens on one UDP port from 7064
 to 7071. For the link cable it listens on one from 7072 to 7079 while a Game Boy game runs, and on one from 7080 to 7083
-while a Game Boy Advance game runs. All of them are on this PC's loopback address (127.0.0.1) only. Other devices cannot reach
+while a Game Boy Advance game runs. DS games whose card has an infrared port also use 7084 or 7085. All of them are on this PC's loopback address (127.0.0.1) only. Other devices cannot reach
 them, but other programs on your PC could. One switch in **Settings → General** turns all of it off.
 
 ## Microphone
@@ -65,5 +65,5 @@ for this query and for Vulkan rendering. Device information stays on your PC; th
 
 ## Checking this
 
-The source is open. `python tools/privacy-check.py --exe emugbds.exe` checks that nothing but local wireless and the link cable uses the network,
+The source is open. `python tools/privacy-check.py --exe emugbds.exe` checks that nothing but local wireless, infrared and the link cable uses the network,
 which addresses are built in and which libraries the program loads. It runs with the other tests.

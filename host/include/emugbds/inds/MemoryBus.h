@@ -15,6 +15,7 @@
 #include "emugbds/inds/Io.h"
 #include "emugbds/inds/VideoMemory.h"
 #include "emugbds/ingba/Backup.h"
+#include "emugbds/ingba/SolarSensor.h"
 
 #include <array>
 #include <cstdint>
@@ -113,6 +114,11 @@ public:
     void SetSlot2GuitarFrets(uint8_t frets) noexcept { guitar_frets_ = frets & 0x0Fu; }
     void SetSlot2Paddle(uint16_t pos) noexcept { paddle_pos_ = pos & 0x0FFFu; }
     void SetSlot2Motion(int x, int y) noexcept { slot2_motion_x_ = x; slot2_motion_y_ = y; }
+    // The 13 keys of the Easy Piano, bit 0 = the low C up to bit 12 = the high C.
+    void SetSlot2PianoKeys(uint16_t keys) noexcept { piano_keys_ = keys & 0x1FFFu; }
+    // A Boktai cartridge in Slot-2 (game codes with U, as in ingba::MemoryBus) brings its light sensor.
+    bool HasSolarSensor() const noexcept { return Slot2CartridgeVisible() && slot2_rom_.size() > 0xACu && slot2_rom_[0xACu] == 'U'; }
+    void SetSunlight(uint32_t percent) noexcept { solar_.set_sunlight(percent); }
     bool Slot2CartridgeVisible() const noexcept {
         return !dsi_ && (slot2_accessory_ == core::Slot2Accessory::Auto || slot2_accessory_ == core::Slot2Accessory::None);
     }
@@ -277,6 +283,13 @@ private:
     // AccessCycles outside the TCMs, by address bits 24-31.
     uint32_t RegionCycles(bool arm9, uint32_t region, bool wide, bool sequential, bool code) const;
     void Write(bool arm9, uint32_t address, uint32_t value, uint32_t size, bool use_tcm = true);
+    // GBATEK "GBA Cart I/O Port (GPIO)", at 80000C4h-80000C9h over the ROM. Readable only once the game asks for it.
+    // shortcut: only the solar sensor is on it; the Boktai clock chip's SIO reads low, add it if a DS game reads that clock.
+    static bool InSlot2Gpio(uint32_t address) noexcept { return address - 0x080000C4u < 6u; }
+    bool Slot2GpioReadable() const noexcept { return (slot2_gpio_[2] & 1u) != 0u && HasSolarSensor(); }
+    uint8_t ReadSlot2Gpio(uint32_t address) const noexcept;
+    void WriteSlot2Gpio(uint32_t address, uint16_t value) noexcept;
+    void ResetSlot2Gpio() noexcept;
     // Backing storage for an address, or nullptr for I/O and unmapped space.
     uint8_t* Arm9Pointer(uint32_t address, bool write, bool use_tcm);
     uint8_t* Arm7Pointer(uint32_t address, bool write);
@@ -319,6 +332,9 @@ private:
     std::vector<uint8_t> slot2_ram_;
     core::RomImage slot2_rom_;
     ingba::Backup slot2_backup_;
+    uint16_t piano_keys_ = 0;
+    ingba::SolarSensor solar_{};
+    std::array<uint8_t, 3> slot2_gpio_{}; // data, direction, control
     uint8_t wramcnt_ = 3u;
     Cp15 cp15_{};
     arm::AccessTimes arm9_times_{};

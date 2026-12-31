@@ -40,6 +40,7 @@ void App::HandleEvent(const SDL_Event& event) {
             return false;
         };
         if (event.type == SDL_EVENT_WINDOW_FOCUS_LOST) {
+            piano_keys_ = 0u;
             held_mask_ = 0u; // keys released while unfocused never send KEYUP
             pad_mask_ = 0u;
             stick_mask_ = 0u;
@@ -180,7 +181,7 @@ void App::HandleEvent(const SDL_Event& event) {
             break;
         }
         HandleHotkey(event.key);
-        if (DialogHasKeys()) {
+        if (DialogHasKeys() || PianoKey(event.key.scancode, true)) {
             break;
         }
         for (size_t i = 0; i < Settings::kButtonCount; ++i) {
@@ -197,6 +198,7 @@ void App::HandleEvent(const SDL_Event& event) {
         if (event.key.scancode == hotkeys_[static_cast<size_t>(Hotkey::Rewind)].key) {
             rewind_hold_ = false;
         }
+        PianoKey(event.key.scancode, false);
         for (size_t i = 0; i < Settings::kButtonCount; ++i) {
             if (bindings_[i] == event.key.scancode) {
                 held_mask_ &= ~(1u << i);
@@ -226,6 +228,27 @@ void App::HandleEvent(const SDL_Event& event) {
     default:
         break;
     }
+}
+
+
+bool App::PianoKey(SDL_Scancode key, bool down) {
+    // One octave from C to C, laid out like the keys of a piano.
+    constexpr std::array<SDL_Scancode, 13> kKeys = {SDL_SCANCODE_A, SDL_SCANCODE_W, SDL_SCANCODE_S, SDL_SCANCODE_E, SDL_SCANCODE_D,
+        SDL_SCANCODE_F, SDL_SCANCODE_T, SDL_SCANCODE_G, SDL_SCANCODE_Y, SDL_SCANCODE_H, SDL_SCANCODE_U, SDL_SCANCODE_J, SDL_SCANCODE_K};
+    const auto at = std::find(kKeys.begin(), kKeys.end(), key);
+    if (at == kKeys.end()) {
+        return false;
+    }
+    const uint16_t bit = static_cast<uint16_t>(1u << (at - kKeys.begin()));
+    if (!down) {
+        piano_keys_ = static_cast<uint16_t>(piano_keys_ & ~bit);
+        return false;
+    }
+    if (!ShowingDs() || session_->ds().core().memory().slot2_accessory() != core::Slot2Accessory::EasyPiano) {
+        return false;
+    }
+    piano_keys_ = static_cast<uint16_t>(piano_keys_ | bit);
+    return true;
 }
 
 
@@ -620,6 +643,8 @@ void App::SendInput() {
             runtime::InputSnapshot m{};
             ReadMotion(m);
             session_->ds().SetSlot2Motion(m.motion_x, m.motion_y);
+        } else if (acc == core::Slot2Accessory::EasyPiano) {
+            session_->ds().SetSlot2PianoKeys(piano_keys_);
         }
     }
     if (input.gba_press_mask != 0u || input.gba_release_mask != 0u || touch_changed || !input.microphone.empty() || HasSolarSensor() || HasMotionSensor()) {

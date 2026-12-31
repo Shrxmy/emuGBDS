@@ -27,11 +27,13 @@ constexpr uint32_t kEmptySlotData = 0xFFFFFFFFu;
 void GameCard::Reset() noexcept {
     const core::RomImage* rom = rom_;
     const std::vector<uint8_t>* bios7 = bios7_;
+    WifiLink* const ir_link = ir_link_;
     Backup backup = std::move(backup_);
     backup.Deselect();
     *this = GameCard{};
     rom_ = rom;
     bios7_ = bios7;
+    ir_link_ = ir_link;
     backup_ = std::move(backup);
 }
 
@@ -54,18 +56,46 @@ bool GameCard::Infrared() const noexcept {
 }
 
 
+void GameCard::ExchangeInfrared(std::vector<WifiPacket>& sent) {
+    if (ir_link_ == nullptr) {
+        return;
+    }
+    std::vector<WifiPacket> received;
+    std::vector<MacAddress> peers;
+    ir_link_->Exchange({}, sent, received, peers);
+    for (WifiPacket& packet : received) { // from another process
+        if (!packet.frame.empty() && packet.frame.size() <= kInfraredPacket) {
+            ir_rx_ = std::move(packet.frame);
+        }
+    }
+}
+
+
 uint8_t GameCard::SpiTransfer(uint8_t out, uint64_t now) {
     if (!Infrared()) {
         return backup_.Transfer(out, now < save_busy_until_);
     }
     if (ir_position_++ == 0u) {
         ir_command_ = out;
+        if (out == 0x01u) {
+            std::vector<WifiPacket> nothing;
+            ExchangeInfrared(nothing);
+        }
         return 0xFFu;
     }
     switch (ir_command_) {
     case 0x00u: return backup_.Transfer(out, now < save_busy_until_); // savedata access
     case 0x08u: return ir_position_ == 2u ? 0xAAu : 0x00u; // firmware version
-    default: return 0x00u; // IR receive: length 0 (no packet); IR transmit and memory access: ignored
+    case 0x01u: { // the length, 0 without a packet, then the data
+        const size_t at = ir_position_ - 2u;
+        return at == 0u ? static_cast<uint8_t>(ir_rx_.size()) : at <= ir_rx_.size() ? ir_rx_[at - 1u] : 0x00u;
+    }
+    case 0x02u:
+        if (ir_tx_.size() < kInfraredPacket) {
+            ir_tx_.push_back(out);
+        }
+        return 0x00u;
+    default: return 0x00u; // memory access: ignored
     }
 }
 
@@ -73,6 +103,15 @@ uint8_t GameCard::SpiTransfer(uint8_t out, uint64_t now) {
 void GameCard::SpiDeselect(uint64_t now) {
     if (const uint32_t cycles = backup_.Deselect()) {
         save_busy_until_ = now + cycles;
+    }
+    if (ir_position_ >= 2u && ir_command_ == 0x01u) {
+        ir_rx_.clear(); // the game has it
+    }
+    if (!ir_tx_.empty()) { // releasing chip select ends the packet and starts the transfer
+        std::vector<WifiPacket> packet(1u);
+        packet[0].frame = std::move(ir_tx_);
+        ir_tx_.clear();
+        ExchangeInfrared(packet);
     }
     ir_position_ = 0u;
 }
@@ -378,6 +417,15 @@ void GameCard::SyncState(core::StateStream& s, uint64_t now) {
         s.Time(save_busy_until_, now);
     } else {
         save_busy_until_ = 0u;
+    }
+    if (s.version() >= core::StateStream::kSlot2GpioVersion) {
+        s.Tag("CDIR");
+        s.Vector(ir_tx_);
+        s.Vector(ir_rx_);
+        s.Require(ir_tx_.size() <= kInfraredPacket && ir_rx_.size() <= kInfraredPacket);
+    } else if (s.loading()) {
+        ir_tx_.clear();
+        ir_rx_.clear();
     }
 }
 

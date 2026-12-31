@@ -301,7 +301,11 @@ private:
     void SetPaused(bool paused);
     void SwapScreens();
     void SendInput();
-    bool HasSolarSensor() const { return session_ && session_->kernel().active_mode() == core::EmuMode::GBA && session_->gba().HasSolarSensor(); }
+    bool HasSolarSensor() const {
+        return session_ && (ShowingDs() ? session_->ds().core().memory().HasSolarSensor()
+            : session_->kernel().active_mode() == core::EmuMode::GBA && session_->gba().HasSolarSensor());
+    }
+    bool PianoKey(SDL_Scancode key, bool down); // true if the Easy Piano is in and has it
     bool HasMotionSensor() const { return session_ && session_->kernel().active_mode() == core::EmuMode::GBA && session_->gba().HasMotionSensor(); }
     void ReadMotion(runtime::InputSnapshot& input); // for GBA cartridges that feel how the console is held
     void DrawSunlight(); // in the Game menu of a game that has the sensor, and in the settings
@@ -576,6 +580,7 @@ private:
     uint64_t executed_frames_ = 0;
 
     uint32_t held_mask_ = 0u;
+    uint16_t piano_keys_ = 0u;
     uint32_t previous_mask_ = 0u;
     bool mouse_down_ = false;
     int mouse_x_ = 0;

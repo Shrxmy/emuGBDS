@@ -8,7 +8,7 @@ Game Boy and Game Boy Color
 - Added **Super Game Boy** support for `.gb` games made for it: palettes, per-tile colors, screen masking, joypad numbers, and the game's own
   256x224 border around the picture (**Settings > Video > Super Game Boy borders & palettes**, on by default). SNES sound, programs and
   sprites are not emulated, and only player one has a gamepad.
-- Save states are now version 20. Older ones still load; a state made before this version goes on without Super Game Boy features until the game is reset.
+- Save states are now version 21. Older ones still load; a state made before this version goes on without Super Game Boy features until the game is reset.
 
 - Games on MBC5 cartridges with a motor now rumble the gamepad.
 
@@ -26,6 +26,11 @@ Nintendo DS
 - The start page shows the DS games' own icons.
 - Added an opt-in switch that **keeps DSi SD card writes** in the chosen image file when a game closes, and a button that makes a blank 64 MiB
   card, both under **Settings > Nintendo DS**. Off by default; the NAND is still never written. See [docs/DSI_SD_CARD.md](docs/DSI_SD_CARD.md).
+- Added the **Easy Piano** as a Slot-2 accessory (**Settings > Nintendo DS**), played with `A` to `K`. No public hardware document describes
+  its registers or an ID, so the key layout is an assumption that has not been checked against a game or the real pak.
+- **Boktai cartridges in Slot-2** now show DS games their solar sensor, set with **Game > Sunlight**. Their clock chip is not connected.
+- DS cards with an **infrared** port (Pokemon HeartGold/SoulSilver, Black/White and their sequels) now exchange packets between two windows on
+  the same PC. It shares the switch in **Settings > General**. Checked with test programs, not yet with a game.
 - A changed SD card setting now takes effect on **Restart**, not only after closing the game.
 
 App

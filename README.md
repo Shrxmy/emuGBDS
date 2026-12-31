@@ -57,7 +57,8 @@ Hit `Ctrl+,` anytime for **Settings** (graphics backend, GPU selection, filters,
 | Mute / show speed | `M` / `F3` |
 | Restart | `Ctrl+R` |
 | Gyro and tilt cartridges | Right stick, or hold mouse button on the screen and drag from the center |
-| Boktai sunlight sensor | **Game → Sunlight** (starts at Dark, just like the game asks) |
+| Boktai sunlight sensor | **Game → Sunlight** (starts at Dark, just like the game asks), also for a DS game with Boktai in Slot-2 |
+| Easy Piano (Slot-2 accessory) | `A S D F G H J K`, black keys `W E T Y U` |
 
 Rebind keyboard and gamepad inputs under **Settings → Controls**. Real PC microphone support lives under **Settings → Nintendo DS**.
 
@@ -97,7 +98,7 @@ Same-name collision check: if `Game.nds` and `Game.gba` (or `.gb`/`.gbc`) sit in
 
 Open two windows with separately named ROM copies (like `Game.nds` and `Game 2.nds`) so each player gets their own save. Start both normally and use the in-game wireless menus. Tested with PictoChat and Pokemon Black battles and trades; online play and multi-PC wireless aren't supported.
 
-Game Boy and Game Boy Color games use a link cable between two windows the same way, and Game Boy Advance games between two to four. On the GBA each player needs the game (no single-cartridge play), and the window opened first is player 1. One switch in **Settings → General** turns all of this on or off.
+Game Boy and Game Boy Color games use a link cable between two windows the same way, and Game Boy Advance games between two to four. On the GBA each player needs the game (no single-cartridge play), and the window opened first is player 1. DS cards with an infrared port (Pokemon HeartGold/SoulSilver, Black/White) can also exchange infrared packets between two windows; this hasn't been checked in a game yet. One switch in **Settings → General** turns all of this on or off.
 
 [See a Pokemon Black wireless session](docs/images/ds-local-wireless-pokemon-black.png)
 

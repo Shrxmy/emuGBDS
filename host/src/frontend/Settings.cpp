@@ -23,7 +23,7 @@ constexpr std::array<const char*, 3> kBackendNames = {"opengl", "vulkan", "softw
 constexpr std::array<const char*, 7> kFilterNames = {
     "nearest", "bilinear", "sharp_bilinear", "lcd_grid", "subpixel_lcd", "crt_scanlines", "edge_smooth"};
 constexpr std::array<const char*, 4> kLayoutNames = {"vertical", "horizontal", "hybrid", "single"};
-constexpr std::array<const char*, 7> kSlot2Names = {"auto", "none", "rumble", "ram", "guitar", "paddle", "motion"};
+constexpr std::array<const char*, 8> kSlot2Names = {"auto", "none", "rumble", "ram", "guitar", "paddle", "motion", "piano"};
 constexpr std::array<const char*, 3> kVsyncNames = {"off", "on", "adaptive"};
 
 constexpr std::array<std::pair<const char*, bool Settings::*>, 24> kFlags = {{

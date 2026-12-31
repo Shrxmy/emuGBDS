@@ -69,6 +69,8 @@ public:
     void SetSlot2GuitarFrets(uint8_t frets) noexcept { bus_.SetSlot2GuitarFrets(frets); }
     void SetSlot2Paddle(uint16_t pos) noexcept { bus_.SetSlot2Paddle(pos); }
     void SetSlot2Motion(int x, int y) noexcept { bus_.SetSlot2Motion(x, y); }
+    void SetSlot2PianoKeys(uint16_t keys) noexcept { bus_.SetSlot2PianoKeys(keys); }
+    void SetSunlight(uint32_t percent) noexcept { bus_.SetSunlight(percent); } // for a Boktai cartridge in Slot-2
     void SetDsiCameraFrame(const uint32_t* abgr_256x192) {
         if (DsiCamera* cam = bus_.io().dsi_camera()) cam->SetExternalFrame(abgr_256x192);
     }
@@ -160,12 +162,14 @@ private:
     void RenderLine(uint32_t line);
     void DumpFrameIfRequested() const;
     void FlushSaveWhenIdle();
+    void UpdateInfraredLink();
 
     // Allocated only when explicitly selecting a NAND title. DS allocates nothing extra.
     struct NandTitleBoot { std::string path; uint64_t hash = 0; };
     std::unique_ptr<NandTitleBoot> nand_title_boot_;
     MemoryBus bus_{};
     std::unique_ptr<UdpWifiLink> wifi_link_; // after bus_: the wifi model points at it
+    std::unique_ptr<UdpWifiLink> ir_link_;   // open while a card with an infrared port is in and local wireless is on
     CpuHost arm9_host_{*this, true};
     CpuHost arm7_host_{*this, false};
     arm::ArmCpu arm9_{bus_.arm9(), arm9_host_, arm::ArmArchitecture::V5TE};

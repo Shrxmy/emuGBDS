@@ -68,7 +68,7 @@ std::vector<uint8_t> Message(uint8_t type, uint32_t sequence, const MacAddress& 
 
 #ifdef _WIN32
 
-UdpWifiLink::UdpWifiLink(uint16_t first_port, uint32_t ports) : first_port_(first_port), ports_(ports) {
+UdpWifiLink::UdpWifiLink(uint16_t first_port, uint32_t ports, int wait_ms) : first_port_(first_port), ports_(ports), wait_ms_(wait_ms) {
     WSADATA data{};
     if (WSAStartup(MAKEWORD(2, 2), &data) != 0) {
         error_ = "Winsock is not available";
@@ -138,7 +138,7 @@ void UdpWifiLink::ReadPending(int wait_ms) {
         int from_size = sizeof(from);
         const int size = ::recvfrom(s, reinterpret_cast<char*>(buffer_.data()), static_cast<int>(buffer_.size()), 0,
             reinterpret_cast<sockaddr*>(&from), &from_size);
-        if (size <= 0) {
+        if (size < 0) { // an empty datagram (0) is no reason to stop; Handle drops it
             return; // nothing more (or an error): try again next time
         }
         const uint16_t port = ntohs(from.sin_port);
@@ -151,7 +151,7 @@ void UdpWifiLink::ReadPending(int wait_ms) {
 
 #else
 
-UdpWifiLink::UdpWifiLink(uint16_t first_port, uint32_t ports) : first_port_(first_port), ports_(ports) { error_ = "Local wireless is only available on Windows"; }
+UdpWifiLink::UdpWifiLink(uint16_t first_port, uint32_t ports, int wait_ms) : first_port_(first_port), ports_(ports), wait_ms_(wait_ms) { error_ = "Local wireless is only available on Windows"; }
 UdpWifiLink::~UdpWifiLink() = default;
 void UdpWifiLink::SendTo(uint16_t, const std::vector<uint8_t>&) const {}
 void UdpWifiLink::ReadPending(int) {}
@@ -219,25 +219,28 @@ void UdpWifiLink::Exchange(const MacAddress& mac, std::vector<WifiPacket>& sent,
     if (!open()) {
         return; // empty air
     }
-    ++sequence_;
-    const std::vector<uint8_t> message = Message(kQuantum, sequence_, mac, sent);
-    if (sequence_ % kDiscoveryQuanta == 1u) {
-        for (uint32_t i = 0u; i < ports_; ++i) {
-            if (first_port_ + i != port_) {
-                SendTo(static_cast<uint16_t>(first_port_ + i), message);
+    const bool in_step = wait_ms_ != 0;
+    if (in_step || !sent.empty()) {
+        ++sequence_;
+        const std::vector<uint8_t> message = Message(kQuantum, sequence_, mac, sent);
+        if (!in_step || sequence_ % kDiscoveryQuanta == 1u) {
+            for (uint32_t i = 0u; i < ports_; ++i) {
+                if (first_port_ + i != port_) {
+                    SendTo(static_cast<uint16_t>(first_port_ + i), message);
+                }
             }
-        }
-    } else {
-        for (const Peer& peer : peers_) {
-            SendTo(peer.port, message);
+        } else {
+            for (const Peer& peer : peers_) {
+                SendTo(peer.port, message);
+            }
         }
     }
     ReadPending(0);
     // Wait (bounded) for one quantum from each console we are keeping in step with.
     const Clock::time_point start = Clock::now();
-    const Clock::time_point deadline = start + std::chrono::milliseconds(kWaitMs);
+    const Clock::time_point deadline = start + std::chrono::milliseconds(wait_ms_);
     const Clock::time_point spin_until = start + std::chrono::microseconds(kSpinUs);
-    for (;;) {
+    while (in_step) {
         bool waiting = false;
         for (const Peer& peer : peers_) {
             waiting = waiting || (peer.waited_for && peer.quanta.empty());

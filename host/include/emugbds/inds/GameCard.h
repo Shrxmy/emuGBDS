@@ -15,12 +15,14 @@
 // A block takes as long as ROMCTRL's clock and gaps say; the console holds one word ahead of the program (that is how a
 // DMA per word keeps up with the full 6.7 MB/s of GBATEK).
 // shortcut: the newer protocol's 18h-byte zero padding between secure area portions is not sent.
-// shortcut: no infrared link: IR receive never has a packet, IR transmit goes nowhere, and the
-// IR chip's memory and debug commands (03h-07h) return zeros.
+// Command 02h sends the rest of its session as one packet, command 01h returns the last one that came (or length 0).
+// shortcut: a packet arrives at once instead of after its 87 us per byte (115200 baud), every card has the newer firmware
+// (Walk with Me's older one does not know command 08h), and the memory and debug commands (03h-07h) return zeros.
 
 #include "emugbds/core/RomImage.h"
 #include "emugbds/inds/Backup.h"
 #include "emugbds/inds/Key1.h"
+#include "emugbds/inds/WifiLink.h"
 
 #include <array>
 #include <cstdint>
@@ -46,6 +48,10 @@ public:
     void AttachKeyTable(const std::vector<uint8_t>* bios7) noexcept { bios7_ = bios7; }
     // Direct boot: the card is left where the BIOS boot leaves it, in main data mode.
     void EnterMainDataMode() noexcept { mode_ = Mode::Main; }
+    // GBATEK "IR Cart Detection": the game code starts with I.
+    bool Infrared() const noexcept;
+    // Where infrared packets go and come from (kept across Reset; one frame is one packet); nullptr = nobody in front of it.
+    void set_infrared_link(WifiLink* link) noexcept { ir_link_ = link; }
     // Chip ID as returned by commands 90h/B8h: Macronix, (size in MiB) - 1.
     uint32_t ChipId() const noexcept;
     void Reset() noexcept;
@@ -96,7 +102,7 @@ private:
     void FinishTransfer() noexcept;
     uint32_t NextWord() noexcept;
     uint8_t RomByte(uint32_t address) const noexcept;
-    bool Infrared() const noexcept;
+    void ExchangeInfrared(std::vector<WifiPacket>& sent);
     uint8_t SpiTransfer(uint8_t out, uint64_t now);
     void SpiDeselect(uint64_t now);
 
@@ -115,6 +121,10 @@ private:
     Backup backup_{}; // kept across Reset
     uint32_t ir_position_ = 0; // bytes so far in this AUXSPI session (IR carts)
     uint8_t ir_command_ = 0;
+    static constexpr size_t kInfraredPacket = 0xB8u;
+    std::vector<uint8_t> ir_tx_; // the packet being written
+    std::vector<uint8_t> ir_rx_; // the last whole one received; the chip has one buffer
+    WifiLink* ir_link_ = nullptr;
     Source source_ = Source::HighZ;
     uint32_t address_ = 0; // Start address of a header/ROM read
     uint32_t offset_ = 0;  // Bytes delivered so far

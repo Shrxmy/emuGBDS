@@ -468,6 +468,7 @@ bool MemoryBus::LoadSlot2Rom(const std::filesystem::path& rom_path, std::string&
     rom.ReleasePages(); // looking for the save chip read all of it
     slot2_rom_ = std::move(rom);
     slot2_backup_ = std::move(backup);
+    ResetSlot2Gpio();
     return true;
 }
 
@@ -478,12 +479,44 @@ void MemoryBus::ClearNdsRom() {
 void MemoryBus::ClearSlot2Rom() {
     slot2_rom_ = {};
     slot2_backup_ = ingba::Backup{};
+    ResetSlot2Gpio();
 }
+
+
+void MemoryBus::ResetSlot2Gpio() noexcept {
+    slot2_gpio_ = {};
+    solar_.WritePins(ingba::SolarSensor::kReset); // the light stays as it is
+    solar_.WritePins(0u);
+}
+
+
+uint8_t MemoryBus::ReadSlot2Gpio(uint32_t address) const noexcept {
+    if ((address & 1u) != 0u) {
+        return 0u; // bits 4-15 read as zero
+    }
+    const uint32_t port = (address - 0x080000C4u) / 2u;
+    if (port != 0u) {
+        return slot2_gpio_[port];
+    }
+    const uint32_t input = solar_.flag() ? ingba::SolarSensor::kFlag : 0u;
+    return static_cast<uint8_t>((slot2_gpio_[0] & slot2_gpio_[1]) | (input & ~slot2_gpio_[1]));
+}
+
+
+void MemoryBus::WriteSlot2Gpio(uint32_t address, uint16_t value) noexcept {
+    const uint32_t port = (address - 0x080000C4u) / 2u;
+    slot2_gpio_[port] = static_cast<uint8_t>(value & (port == 2u ? 1u : 0x0Fu));
+    if (port != 2u) {
+        solar_.WritePins(static_cast<uint8_t>(slot2_gpio_[0] & slot2_gpio_[1])); // only driven lines reach the counter
+    }
+}
+
 
 void MemoryBus::ResetMemory(bool warm) {
     rumble_frames_ = 0;
     rumble_latch_ = false;
     slot2_ram_unlocked_ = false;
+    ResetSlot2Gpio();
     if (!warm) std::fill(slot2_ram_.begin(), slot2_ram_.end(), 0u);
     arm7_main_ram_accessed_ = false;
     for (auto* region : {&main_ram_, &shared_wram_, &arm7_wram_, &itcm_, &dtcm_}) {
@@ -548,6 +581,7 @@ uint8_t* MemoryBus::Arm9Pointer(uint32_t address, bool write, bool use_tcm) {
         return video_.CpuPointer(true, address);
     case 0x08u:
     case 0x09u:
+        if (InSlot2Gpio(address) && Slot2GpioReadable()) return nullptr;
         return !write && Slot2CartridgeVisible() && !slot2_rom_.empty() && io_.Slot2Owner() == 0 ? const_cast<uint8_t*>(&slot2_rom_[(address - kSlot2Base) % slot2_rom_.size()]) : nullptr; // never for writes: the image may be a read-only mapping
     case 0xFFu: { // The 32 KiB BIOS region is not mirrored beyond itself.
         if (write || address - kArm9BiosBase >= (dsi_ ? ((dsi_->rom & 1u) ? 0x8000u : 0x10000u) : kArm9BiosRegionSize)) {
@@ -598,6 +632,7 @@ uint8_t* MemoryBus::Arm7Pointer(uint32_t address, bool write) {
         return video_.CpuPointer(false, address); // VRAM C/D in ARM7 mode
     case 0x08u:
     case 0x09u:
+        if (InSlot2Gpio(address) && Slot2GpioReadable()) return nullptr;
         return !write && Slot2CartridgeVisible() && !slot2_rom_.empty() && io_.Slot2Owner() == 1 ? const_cast<uint8_t*>(&slot2_rom_[(address - kSlot2Base) % slot2_rom_.size()]) : nullptr; // never for writes: the image may be a read-only mapping
     default:
         return nullptr;
@@ -731,6 +766,14 @@ uint32_t MemoryBus::Read(bool arm9, uint32_t address, uint32_t size, bool use_tc
         if (self.io_.Slot2Owner() != (arm9 ? 0 : 1)) {
             return 0u;
         }
+        if (InSlot2Gpio(address) && Slot2GpioReadable()) { // a word at C8h ends in ROM
+            uint32_t value = 0u;
+            for (uint32_t lane = 0u; lane < size; ++lane) {
+                const uint32_t at = address + lane;
+                value |= static_cast<uint32_t>(InSlot2Gpio(at) ? ReadSlot2Gpio(at) : slot2_rom_[(at - kSlot2Base) % slot2_rom_.size()]) << (lane * 8u);
+            }
+            return value;
+        }
         const auto accessory = slot2_accessory();
         if (accessory == core::Slot2Accessory::MemoryExpansion) {
             uint32_t value = 0;
@@ -749,6 +792,13 @@ uint32_t MemoryBus::Read(bool arm9, uint32_t address, uint32_t size, bool use_tc
         if (accessory == core::Slot2Accessory::GuitarGrip) {
             const uint32_t halfwords = 0xF9FFF9FFu;
             return (halfwords >> ((address & 1u) * 8u)) & (size == 1u ? 0xFFu : size == 2u ? 0xFFFFu : 0xFFFFFFFFu);
+        }
+        if (accessory == core::Slot2Accessory::EasyPiano) {
+            if ((address & ~1u) == 0x09FFFFFEu) {
+                const uint32_t keys = static_cast<uint16_t>(~piano_keys_);
+                return ((keys | (keys << 16u)) >> ((address & 1u) * 8u)) & (0xFFFFFFFFu >> ((4u - size) * 8u));
+            }
+            return 0xFFFFFFFFu >> ((4u - size) * 8u); // pulled up
         }
         const uint32_t id_mask = accessory == core::Slot2Accessory::RumblePak ? 0xFFFDu
             : accessory == core::Slot2Accessory::Paddle ? 0xFFFEu
@@ -772,6 +822,12 @@ uint32_t MemoryBus::Read(bool arm9, uint32_t address, uint32_t size, bool use_tc
             const uint16_t val = static_cast<uint16_t>(paddle_pos_ & 0x0FFFu);
             if (size == 1u) return (address & 1u) ? static_cast<uint8_t>(val >> 8u) : static_cast<uint8_t>(val);
             return size == 2u ? val : (uint32_t(val) | (uint32_t(val) << 16u));
+        }
+        if (accessory == core::Slot2Accessory::EasyPiano) {
+            // Active low: the low C to G in bits 0-7 of the first byte, G# to the high C in bits 0-4 of the second.
+            // shortcut: no public hardware document has this layout or an ID for the pak; correct it here once one does.
+            const uint32_t keys = static_cast<uint16_t>(~piano_keys_);
+            return ((keys | (keys << 16u)) >> ((address & 1u) * 8u)) & (0xFFFFFFFFu >> ((4u - size) * 8u));
         }
         if (accessory == core::Slot2Accessory::MotionPak) {
             const uint16_t ax = static_cast<uint16_t>(std::clamp(0x0800 + slot2_motion_x_ * 8, 0, 0x0FFF));
@@ -814,6 +870,14 @@ void MemoryBus::Write(bool arm9, uint32_t address, uint32_t value, uint32_t size
 
     if ((address >> 24u) == 0x08u || (address >> 24u) == 0x09u) {
         if (dsi_ || io_.Slot2Owner() != (arm9 ? 0 : 1) || size == 1u) return;
+        if (HasSolarSensor()) {
+            for (uint32_t lane = 0u; lane < size; lane += 2u) {
+                if (InSlot2Gpio(address + lane)) {
+                    WriteSlot2Gpio(address + lane, static_cast<uint16_t>(value >> (lane * 8u)));
+                }
+            }
+            return;
+        }
         const auto accessory = slot2_accessory();
         if (accessory == core::Slot2Accessory::RumblePak) {
             // AD1 drives a spring actuator: changes produce pulses, a steady level does not.
@@ -871,7 +935,7 @@ void MemoryBus::SyncState(core::StateStream& s) {
     if (s.version() >= core::StateStream::kSlot2AccessoryVersion) {
         s.Tag("SL2A");
         s.Value(slot2_accessory_);
-        s.Require(slot2_accessory_ >= core::Slot2Accessory::Auto && slot2_accessory_ <= core::Slot2Accessory::MotionPak);
+        s.Require(slot2_accessory_ >= core::Slot2Accessory::Auto && slot2_accessory_ <= core::Slot2Accessory::EasyPiano);
         s.Value(slot2_ram_unlocked_);
         s.Value(rumble_latch_);
         s.Value(rumble_frames_);
@@ -883,6 +947,14 @@ void MemoryBus::SyncState(core::StateStream& s) {
         rumble_latch_ = false;
         rumble_frames_ = 0;
         std::fill(slot2_ram_.begin(), slot2_ram_.end(), 0u);
+    }
+    if (s.version() >= core::StateStream::kSlot2GpioVersion) {
+        s.Tag("SL2G");
+        s.Value(slot2_gpio_);
+        s.Require(slot2_gpio_[0] <= 0x0Fu && slot2_gpio_[1] <= 0x0Fu && slot2_gpio_[2] <= 1u);
+        solar_.SyncState(s);
+    } else if (s.loading()) {
+        ResetSlot2Gpio();
     }
     if (dsi_) {
         s.Tag("TWLM");

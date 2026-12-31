@@ -23,8 +23,13 @@ public:
     static constexpr uint32_t kPorts = 8u;
     static constexpr int kWaitMs = 50;
 
-    // The GB and GBA link cables use the same transport on ports of their own.
-    explicit UdpWifiLink(uint16_t first_port = kFirstPort, uint32_t ports = kPorts);
+    static constexpr uint16_t kInfraredPort = 7084u; // behind the GB's (7072-7079) and the GBA's (7080-7083)
+    static constexpr uint32_t kInfraredPorts = 2u;   // infrared joins two consoles
+
+    // The GB and GBA link cables and the DS cards' infrared use the same transport on ports of their own.
+    // With wait_ms = 0 the windows do not keep step: Exchange sends only when there is something, to the whole port range,
+    // and returns at once with what has come.
+    explicit UdpWifiLink(uint16_t first_port = kFirstPort, uint32_t ports = kPorts, int wait_ms = kWaitMs);
     ~UdpWifiLink() override;
     UdpWifiLink(const UdpWifiLink&) = delete;
     UdpWifiLink& operator=(const UdpWifiLink&) = delete;
@@ -58,6 +63,7 @@ private:
     uintptr_t socket_ = kNoSocket;
     uint16_t first_port_ = kFirstPort;
     uint32_t ports_ = kPorts;
+    int wait_ms_ = kWaitMs;
     uint16_t port_ = 0;
     std::string error_;
     uint32_t sequence_ = 0;

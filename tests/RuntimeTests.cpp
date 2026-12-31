@@ -257,13 +257,26 @@ void UndoGbaClock(std::vector<uint8_t>& state) {
 }
 
 
+// `state` without its checksum and without what version 21 added to the DS: the solar sensor's ports in Slot-2, and the infrared
+// packets (none here).
+std::vector<uint8_t> WithoutVersion21(std::vector<uint8_t> state) {
+    state.resize(state.size() - 8u);
+    for (const auto& [tag, size] : {std::pair<const char*, ptrdiff_t>{"SL2G", 9}, {"CDIR", 20}}) {
+        if (const size_t at = FindTag(state, tag); at < state.size()) {
+            state.erase(state.begin() + static_cast<ptrdiff_t>(at), state.begin() + static_cast<ptrdiff_t>(at) + size);
+        }
+    }
+    return state;
+}
+
+
 // `state` without its checksum and without what version 15 added: the DS clock's interrupts and how its save chip answers while
 // busy, or the GBA's serial port.
 std::vector<uint8_t> WithoutVersion15(std::vector<uint8_t> state) {
     const auto erase = [&state](size_t end, ptrdiff_t size) {
         state.erase(state.begin() + static_cast<ptrdiff_t>(end) - size, state.begin() + static_cast<ptrdiff_t>(end));
     };
-    state.resize(state.size() - 8u);
+    state = WithoutVersion21(std::move(state));
     if (FindTag(state, "SPI_") < state.size()) {
         if (const size_t sl2 = FindTag(state, "SL2A"); sl2 < state.size()) {
             erase(sl2 + 19u, 19); // version 19: SL2A tag + Slot-2 accessory state + empty expansion RAM length
@@ -586,6 +599,8 @@ void TestVersion14States(TestContext& t) {
         std::vector<uint8_t> again;
         t.Expect(core.RunFrame(error) && core.SaveState(state, error) && core.LoadState(Relabel(WithoutVersion15(state), 14u), error) &&
             core.SaveState(again, error) && again == state, "a version 14 DS state loads, and saves in the current layout: " + error);
+        t.Expect(core.LoadState(Relabel(WithoutVersion21(state), 20u), error) && core.SaveState(again, error) && again == state,
+            "and so does a version 20 one: " + error);
     }
 }
 

@@ -223,6 +223,7 @@ void InHouseDsCoreAdapter::ApplyInput(const runtime::InputSnapshot& input) noexc
         return;
     }
     core_->SetKeys(held_keys_);
+    core_->SetSunlight(input.sunlight);
     core_->SetTouch(input.touch_down, input.touch_x, input.touch_y);
     core_->SetMicrophoneBlow((held_keys_ & input::GbaKeyMask(input::GbaKey::Microphone)) != 0u);
     if (!input.microphone.empty()) {

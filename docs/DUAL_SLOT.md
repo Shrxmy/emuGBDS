@@ -33,7 +33,7 @@ from Emerald" menu on, everything was done by the two unchanged games.
 - **Pal Park with a save played that far**, with other pairs of games, and the one-day wait before a second migration.
 - **Cartridge bonuses** (dual-slot encounters and the like): none of the DS games at hand is known to have one. The runs
   above only show that a cartridge does no harm.
-- EEPROM saves are not visible to DS games here, and rumble, Memory Expansion and other Slot-2 devices do not exist.
+- EEPROM saves are not visible to DS games here, and a Boktai cartridge shows its solar sensor but not its clock.
 - The real firmware inside the app's window, sound across the switch, and a second window with the same pair.
 
 ## DS Download Play

@@ -25,7 +25,7 @@ enum class DsBootMode {
     Direct,
 };
 
-enum class Slot2Accessory { Auto, None, RumblePak, MemoryExpansion, GuitarGrip, Paddle, MotionPak };
+enum class Slot2Accessory { Auto, None, RumblePak, MemoryExpansion, GuitarGrip, Paddle, MotionPak, EasyPiano };
 
 struct BootRequest {
     int ds_3d_scale = 1;

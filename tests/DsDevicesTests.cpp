@@ -512,6 +512,153 @@ void TestIndsCardInfrared(TestContext& t) {
     t.Expect((session({0x05u, 0x00u})[1] & 0x02u) != 0u, "ordinary carts talk to the save chip directly");
 }
 
+// One chip-select session of AUXSPI bytes: hold stays set until the last one.
+std::vector<uint8_t> CardSession(emugbds::inds::GameCard& card, const std::vector<uint8_t>& bytes, uint64_t& now) {
+    now += 33513982u;
+    std::vector<uint8_t> in;
+    for (size_t i = 0u; i < bytes.size(); ++i) {
+        const uint32_t control = i + 1u == bytes.size() ? 0xA000u : 0xA040u;
+        card.WriteWord(0x00u, control | (static_cast<uint32_t>(bytes[i]) << 16u), 0x00FFFFFFu, now);
+        in.push_back(static_cast<uint8_t>(card.ReadWord(0x00u, now) >> 16u));
+    }
+    return in;
+}
+
+
+void TestIndsInfraredLink(TestContext& t) {
+    using Bytes = std::vector<uint8_t>;
+    using emugbds::inds::GameCard;
+    struct Air final : emugbds::inds::WifiLink {
+        std::vector<emugbds::inds::WifiPacket> inbox;
+        Air* other = nullptr;
+        void Exchange(const emugbds::inds::MacAddress&, std::vector<emugbds::inds::WifiPacket>& sent,
+                      std::vector<emugbds::inds::WifiPacket>& received, std::vector<emugbds::inds::MacAddress>&) override {
+            other->inbox.insert(other->inbox.end(), sent.begin(), sent.end());
+            received = std::move(inbox);
+            inbox.clear();
+        }
+    };
+    std::vector<uint8_t> rom(0x1000u);
+    std::memcpy(&rom[0x0Cu], "IRBO", 4u);
+    const emugbds::core::RomImage image(rom);
+    std::array<GameCard, 2> cards;
+    std::array<Air, 2> air;
+    uint64_t now = 0u;
+    const auto session = [&](size_t i, const Bytes& bytes) { return CardSession(cards[i], bytes, now); };
+    for (size_t i = 0u; i < 2u; ++i) {
+        cards[i].AttachRom(&image);
+        air[i].other = &air[1u - i];
+    }
+    const Bytes idle{0xFFu, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u};
+    const Bytes poll{0x01u, 0u, 0u, 0u, 0u, 0u};
+    session(0u, {0x02u, 0x11u, 0x22u});
+    t.Expect(session(1u, poll) == idle, "without a link nothing arrives");
+    cards[0].set_infrared_link(&air[0]);
+    cards[1].set_infrared_link(&air[1]);
+    t.Expect(session(1u, poll) == idle, "a linked card is idle until a packet comes");
+
+    // The transfer starts when chip select is released, not before.
+    for (const uint8_t byte : Bytes{0x02u, 0xA5u, 0x00u}) {
+        cards[0].WriteWord(0x00u, 0xA040u | (static_cast<uint32_t>(byte) << 16u), 0x00FFFFFFu, now);
+    }
+    t.Expect(session(1u, poll) == idle, "an unfinished packet is not sent");
+    std::vector<uint8_t> state;
+    std::string error;
+    const auto sync = [&](emugbds::core::StateStream& s) { cards[0].SyncState(s, now); };
+    t.Expect(emugbds::core::StateStream::Save(sync, state), "a state in the middle of a packet");
+    cards[0].Reset();
+    t.Expect(emugbds::core::StateStream::Load(sync, state, error), "loads: " + error);
+    cards[0].WriteWord(0x00u, 0xA000u | (0x5Au << 16u), 0x00FFFFFFu, now);
+    t.Expect(session(1u, poll) == Bytes({0xFFu, 3u, 0xA5u, 0x00u, 0x5Au, 0x00u}), "the whole packet arrives with its length, after a reset and a state");
+    t.Expect(session(1u, poll) == idle, "and only once");
+    t.Expect(session(0u, poll) == idle, "the sender does not hear itself");
+    session(1u, {0x02u, 0x77u});
+    t.Expect(session(0u, {0x01u, 0u, 0u}) == Bytes({0xFFu, 1u, 0x77u}), "and the other way");
+
+    session(0u, Bytes(1u + 0xC0u, 0x02u));
+    t.Expect(session(1u, {0x01u, 0u})[1] == 0xB8u, "a packet ends at the chip's B8h bytes");
+    session(0u, {0x02u});
+    air[1].inbox.push_back({});
+    air[1].inbox.back().frame.assign(0xB9u, 1u);
+    t.Expect(session(1u, poll) == idle, "an empty packet is none, and one too long from another process is dropped");
+    session(0u, {0x02u, 0x01u});
+    t.Expect(session(1u, {0x08u, 0u})[1] == 0xAAu && session(1u, {0x00u, 0x05u, 0u})[1] != 0xAAu &&
+        session(1u, {0x01u, 0u, 0u})[2] == 0x01u, "the version and the save chip do not disturb a waiting packet");
+}
+
+
+#ifdef _WIN32
+// Two windows' DS cores, joined by the real sockets.
+void TestIndsInfraredWindows(TestContext& t) {
+    using Bytes = std::vector<uint8_t>;
+    const auto dir = MakeTempRoot() / "inds-infrared-windows";
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir);
+    auto rom = BuildDualCpuNdsRom({0xEAFFFFFEu}, {0xEAFFFFFEu});
+    WriteFile(dir / "plain.nds", rom);
+    rom[0x0Cu] = 'I';
+    std::array<emugbds::cores::InHouseDsCoreAdapter, 2> windows;
+    std::string error;
+    uint64_t now = 0u;
+    const auto start = [&](size_t i, bool wireless, const char* name) {
+        windows[i].Shutdown();
+        emugbds::core::BootRequest request;
+        request.local_wireless = wireless;
+        request.save_in_memory = true;
+        const bool ok = windows[i].Configure(request, error) && windows[i].LoadPrimaryRom(dir / name, error);
+        t.Expect(ok, "a window starts: " + error);
+        return ok;
+    };
+    const auto session = [&](size_t i, const Bytes& bytes) {
+        return CardSession(const_cast<emugbds::inds::MemoryBus&>(windows[i].core().memory()).io().card(), bytes, now);
+    };
+    const auto receive = [&](size_t i) { // loopback is quick, but not instant
+        Bytes in;
+        for (int tries = 0; tries < 200; ++tries) {
+            in = session(i, {0x01u, 0u, 0u, 0u});
+            if (in[1] != 0u) {
+                break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        return in;
+    };
+    const Bytes idle{0xFFu, 0u, 0u, 0u};
+    WriteFile(dir / "a.nds", rom);
+    WriteFile(dir / "b.nds", rom);
+    if (!start(0u, true, "a.nds")) return;
+    session(0u, {0x02u, 0x01u, 0x02u});
+    t.Expect(session(0u, {0x01u, 0u, 0u, 0u}) == idle, "a window on its own hears nothing");
+    if (!start(1u, true, "b.nds")) return;
+    const auto begin = std::chrono::steady_clock::now();
+    session(0u, {0x02u, 0xC3u, 0x3Cu});
+    t.Expect(receive(1u) == Bytes({0xFFu, 2u, 0xC3u, 0x3Cu}), "infrared bytes cross the loopback sockets");
+    session(1u, {0x02u, 0x99u});
+    t.Expect(receive(0u) == Bytes({0xFFu, 1u, 0x99u, 0u}), "and come back");
+    for (int i = 0; i < 100; ++i) {
+        session(0u, {0x01u, 0u});
+    }
+    t.Expect(std::chrono::steady_clock::now() - begin < std::chrono::seconds(2), "no window waits for the other");
+
+    if (!start(1u, false, "b.nds")) return;
+    session(0u, {0x02u, 0x55u});
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    t.Expect(session(1u, {0x01u, 0u, 0u, 0u}) == idle, "with local wireless off nothing is received");
+    session(1u, {0x02u, 0x55u});
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    t.Expect(session(0u, {0x01u, 0u, 0u, 0u}) == idle, "or sent");
+
+    // A game without the port leaves both infrared ports to others.
+    if (!start(0u, true, "plain.nds") || !start(1u, true, "plain.nds")) return;
+    emugbds::inds::UdpWifiLink one(emugbds::inds::UdpWifiLink::kInfraredPort, emugbds::inds::UdpWifiLink::kInfraredPorts, 0);
+    emugbds::inds::UdpWifiLink two(emugbds::inds::UdpWifiLink::kInfraredPort, emugbds::inds::UdpWifiLink::kInfraredPorts, 0);
+    t.Expect(one.port() == 7084u && two.port() == 7085u, "only cards with the port open one");
+    for (auto& window : windows) window.Shutdown();
+    std::filesystem::remove_all(dir);
+}
+#endif
+
+
 void TestIndsSound(TestContext& t) {
     emugbds::inds::MemoryBus bus;
     auto& arm7 = bus.arm7();
@@ -1905,6 +2052,116 @@ void TestIndsSlot2Accessories(TestContext& t) {
     bus.SetSlot2Motion(50, -50);
     t.Expect(arm9.Read16(0x0A000000u) == (0x0800u + 400u) && arm9.Read16(0x0A000002u) == (0x0800u - 400u) &&
         arm9.Read16(0x0A000004u) == 0x0A00u, "DS Motion Pak reports tilted X/Y and 1g Z");
+
+    // Easy Piano: 13 keys, active low, C to G in the first byte and G# to the high C in the second.
+    bus.SetSlot2Accessory(emugbds::core::Slot2Accessory::EasyPiano);
+    t.Expect(arm9.Read16(0x08000000u) == 0xFFFFu && arm9.Read32(0x09FFFFFCu) == 0xFFFFFFFFu && arm9.Read8(0x08000001u) == 0xFFu,
+        "the Easy Piano pulls the ROM area up");
+    t.Expect(arm9.Read16(0x0A000000u) == 0xFFFFu, "no piano key is down at first");
+    for (uint32_t key = 0u; key < 13u; ++key) {
+        const uint32_t expected = 0xFFFFu & ~(1u << key);
+        bus.SetSlot2PianoKeys(static_cast<uint16_t>(1u << key));
+        t.Expect(arm9.Read16(0x0A000000u) == expected && arm9.Read8(0x0A000000u) == (expected & 0xFFu) &&
+            arm9.Read8(0x0A000001u) == expected >> 8u && arm9.Read32(0x0A000000u) == (expected | (expected << 16u)),
+            "piano key " + std::to_string(key) + " pulls its own bit low");
+        bus.SetSlot2PianoKeys(0u);
+        t.Expect(arm9.Read16(0x0A000000u) == 0xFFFFu, "and lets go of it");
+    }
+    bus.SetSlot2PianoKeys(0xFFFFu);
+    t.Expect(arm9.Read16(0x0A000000u) == 0xE000u && bus.arm7().Read16(0x0A000000u) == 0u, "a chord of all 13 leaves the upper bits high; only the slot's owner sees it");
+    t.Expect(emugbds::core::StateStream::Save([&](emugbds::core::StateStream& s) { bus.SyncState(s); }, state) &&
+        emugbds::core::StateStream::Load([&](emugbds::core::StateStream& s) { bus.SyncState(s); }, state, error), "a state with the piano loads: " + error);
+    bus.SetSlot2Accessory(emugbds::core::Slot2Accessory::None);
+    t.Expect(arm9.Read16(0x0A000000u) == 0xFFFFu, "without the piano its keys do nothing");
+}
+
+
+// A Boktai cartridge's light sensor read by a DS game, the way GBATEK's "GBA Cart Solar Sensor" does.
+void TestIndsSlot2SolarSensor(TestContext& t) {
+    const auto dir = MakeTempRoot() / "inds-slot2-solar";
+    std::filesystem::create_directories(dir);
+    std::vector<uint8_t> rom = BuildSyntheticGbaRom();
+    WriteLe32(rom, 0xC4u, 0x11223344u);
+    WriteLe32(rom, 0xC8u, 0x55667788u);
+    WriteFile(dir / "plain.gba", rom);
+    rom[0xACu] = 'U';
+    WriteFile(dir / "solar.gba", rom);
+    constexpr uint32_t kData = 0x080000C4u;
+    std::string error;
+    const auto start = [&](auto& cpu) {
+        cpu.Write16(0x080000C8u, 1u);
+        cpu.Write16(0x080000C6u, 7u);
+        cpu.Write16(kData, 2u);
+        cpu.Write16(kData, 0u);
+    };
+    const auto count = [&](auto& cpu, uint32_t limit = 256u) {
+        uint32_t clocks = 0u;
+        for (; clocks < limit && (cpu.Read16(kData) & 8u) == 0u; ++clocks) {
+            cpu.Write16(kData, 1u);
+            cpu.Write16(kData, 0u);
+        }
+        return clocks;
+    };
+    emugbds::inds::MemoryBus bus;
+    auto& arm9 = bus.arm9();
+    t.Expect(!bus.HasSolarSensor() && bus.LoadSlot2Rom(dir / "solar.gba", error) && bus.HasSolarSensor(), "a Boktai cartridge brings its sensor: " + error);
+    t.Expect(arm9.Read32(kData) == 0x11223344u, "the ROM shows until the game turns reading on");
+    const auto read = [&](uint32_t percent) {
+        bus.SetSunlight(percent);
+        start(arm9);
+        return count(arm9);
+    };
+    const std::array<uint32_t, 5> light{read(0u), read(25u), read(50u), read(75u), read(100u)};
+    t.Expect(light[0] == 0xE9u && light[4] == 0x51u, "E8h counts in the dark, 50h in full sun");
+    t.Expect(light[0] > light[1] && light[1] > light[2] && light[2] > light[3] && light[3] > light[4], "and evenly in between");
+    for (uint32_t i = 0u; i < light.size(); ++i) {
+        t.Expect(light[i] == 0xE8u - i * 25u * (0xE8u - 0x50u) / 100u + 1u, "the count for " + std::to_string(i * 25u) + "%");
+    }
+    t.Expect(arm9.Read32(0x080000C8u) == 0x55660001u && arm9.Read8(0x080000C6u) == 7u && arm9.Read8(0x080000C5u) == 0u &&
+        arm9.Read8(0x080000C3u) == rom[0xC3u] && arm9.Read8(0x080000CAu) == 0x66u, "only the six bytes are ports");
+    arm9.Write8(0x080000C8u, 0u);
+    t.Expect(arm9.Read16(0x080000C8u) == 1u, "byte writes do not reach the ROM bus");
+    bus.arm7().Write16(0x080000C8u, 0u);
+    t.Expect(arm9.Read16(0x080000C8u) == 1u && bus.arm7().Read16(kData) == 0u, "nor does the CPU without the slot");
+
+    bus.SetSunlight(100u);
+    start(arm9);
+    count(arm9, 0x20u);
+    std::vector<uint8_t> state;
+    const auto sync = [&](emugbds::core::StateStream& s) { bus.SyncState(s); };
+    t.Expect(emugbds::core::StateStream::Save(sync, state), "a state in the middle of a reading");
+    bus.ResetMemory();
+    t.Expect(arm9.Read32(kData) == 0x11223344u, "a reset turns the ports off");
+    t.Expect(emugbds::core::StateStream::Load(sync, state, error) && count(arm9) == 0x51u - 0x20u, "goes on where it was: " + error);
+
+    bus.SetSlot2Accessory(emugbds::core::Slot2Accessory::RumblePak);
+    t.Expect(!bus.HasSolarSensor(), "another accessory takes the cartridge's place");
+    bus.SetSlot2Accessory(emugbds::core::Slot2Accessory::Auto);
+    arm9.Write16(0x04000204u, 0x0080u); // EXMEMCNT: the GBA slot goes to the ARM7
+    start(bus.arm7());
+    t.Expect(count(bus.arm7()) == 0x51u, "the ARM7 reads it when it has the slot");
+
+    emugbds::inds::MemoryBus plain;
+    t.Expect(plain.LoadSlot2Rom(dir / "plain.gba", error) && !plain.HasSolarSensor(), "other cartridges have none");
+    plain.SetSunlight(100u);
+    start(plain.arm9());
+    t.Expect(plain.arm9().Read32(kData) == 0x11223344u && plain.arm9().Read32(0x080000C8u) == 0x55667788u, "and keep showing their ROM");
+
+    // The player's setting, through the adapter.
+    WriteFile(dir / "game.nds", BuildDualCpuNdsRom({0xEAFFFFFEu}, {0xEAFFFFFEu}));
+    emugbds::cores::InHouseDsCoreAdapter ds;
+    emugbds::core::BootRequest request;
+    request.save_in_memory = request.slot2_save_in_memory = true;
+    t.Expect(ds.Configure(request, error) && ds.SetSecondaryRom(dir / "solar.gba", error) && ds.LoadPrimaryRom(dir / "game.nds", error), "a DS game with Boktai in Slot-2: " + error);
+    auto& cpu = const_cast<emugbds::inds::MemoryBus&>(ds.core().memory()).arm9();
+    emugbds::runtime::InputSnapshot input;
+    ds.ApplyInput(input);
+    start(cpu);
+    const uint32_t dark = count(cpu);
+    input.sunlight = 100u;
+    ds.ApplyInput(input);
+    start(cpu);
+    t.Expect(dark == 0xE9u && count(cpu) == 0x51u, "Game > Sunlight reaches the cartridge");
 }
 
 } // namespace
@@ -1922,10 +2179,15 @@ std::vector<NamedTest> DsDevicesTests() {
         {"inds_wifi_link", &TestIndsWifiLink},
         {"inds_backup_memory", &TestIndsBackupMemory},
         {"inds_card_infrared", &TestIndsCardInfrared},
+        {"inds_infrared_link", &TestIndsInfraredLink},
+#ifdef _WIN32
+        {"inds_infrared_windows", &TestIndsInfraredWindows},
+#endif
         {"inds_geometry_and_wifi_stubs", &TestIndsGeometryAndWifiStubs},
         {"inds_sound", &TestIndsSound},
         {"inds_slot2_cartridge", &TestIndsSlot2Cartridge},
         {"inds_slot2_accessories", &TestIndsSlot2Accessories},
+        {"inds_slot2_solar_sensor", &TestIndsSlot2SolarSensor},
         {"inds_math_unit", &TestIndsMathUnit},
         {"inds_rtc", &TestIndsRtc},
         {"inds_rtc_interrupts", &TestIndsRtcInterrupts},

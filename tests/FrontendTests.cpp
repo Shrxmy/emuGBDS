@@ -848,7 +848,7 @@ void TestGbSession(TestContext& t) {
     settings.ds_3d_texture_filter = true;
     t.Expect(!settings.ds_custom_textures && !settings.ds_dump_textures, "texture packs and dumps are off at first");
     settings.ds_custom_textures = settings.ds_dump_textures = true;
-    settings.slot2_accessory = core::Slot2Accessory::RumblePak;
+    settings.slot2_accessory = core::Slot2Accessory::EasyPiano;
     frontend::GameOverrides ov;
     ov.video_filter = frontend::VideoFilter::LcdGrid;
     ov.color_correction = true;
@@ -862,7 +862,7 @@ void TestGbSession(TestContext& t) {
         loaded.gb_boot_rom == "dmg.bin" && loaded.gbc_boot_rom == "cgb.bin" &&
         loaded.ds_layout == frontend::DsLayout::Hybrid && loaded.ds_rotation == 90 &&
         loaded.ds_3d_scale == 3 && loaded.ds_3d_texture_filter && loaded.ds_custom_textures && loaded.ds_dump_textures &&
-        loaded.slot2_accessory == core::Slot2Accessory::RumblePak &&
+        loaded.slot2_accessory == core::Slot2Accessory::EasyPiano &&
         loaded.games.count("C:/roms/demo.nds") == 1u &&
         loaded.games["C:/roms/demo.nds"].video_filter == frontend::VideoFilter::LcdGrid &&
         loaded.games["C:/roms/demo.nds"].color_correction == true &&

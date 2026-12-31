@@ -2049,6 +2049,56 @@ void CartridgeSlots(const fs::path& roms) {
     }
     {
         Ui ui;
+        App& app = ui.app;
+        auto rom = Bytes(folder / "red.gba");
+        rom[0xACu] = 'U'; // a Boktai cartridge
+        std::ofstream(folder / "sun.gba", std::ios::binary).write(reinterpret_cast<const char*>(rom.data()), static_cast<std::streamsize>(rom.size()));
+        ui.Drop(folder / "one.nds");
+        Expect(ui.session && app.ShowingDs() && !app.HasSolarSensor(), "a DS game without a Boktai cartridge has no light to set");
+        app.settings_.slot2_carts[(folder / "one.nds").u8string()] = (folder / "sun.gba").u8string();
+        ui.Drop(folder / "one.nds");
+        ui.Room();
+        ui.Click("##MainMenuBar", "Game");
+        Expect(ui.session && app.ShowingDs() && ui.Find("##Menu", "Sunlight") != nullptr, "with one in Slot-2 the Game menu has it");
+        ui.Click("##Menu", "Sunlight");
+        Expect(app.settings_.sunlight > 20 && app.settings_.sunlight < 80, "and it can be set");
+        ui.Press(SDL_SCANCODE_ESCAPE);
+
+        const auto key = [&ui](SDL_Scancode code, bool down) {
+            SDL_Event event{};
+            event.type = down ? SDL_EVENT_KEY_DOWN : SDL_EVENT_KEY_UP;
+            event.key.windowID = SDL_GetWindowID(ui.app.window_);
+            event.key.scancode = code;
+            event.key.key = SDL_GetKeyFromScancode(code, SDL_KMOD_NONE, false);
+            event.key.down = down;
+            SDL_PushEvent(&event);
+            ui.Frames(2);
+        };
+        const auto keys = [&ui] {
+            return const_cast<emugbds::inds::MemoryBus&>(ui.session->ds().core().memory()).arm9().Read16(0x0A000000u);
+        };
+        key(SDL_SCANCODE_A, true);
+        Expect(app.piano_keys_ == 0u && app.held_mask_ != 0u, "without the Easy Piano A is the L button");
+        key(SDL_SCANCODE_A, false);
+        app.settings_.slot2_accessory = emugbds::core::Slot2Accessory::EasyPiano;
+        ui.Drop(folder / "one.nds");
+        key(SDL_SCANCODE_A, true);
+        key(SDL_SCANCODE_K, true);
+        Expect(keys() == 0xEFFEu && app.held_mask_ == 0u, "with it A and K are the two Cs, and no button");
+        key(SDL_SCANCODE_A, false);
+        Expect(keys() == 0xEFFFu, "each is let go on its own");
+        key(SDL_SCANCODE_K, false);
+        key(SDL_SCANCODE_Z, true);
+        Expect(keys() == 0xFFFFu && app.held_mask_ != 0u, "the other buttons still work");
+        key(SDL_SCANCODE_Z, false);
+        app.settings_.slot2_accessory = emugbds::core::Slot2Accessory::Auto;
+        app.settings_.slot2_carts[(folder / "one.nds").u8string()] = (folder / "blue.gba").u8string(); // as it was
+        app.settings_.sunlight = 0;
+        app.SaveSettings();
+        app.CloseGame();
+    }
+    {
+        Ui ui;
         ui.Drop(folder / "one.nds");
         Expect(ui.session && ui.session->config().slot2_rom_path == folder / "blue.gba" && ui.app.status_ == "In Slot-2: blue",
             "the next time, opening the DS game brings its cartridge, and says so");

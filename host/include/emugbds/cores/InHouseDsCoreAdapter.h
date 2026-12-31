@@ -67,6 +67,7 @@ public:
     void SetSlot2GuitarFrets(uint8_t frets) noexcept { if (core_) core_->SetSlot2GuitarFrets(frets); }
     void SetSlot2Paddle(uint16_t pos) noexcept { if (core_) core_->SetSlot2Paddle(pos); }
     void SetSlot2Motion(int x, int y) noexcept { if (core_) core_->SetSlot2Motion(x, y); }
+    void SetSlot2PianoKeys(uint16_t keys) noexcept { if (core_) core_->SetSlot2PianoKeys(keys); }
     void SetDsiCameraFrame(const uint32_t* abgr_256x192) { if (core_) core_->SetDsiCameraFrame(abgr_256x192); }
 
 private:

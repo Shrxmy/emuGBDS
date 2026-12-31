@@ -146,6 +146,24 @@ void Core::EnableLocalWireless(bool enabled) {
         bus_.io().spi().set_mac_delta(0u);
         wifi_link_.reset();
     }
+    UpdateInfraredLink();
+}
+
+
+// Only games with the port take one of its two UDP ports.
+void Core::UpdateInfraredLink() {
+    GameCard& card = bus_.io().card();
+    const bool wanted = wifi_link_ != nullptr && card.Infrared();
+    if (wanted && !ir_link_) {
+        ir_link_ = std::make_unique<UdpWifiLink>(UdpWifiLink::kInfraredPort, UdpWifiLink::kInfraredPorts, 0);
+        if (!ir_link_->open()) {
+            std::cerr << "[inds] infrared off: " << ir_link_->error() << "\n";
+        }
+    }
+    card.set_infrared_link(wanted ? ir_link_.get() : nullptr);
+    if (!wanted) {
+        ir_link_.reset();
+    }
 }
 
 
@@ -188,6 +206,7 @@ bool Core::LoadPrimaryRom(const std::filesystem::path& rom_path, std::string& er
         nds_rom_loaded_ = false;
     }
 
+    UpdateInfraredLink();
     nand_title_boot_.reset();
     if (!initialized_ && !Initialize(error)) {
         return false;

@@ -527,12 +527,12 @@ void App::DrawDsPage() {
     int accessory = static_cast<int>(settings_.slot2_accessory);
     ImGui::SetNextItemWidth(Px(260.0f));
     if (ImGui::Combo("Slot-2 accessory", &accessory,
-            "Auto\0None\0Rumble Pak\0Memory Expansion Pak (8 MiB)\0Guitar Grip (keys 1-4)\0Taito Paddle Controller (mouse)\0DS Motion Pak\0")) {
+            "Auto\0None\0Rumble Pak\0Memory Expansion Pak (8 MiB)\0Guitar Grip (keys 1-4)\0Taito Paddle Controller (mouse)\0DS Motion Pak\0Easy Piano (keys A to K)\0")) {
         settings_.slot2_accessory = static_cast<Slot2Accessory>(accessory);
         SaveSettings();
         ShowStatus("Takes effect when the game is restarted");
     }
-    HintTooltip("Auto keeps an inserted GBA cartridge, otherwise offers a Rumble Pak. Explicit accessories replace the GBA cartridge. DSi has no Slot-2.");
+    HintTooltip("Auto keeps an inserted GBA cartridge, otherwise offers a Rumble Pak. Explicit accessories replace the GBA cartridge. DSi has no Slot-2.\nThe piano is A S D F G H J K with W E T Y U as black keys; they are not DS buttons while it is in.");
     if (ImGui::Checkbox("Use PC webcam for DSi Camera", &settings_.use_webcam)) {
         webcam_failed_ = false;
         SaveSettings();
