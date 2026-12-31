@@ -25,11 +25,12 @@ enum class DsBootMode {
     Direct,
 };
 
-enum class Slot2Accessory { Auto, None, RumblePak, MemoryExpansion };
+enum class Slot2Accessory { Auto, None, RumblePak, MemoryExpansion, GuitarGrip, Paddle, MotionPak };
 
 struct BootRequest {
     int ds_3d_scale = 1;
     bool ds_3d_texture_filter = false;
+    bool ds_widescreen = false;
     Slot2Accessory slot2_accessory = Slot2Accessory::Auto;
     ModeHint mode_hint = ModeHint::Auto;
     std::optional<std::filesystem::path> nds_rom_path;

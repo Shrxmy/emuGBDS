@@ -67,6 +67,7 @@ struct GameOverrides {
     std::optional<bool> lcd_ghosting;
     std::optional<int> ds_3d_scale;
     std::optional<bool> ds_3d_texture_filter;
+    std::optional<bool> ds_widescreen;
     std::optional<int> ds_rotation;
     std::optional<int> scale;
     std::optional<DsLayout> ds_layout;
@@ -76,7 +77,7 @@ struct GameOverrides {
     std::optional<Bindings> pad;
 
     bool empty() const noexcept { return !scale && !ds_layout && !volume && !muted && !keys && !pad &&
-        !video_filter && !color_correction && !lcd_ghosting && !ds_3d_scale && !ds_3d_texture_filter && !ds_rotation; }
+        !video_filter && !color_correction && !lcd_ghosting && !ds_3d_scale && !ds_3d_texture_filter && !ds_widescreen && !ds_rotation; }
 };
 
 struct Settings {
@@ -115,8 +116,10 @@ struct Settings {
     DsLayout ds_layout = DsLayout::Vertical;
     int ds_3d_scale = 1;
     bool ds_3d_texture_filter = false;
+    bool ds_widescreen = false;
     int ds_rotation = 0; // clockwise, in quarter turns
     Slot2Accessory slot2_accessory = Slot2Accessory::Auto;
+    bool use_webcam = false; // opt-in PC webcam feed for DSi Camera (off by default for privacy)
     int ds_gap = 0;               // between the DS screens, in DS pixels
     bool ds_swap = false;         // the touch screen first
     bool integer_scaling = false; // whole multiples only: even pixels, with a border around them

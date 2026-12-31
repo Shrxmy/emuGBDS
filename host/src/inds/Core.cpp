@@ -467,8 +467,8 @@ void Core::SetTouch(bool down, uint32_t x, uint32_t y) {
 }
 
 
-void Core::SetVideoOptions(int scale, bool texture_filter) {
-    bus_.gpu3d().SetVideoOptions(scale, texture_filter);
+void Core::SetVideoOptions(int scale, bool texture_filter, bool widescreen) {
+    bus_.gpu3d().SetVideoOptions(scale, texture_filter, widescreen);
     const uint32_t s = video_scale();
     if (s == 1) { hd_frame_.clear(); return; }
     const size_t count = kScreenWidth * kScreenHeight * 2u * s * s;
@@ -589,6 +589,7 @@ void Core::AdvanceLcd(uint32_t from, uint32_t to) {
         if (hblank > from && hblank <= to) {
             if (line < kScreenHeight) {
                 RenderLine(line); // The line is drawn by the time H-Blank starts.
+                io.AdvanceDsiCameraLine(line);
             }
             io.StartHBlank();
         }

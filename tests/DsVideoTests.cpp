@@ -775,7 +775,9 @@ void TestIndsGpu3dHdScale(TestContext& t) {
         }
     }
     t.Expect(has_red, "2x HD 3D composites the red triangle onto the 512px scanline");
-    gpu.SetVideoOptions(1, false);
+    gpu.SetVideoOptions(1, false, true);
+    t.Expect(gpu.widescreen(), "GPU 3D stores 16:9 widescreen mode");
+    gpu.SetVideoOptions(1, false, false);
 }
 
 } // namespace

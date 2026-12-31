@@ -1887,6 +1887,24 @@ void TestIndsSlot2Accessories(TestContext& t) {
     arm9.Write16(0x09000000u, 0x0000u);
     t.Expect(emugbds::core::StateStream::Load([&](emugbds::core::StateStream& s) { bus.SyncState(s); }, state, error) &&
         arm9.Read16(0x09000000u) == 0x1234u && arm9.Read16(0x097FFFFEu) == 0xCAFEu, "Memory Expansion state restores: " + error);
+
+    // Guitar Grip: 0xF9FF ID and active-low fret bits 3..6 at 0x0A000000.
+    bus.SetSlot2Accessory(emugbds::core::Slot2Accessory::GuitarGrip);
+    bus.SetSlot2GuitarFrets(0x0Au); // Yellow (bit 1 -> bit 4) + Green (bit 3 -> bit 6)
+    t.Expect(arm9.Read16(0x08000000u) == 0xF9FFu && arm9.Read8(0x0A000000u) == static_cast<uint8_t>(~(0x0Au << 3u)),
+        "Guitar Grip reports 0xF9FF ID and active-low fret buttons");
+
+    // Taito Paddle Controller: 12-bit rotary position at 0x0A000000..1.
+    bus.SetSlot2Accessory(emugbds::core::Slot2Accessory::Paddle);
+    bus.SetSlot2Paddle(0x0ABCu);
+    t.Expect(arm9.Read8(0x0A000000u) == 0xBCu && arm9.Read8(0x0A000001u) == 0x0Au,
+        "Paddle Controller exposes 12-bit rotary position");
+
+    // DS Motion Pak: 12-bit accelerometer X/Y/Z at 0x0A000000..5.
+    bus.SetSlot2Accessory(emugbds::core::Slot2Accessory::MotionPak);
+    bus.SetSlot2Motion(50, -50);
+    t.Expect(arm9.Read16(0x0A000000u) == (0x0800u + 400u) && arm9.Read16(0x0A000002u) == (0x0800u - 400u) &&
+        arm9.Read16(0x0A000004u) == 0x0A00u, "DS Motion Pak reports tilted X/Y and 1g Z");
 }
 
 } // namespace

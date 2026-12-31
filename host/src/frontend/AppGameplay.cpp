@@ -275,7 +275,8 @@ bool App::UpdatePicture() {
 void App::ApplyDsVideo() {
     if (ShowingDs()) session_->ds().SetVideoOptions(
         InEffect(&GameOverrides::ds_3d_scale, settings_.ds_3d_scale),
-        InEffect(&GameOverrides::ds_3d_texture_filter, settings_.ds_3d_texture_filter));
+        InEffect(&GameOverrides::ds_3d_texture_filter, settings_.ds_3d_texture_filter),
+        Widescreen());
 }
 
 FilterUniforms App::FilterParams() const {
@@ -571,8 +572,9 @@ void App::Pace(Clock::time_point frame_begin, bool emulated, bool fast) {
 std::pair<int, int> App::ContentSize() const {
     if (!ShowingDs()) return {static_cast<int>(texture_width_), static_cast<int>(texture_height_)};
     const bool sideways = Rotation() == 90 || Rotation() == 270;
-    const int w = sideways ? kDsScreenHeight : kDsWidth;
-    const int h = sideways ? kDsWidth : kDsScreenHeight;
+    const int base_w = Widescreen() ? 341 : kDsWidth;
+    const int w = sideways ? kDsScreenHeight : base_w;
+    const int h = sideways ? base_w : kDsScreenHeight;
     switch (Layout()) {
     case DsLayout::Horizontal: return {2 * w + settings_.ds_gap, h};
     case DsLayout::Hybrid: return {w + w / 2 + settings_.ds_gap, h};
@@ -605,8 +607,9 @@ int App::Screens(std::array<SDL_Rect, 2>& src, std::array<SDL_Rect, 2>& dst) {
         return 1;
     }
     const bool sideways = Rotation() == 90 || Rotation() == 270;
-    const int logical_w = sideways ? kDsScreenHeight : kDsWidth;
-    const int logical_h = sideways ? kDsWidth : kDsScreenHeight;
+    const int base_w = Widescreen() ? 341 : kDsWidth;
+    const int logical_w = sideways ? kDsScreenHeight : base_w;
+    const int logical_h = sideways ? base_w : kDsScreenHeight;
     const int screen_width = static_cast<int>(logical_w * scale);
     const int screen_height = static_cast<int>(logical_h * scale);
     const size_t first = settings_.ds_swap ? 1u : 0u;

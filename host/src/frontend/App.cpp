@@ -161,6 +161,7 @@ void App::Frame() {
         OpenAudio();
     }
     UpdateMicrophone();
+    UpdateWebcam();
     const bool even = emulate && !step_ && !fast; // a frame at normal speed
     const Clock::time_point emulate_begin = Clock::now();
     // Too slow for this PC just now: the game and its sound go on at full speed, and every other picture at
@@ -573,6 +574,10 @@ void App::ShutdownSdl() {
     if (mic_stream_ != nullptr) {
         SDL_DestroyAudioStream(mic_stream_);
         mic_stream_ = nullptr;
+    }
+    if (webcam_ != nullptr) {
+        SDL_CloseCamera(webcam_);
+        webcam_ = nullptr;
     }
     StopThreads(); // after ImGui, which holds gamepads of its own
     if (texture_ != 0u && gl_context_) {

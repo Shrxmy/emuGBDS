@@ -77,7 +77,7 @@ bool InHouseDsCoreAdapter::Initialize(std::string& error) {
 
     // Each session starts from a fresh core; allocating here keeps failures reportable.
     core_ = std::make_unique<inds::Core>(dsi_mode_ ? inds::ConsoleModel::Dsi : inds::ConsoleModel::Ds);
-    core_->SetVideoOptions(ds_3d_scale_, ds_3d_texture_filter_);
+    core_->SetVideoOptions(ds_3d_scale_, ds_3d_texture_filter_, ds_widescreen_);
     core_->SetSlot2Accessory(dsi_mode_ ? core::Slot2Accessory::None : slot2_accessory_);
     core_->set_menu_boot(ds_menu_);
     core_->EnableLocalWireless(local_wireless_);

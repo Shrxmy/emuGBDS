@@ -54,7 +54,8 @@ int32_t Vector10(uint32_t value) noexcept {
 
 } // namespace
 
-void Gpu3d::SetVideoOptions(int scale, bool texture_filter) {
+void Gpu3d::SetVideoOptions(int scale, bool texture_filter, bool widescreen) {
+    widescreen_ = widescreen;
     const uint32_t wanted = static_cast<uint32_t>(std::clamp(scale, 1, 4));
     if (wanted == scale_ && texture_filter == texture_filter_) return;
     FinishRender();
@@ -746,6 +747,12 @@ void Gpu3d::FinishPolygon(const std::array<Vertex, 4>& corners, uint32_t count) 
     uint32_t size = count;
     bool clipped = false;
     std::copy(corners.begin(), corners.begin() + count, polygon.begin());
+    if (widescreen_) {
+        // Widen horizontal 3D FOV from 4:3 to 16:9 before frustum clipping so edge geometry stays visible.
+        for (uint32_t i = 0u; i < size; ++i) {
+            polygon[i].x = static_cast<int32_t>((static_cast<int64_t>(polygon[i].x) * 3) / 4);
+        }
+    }
     for (uint32_t plane = 0u; plane < 6u && size != 0u; ++plane) {
         const auto distance = [plane](const Vertex& v) -> int64_t {
             const int64_t coordinate = plane < 2u ? v.x : plane < 4u ? v.y : v.z;

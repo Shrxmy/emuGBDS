@@ -235,6 +235,10 @@ void App::DrawVideoPage() {
         video_changed = true;
     }
     video_changed |= ImGui::Checkbox("3D texture smoothing", &settings_.ds_3d_texture_filter);
+    if (ImGui::Checkbox("16:9 widescreen 3D (experimental)", &settings_.ds_widescreen)) {
+        ResizeWindow();
+        video_changed = true;
+    }
     int rotation = settings_.ds_rotation / 90;
     ImGui::SetNextItemWidth(Px(220.0f));
     if (ImGui::Combo("DS rotation", &rotation, "0 degrees\0" "90 degrees clockwise\0" "180 degrees\0" "270 degrees clockwise\0")) {
@@ -399,12 +403,18 @@ void App::DrawBindings(Bindings& keys, Bindings& pad, bool for_game) {
 void App::DrawDsPage() {
     int accessory = static_cast<int>(settings_.slot2_accessory);
     ImGui::SetNextItemWidth(Px(240.0f));
-    if (ImGui::Combo("Slot-2 accessory", &accessory, "Auto\0None\0Rumble Pak\0Memory Expansion Pak (8 MiB)\0")) {
+    if (ImGui::Combo("Slot-2 accessory", &accessory,
+            "Auto\0None\0Rumble Pak\0Memory Expansion Pak (8 MiB)\0Guitar Grip (keys 1-4)\0Taito Paddle Controller (mouse)\0DS Motion Pak\0")) {
         settings_.slot2_accessory = static_cast<Slot2Accessory>(accessory);
         SaveSettings();
         ShowStatus("Takes effect when the game is restarted");
     }
     ImGui::TextWrapped("Auto keeps an inserted GBA cartridge, otherwise offers a Rumble Pak. Explicit accessories replace the GBA cartridge. DSi has no Slot-2.");
+    if (ImGui::Checkbox("Use PC webcam for DSi Camera", &settings_.use_webcam)) {
+        webcam_failed_ = false;
+        SaveSettings();
+    }
+    ImGui::TextDisabled("Off by default (uses a built-in color-bar test pattern). Only active in DSi mode.");
     if (ImGui::Checkbox("Local wireless between windows on this PC", &settings_.local_wireless)) {
         SaveSettings();
         ShowStatus("Takes effect when the game is restarted");
@@ -599,6 +609,7 @@ void App::DrawGamePage() {
             game.ds_3d_scale = hd + 1;
         }
         own_bool("3D texture smoothing override", "3D texture smoothing##game", game.ds_3d_texture_filter, settings_.ds_3d_texture_filter);
+        own_bool("16:9 widescreen 3D override", "16:9 widescreen 3D##game", game.ds_widescreen, settings_.ds_widescreen);
         if (own("DS rotation override", game.ds_rotation.has_value()))
             game.ds_rotation = game.ds_rotation ? std::nullopt : std::optional<int>(settings_.ds_rotation);
         if (game.ds_rotation) {

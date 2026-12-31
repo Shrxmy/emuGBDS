@@ -1503,10 +1503,40 @@ void TestDsiTouchscreen(TestContext& t) {
     t.Expect(ds_x == 0x0ABCu, "DSi TSC Page FFh reg 5 switches back to legacy DS touchscreen protocol");
 }
 
+void TestDsiCameraCapture(TestContext& t) {
+    inds::MemoryBus bus(inds::ConsoleModel::Dsi);
+    auto& arm9 = bus.arm9();
+    // Enable CAM_CNT: transfer enable (bit 15), IRQ enable (bit 10), RGB565 mode (bit 5), 1 line threshold (bits 0..3 = 0).
+    arm9.Write16(0x04004202u, 0x8420u);
+    bus.io().AdvanceDsiCameraLine(0u);
+    const uint32_t pair_rgb = arm9.Read32(0x04004204u);
+    t.Expect((pair_rgb & 0x80008000u) == 0x80008000u && pair_rgb != 0x80008000u,
+        "DSi camera streams non-black RGB565 test-pattern pixels into CAM_DAT");
+    t.Expect((arm9.Read32(0x04000214u) & (1u << 25u)) != 0u,
+        "DSi camera raises ARM9 IRQ 25 when scanline threshold is met");
+
+    // External 256x192 ABGR frame (pure red = 0xFF0000FF -> BGR555 0x801F).
+    std::vector<uint32_t> red(256u * 192u, 0xFF0000FFu);
+    bus.io().dsi_camera()->SetExternalFrame(red.data());
+    arm9.Write16(0x04004202u, 0x8430u); // flush FIFO + RGB565
+    bus.io().AdvanceDsiCameraLine(1u);
+    t.Expect(arm9.Read32(0x04004204u) == 0x801F801Fu,
+        "DSi camera streams external webcam frame pixels as RGB565");
+
+    // YUV422 mode (bit 5 = 0).
+    arm9.Write16(0x04004202u, 0x8010u); // flush FIFO + YUV422
+    bus.io().AdvanceDsiCameraLine(2u);
+    const uint32_t pair_yuv = arm9.Read32(0x04004204u);
+    const uint8_t y0 = static_cast<uint8_t>(pair_yuv);
+    const uint8_t y1 = static_cast<uint8_t>(pair_yuv >> 16u);
+    t.Expect(y0 == y1 && y0 > 50u && y0 < 100u, "DSi camera encodes external red frame as YUV422");
+}
+
 } // namespace
 
 std::vector<NamedTest> DsiTests() {
     return {{"DSi virtual SDHC protocol, FAT32, isolation and state", TestVirtualSd},
+        {"DSi camera capture FIFO, RGB565/YUV422 and IRQ 25", TestDsiCameraCapture},
         {"DSi external SD version17 state compatibility", TestOldSdState},
         {"DSi custom SD image safety and state identity", TestSdImage},
         {"DSi AES known answers and byte ordering", TestAes},

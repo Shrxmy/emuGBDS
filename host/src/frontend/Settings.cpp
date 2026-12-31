@@ -21,12 +21,14 @@ constexpr std::array<const char*, 3> kBackendNames = {"opengl", "vulkan", "softw
 constexpr std::array<const char*, 7> kFilterNames = {
     "nearest", "bilinear", "sharp_bilinear", "lcd_grid", "subpixel_lcd", "crt_scanlines", "edge_smooth"};
 constexpr std::array<const char*, 4> kLayoutNames = {"vertical", "horizontal", "hybrid", "single"};
-constexpr std::array<const char*, 4> kSlot2Names = {"auto", "none", "rumble", "ram"};
+constexpr std::array<const char*, 7> kSlot2Names = {"auto", "none", "rumble", "ram", "guitar", "paddle", "motion"};
 constexpr std::array<const char*, 3> kVsyncNames = {"off", "on", "adaptive"};
 
-constexpr std::array<std::pair<const char*, bool Settings::*>, 18> kFlags = {{
+constexpr std::array<std::pair<const char*, bool Settings::*>, 20> kFlags = {{
     {"ds_swap", &Settings::ds_swap},
     {"ds_3d_texture_filter", &Settings::ds_3d_texture_filter},
+    {"ds_widescreen", &Settings::ds_widescreen},
+    {"use_webcam", &Settings::use_webcam},
     {"integer_scaling", &Settings::integer_scaling},
     {"color_correction", &Settings::color_correction},
     {"lcd_ghosting", &Settings::lcd_ghosting},
@@ -97,9 +99,11 @@ void ReadGameSetting(const std::string& name, const std::string& value, Settings
         read_int(1, 4, game.ds_3d_scale);
     } else if (name == "ds_rotation") {
         if (text == "0" || text == "90" || text == "180" || text == "270") read_int(0, 270, game.ds_rotation);
-    } else if (name == "ds_3d_texture_filter" || name == "color_correction" || name == "lcd_ghosting") {
+    } else if (name == "ds_3d_texture_filter" || name == "ds_widescreen" || name == "color_correction" || name == "lcd_ghosting") {
         if (text == "0" || text == "1") {
-            auto& flag = name == "color_correction" ? game.color_correction : name == "lcd_ghosting" ? game.lcd_ghosting : game.ds_3d_texture_filter;
+            auto& flag = name == "color_correction" ? game.color_correction
+                : name == "lcd_ghosting" ? game.lcd_ghosting
+                : name == "ds_widescreen" ? game.ds_widescreen : game.ds_3d_texture_filter;
             flag = text == "1";
         }
     } else if (name == "video_filter") {
@@ -130,6 +134,7 @@ void WriteGame(std::ostream& output, const std::string& rom, const GameOverrides
     if (game.lcd_ghosting) line("lcd_ghosting") << (*game.lcd_ghosting ? 1 : 0) << "\n";
     if (game.ds_3d_scale) line("ds_3d_scale") << *game.ds_3d_scale << "\n";
     if (game.ds_3d_texture_filter) line("ds_3d_texture_filter") << (*game.ds_3d_texture_filter ? 1 : 0) << "\n";
+    if (game.ds_widescreen) line("ds_widescreen") << (*game.ds_widescreen ? 1 : 0) << "\n";
     if (game.ds_rotation) line("ds_rotation") << *game.ds_rotation << "\n";
     if (game.scale) {
         line("scale") << *game.scale << "\n";

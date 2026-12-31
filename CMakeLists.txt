@@ -126,6 +126,7 @@ set(EMUGBDS_CORE_COMMON_SOURCES
 
 set(EMUGBDS_INHOUSE_DS_SOURCES
     host/src/inds/DsiAes.cpp
+    host/src/inds/DsiCamera.cpp
     host/src/inds/DsiI2c.cpp
     host/src/inds/DsiSdMmc.cpp
     host/src/inds/DsiWifiSdio.cpp

@@ -110,6 +110,9 @@ public:
     }
     bool rumble_active() const noexcept { return slot2_accessory() == core::Slot2Accessory::RumblePak && rumble_frames_ != 0; }
     void AdvanceSlot2Rumble() noexcept { if (rumble_frames_) --rumble_frames_; }
+    void SetSlot2GuitarFrets(uint8_t frets) noexcept { guitar_frets_ = frets & 0x0Fu; }
+    void SetSlot2Paddle(uint16_t pos) noexcept { paddle_pos_ = pos & 0x0FFFu; }
+    void SetSlot2Motion(int x, int y) noexcept { slot2_motion_x_ = x; slot2_motion_y_ = y; }
     bool Slot2CartridgeVisible() const noexcept {
         return !dsi_ && (slot2_accessory_ == core::Slot2Accessory::Auto || slot2_accessory_ == core::Slot2Accessory::None);
     }
@@ -309,6 +312,10 @@ private:
     bool slot2_ram_unlocked_ = false;
     bool rumble_latch_ = false;
     uint8_t rumble_frames_ = 0;
+    uint8_t guitar_frets_ = 0;
+    uint16_t paddle_pos_ = 0x0800u;
+    int slot2_motion_x_ = 0;
+    int slot2_motion_y_ = 0;
     std::vector<uint8_t> slot2_ram_;
     core::RomImage slot2_rom_;
     ingba::Backup slot2_backup_;

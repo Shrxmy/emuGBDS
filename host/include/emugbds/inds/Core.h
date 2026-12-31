@@ -62,8 +62,14 @@ public:
     const MemoryBus& memory() const noexcept { return bus_; }
     bool arm9_halted() const noexcept { return arm9_halted_; }
     bool arm7_halted() const noexcept { return arm7_halted_; }
-    void SetVideoOptions(int scale, bool texture_filter);
+    void SetVideoOptions(int scale, bool texture_filter, bool widescreen = false);
     void SetSlot2Accessory(core::Slot2Accessory accessory) noexcept { bus_.SetSlot2Accessory(accessory); }
+    void SetSlot2GuitarFrets(uint8_t frets) noexcept { bus_.SetSlot2GuitarFrets(frets); }
+    void SetSlot2Paddle(uint16_t pos) noexcept { bus_.SetSlot2Paddle(pos); }
+    void SetSlot2Motion(int x, int y) noexcept { bus_.SetSlot2Motion(x, y); }
+    void SetDsiCameraFrame(const uint32_t* abgr_256x192) {
+        if (DsiCamera* cam = bus_.io().dsi_camera()) cam->SetExternalFrame(abgr_256x192);
+    }
     uint32_t video_scale() const noexcept { return bus_.gpu3d().scale(); }
     uint64_t frame_counter() const noexcept { return frame_counter_; }
     // Both screens, top above bottom, as ABGR8888 (256 x 384).

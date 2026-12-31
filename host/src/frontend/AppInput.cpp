@@ -474,6 +474,60 @@ void App::UpdateMicrophone() {
 }
 
 
+void App::UpdateWebcam() {
+    const bool wanted = settings_.use_webcam && !webcam_failed_ && !options_.hidden &&
+        session_ && ShowingDs() && session_->ds().core().memory().model() == inds::ConsoleModel::Dsi && !paused_;
+    if (wanted && webcam_ == nullptr) {
+        if (SDL_WasInit(SDL_INIT_CAMERA) == 0u && !SDL_InitSubSystem(SDL_INIT_CAMERA)) {
+            webcam_failed_ = true;
+            return;
+        }
+        int count = 0;
+        SDL_CameraID* ids = SDL_GetCameras(&count);
+        if (ids != nullptr && count > 0) {
+            SDL_CameraSpec spec{};
+            spec.format = SDL_PIXELFORMAT_ABGR8888;
+            spec.width = inds::DsiCamera::kWidth;
+            spec.height = inds::DsiCamera::kHeight;
+            webcam_ = SDL_OpenCamera(ids[0], &spec);
+        }
+        SDL_free(ids);
+        if (webcam_ == nullptr) {
+            webcam_failed_ = true;
+            return;
+        }
+    } else if (!wanted && webcam_ != nullptr) {
+        SDL_CloseCamera(webcam_);
+        webcam_ = nullptr;
+        if (session_ && ShowingDs()) {
+            session_->ds().SetDsiCameraFrame(nullptr);
+        }
+    }
+    if (webcam_ != nullptr && session_ && ShowingDs()) {
+        Uint64 timestamp = 0u;
+        if (SDL_Surface* frame = SDL_AcquireCameraFrame(webcam_, &timestamp)) {
+            SDL_Surface* abgr = frame->format == SDL_PIXELFORMAT_ABGR8888 ? frame
+                : SDL_ConvertSurface(frame, SDL_PIXELFORMAT_ABGR8888);
+            if (abgr != nullptr && abgr->w > 0 && abgr->h > 0) {
+                webcam_frame_.resize(static_cast<size_t>(inds::DsiCamera::kWidth) * inds::DsiCamera::kHeight);
+                const auto* src = static_cast<const uint8_t*>(abgr->pixels);
+                for (uint32_t y = 0u; y < inds::DsiCamera::kHeight; ++y) {
+                    const int sy = static_cast<int>(y * static_cast<uint32_t>(abgr->h) / inds::DsiCamera::kHeight);
+                    const auto* row = reinterpret_cast<const uint32_t*>(src + sy * abgr->pitch);
+                    for (uint32_t x = 0u; x < inds::DsiCamera::kWidth; ++x) {
+                        const int sx = static_cast<int>(x * static_cast<uint32_t>(abgr->w) / inds::DsiCamera::kWidth);
+                        webcam_frame_[y * inds::DsiCamera::kWidth + x] = row[sx];
+                    }
+                }
+                session_->ds().SetDsiCameraFrame(webcam_frame_.data());
+            }
+            if (abgr != nullptr && abgr != frame) SDL_DestroySurface(abgr);
+            SDL_ReleaseCameraFrame(webcam_, frame);
+        }
+    }
+}
+
+
 void App::SendInput() {
     runtime::InputSnapshot input{};
     if (mic_stream_ != nullptr) {
@@ -523,6 +577,29 @@ void App::SendInput() {
     input.sunlight = static_cast<uint32_t>(settings_.sunlight);
     if (HasMotionSensor()) {
         ReadMotion(input);
+    }
+    if (ShowingDs()) {
+        const auto acc = session_->ds().core().memory().slot2_accessory();
+        if (acc == core::Slot2Accessory::GuitarGrip) {
+            const bool* kb = SDL_GetKeyboardState(nullptr);
+            uint8_t frets = 0u;
+            if (kb) {
+                if (kb[SDL_SCANCODE_4]) frets |= 1u; // Blue
+                if (kb[SDL_SCANCODE_3]) frets |= 2u; // Yellow
+                if (kb[SDL_SCANCODE_2]) frets |= 4u; // Red
+                if (kb[SDL_SCANCODE_1]) frets |= 8u; // Green
+            }
+            session_->ds().SetSlot2GuitarFrets(frets);
+        } else if (acc == core::Slot2Accessory::Paddle) {
+            int win_w = 1;
+            SDL_GetWindowSize(window_, &win_w, nullptr);
+            const uint16_t pos = static_cast<uint16_t>(std::clamp(mouse_x_ * 0x0FFF / std::max(win_w, 1), 0, 0x0FFF));
+            session_->ds().SetSlot2Paddle(pos);
+        } else if (acc == core::Slot2Accessory::MotionPak) {
+            runtime::InputSnapshot m{};
+            ReadMotion(m);
+            session_->ds().SetSlot2Motion(m.motion_x, m.motion_y);
+        }
     }
     if (input.gba_press_mask != 0u || input.gba_release_mask != 0u || touch_changed || !input.microphone.empty() || HasSolarSensor() || HasMotionSensor()) {
         std::string error;

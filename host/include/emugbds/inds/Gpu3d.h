@@ -41,9 +41,10 @@ public:
     Gpu3d(const Gpu3d&) = delete;
     Gpu3d& operator=(const Gpu3d&) = delete;
     void Reset();
-    void SetVideoOptions(int scale, bool texture_filter);
+    void SetVideoOptions(int scale, bool texture_filter, bool widescreen = false);
     uint32_t scale() const noexcept { return scale_; }
     bool texture_filter() const noexcept { return texture_filter_; }
+    bool widescreen() const noexcept { return widescreen_; }
     uint16_t hd_color(uint32_t x, uint32_t y) const noexcept { return hd_color_[y * kWidth * scale_ + x]; }
     uint8_t hd_alpha(uint32_t x, uint32_t y) const noexcept { return hd_alpha_[y * kWidth * scale_ + x]; }
 
@@ -215,6 +216,7 @@ private:
     }
     uint32_t scale_ = 1;
     bool texture_filter_ = false;
+    bool widescreen_ = false;
     std::vector<uint16_t> hd_color_;
     std::vector<uint8_t> hd_alpha_;
     const VideoMemory& video_;

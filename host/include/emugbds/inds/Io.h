@@ -8,6 +8,7 @@
 
 #include "emugbds/inds/GameCard.h"
 #include "emugbds/inds/DsiAes.h"
+#include "emugbds/inds/DsiCamera.h"
 #include "emugbds/inds/DsiI2c.h"
 #include "emugbds/inds/DsiSdMmc.h"
 #include "emugbds/inds/DsiWifiSdio.h"
@@ -113,6 +114,8 @@ public:
     void RequestIrq(int cpu, uint32_t bits) noexcept { cpus_[cpu].iflags |= bits; }
     void RequestIrq2(uint32_t bits) noexcept;
     void TriggerNdma(int cpu, uint32_t mode);
+    DsiCamera* dsi_camera() noexcept { return dsi_ ? &dsi_->cam : nullptr; }
+    void AdvanceDsiCameraLine(uint32_t y);
     uint64_t dsi_sectors_read() const noexcept { return dsi_ ? dsi_->sdmmc.sectors_read() + dsi_->boot_sectors : 0; }
     void RecordDsiBootRead(uint32_t sectors) noexcept { if (dsi_) dsi_->boot_sectors += sectors; }
     void PrepareDsiNandDirectBoot() { if (dsi_) dsi_->sdmmc.PrepareDirectBoot(); }
@@ -184,6 +187,7 @@ private:
     };
     struct DsiIo {
         DsiAes aes;
+        DsiCamera cam;
         DsiI2c i2c;
         DsiSdMmc sdmmc;
         DsiSdMmc sdio;

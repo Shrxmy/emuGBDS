@@ -119,8 +119,8 @@ bool Io::ReadDsiWord(int cpu, uint32_t address, uint32_t mask, uint32_t& value) 
         value = address == 0x0400430Cu ? 0x1D00u : dsi_->dsp[(address - 0x04004300u) / 4];
         return true;
     }
-    if (cpu == 0 && address >= 0x04004200u && address <= 0x04004204u) {
-        value = address == 0x04004200u ? dsi_->camera : 0;
+    if (cpu == 0 && address >= 0x04004200u && address <= 0x04004218u) {
+        value = dsi_->cam.ReadWord(address - 0x04004200u);
         return true;
     }
     if (cpu == 1) {
@@ -210,8 +210,9 @@ bool Io::WriteDsiWord(int cpu, uint32_t address, uint32_t value, uint32_t mask) 
         }
         return true;
     }
-    if (cpu == 0 && address >= 0x04004200u && address <= 0x04004204u) {
-        if (address == 0x04004200u) dsi_->camera = Merge(dsi_->camera, value, mask & 0xEF0F007Fu);
+    if (cpu == 0 && address >= 0x04004200u && address <= 0x04004218u) {
+        dsi_->cam.WriteWord(address - 0x04004200u, value, mask);
+        ServiceDsi();
         return true;
     }
     if (cpu == 1) {
@@ -348,8 +349,18 @@ void Io::ServiceDsi() {
         if (dsi_->aes.InputRequest()) TriggerNdma(1, 10);
         if (dsi_->sdmmc.DmaRequest()) TriggerNdma(1, 8);
         if (dsi_->sdio.DmaRequest()) TriggerNdma(1, 9);
+        if (dsi_->cam.DmaRequest()) TriggerNdma(0, 11);
+        if (dsi_->cam.TakeIrq()) cpus_[0].iflags |= 1u << 25u;
     } while (dsi_->service_again);
     dsi_->servicing = false;
+}
+
+void Io::AdvanceDsiCameraLine(uint32_t y) {
+    if (!dsi_) return;
+    dsi_->cam.OnScanline(y);
+    if (dsi_->cam.DmaRequest() || dsi_->cam.TakeIrq()) {
+        ServiceDsi();
+    }
 }
 
 void Io::RequestIrq2(uint32_t bits) noexcept {

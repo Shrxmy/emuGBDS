@@ -308,6 +308,8 @@ private:
     void CloseAudio();
     // Opens or closes the PC microphone to match the setting and what is running.
     void UpdateMicrophone();
+    // Opt-in PC webcam feed for DSi Camera (closed unless enabled in Settings > Nintendo DS).
+    void UpdateWebcam();
     void SetUnseen(bool unseen); // whether the next frames' pictures are left out
     void RunEmulation(Clock::time_point frame_begin);
     bool TickOnce(bool queue_audio);
@@ -337,6 +339,7 @@ private:
         return game != settings_.games.end() && game->second.*own ? *(game->second.*own) : all;
     }
     int Rotation() const { return InEffect(&GameOverrides::ds_rotation, settings_.ds_rotation); }
+    bool Widescreen() const { return InEffect(&GameOverrides::ds_widescreen, settings_.ds_widescreen); }
     void ApplyDsVideo();
     int& Scale() { return InEffect(&GameOverrides::scale, ShowingDs() ? settings_.ds_scale : ShowingGb() ? settings_.gb_scale : settings_.gba_scale); }
     DsLayout Layout() const {
@@ -504,6 +507,9 @@ private:
     uint64_t underruns_ = 0;    // times it did
     SDL_AudioStream* mic_stream_ = nullptr; // PC microphone, open while a DS game runs (not paused) and it is enabled
     bool mic_failed_ = false;          // opening it failed: not retried until the setting is toggled
+    SDL_Camera* webcam_ = nullptr;     // opt-in PC webcam for DSi Camera
+    bool webcam_failed_ = false;
+    std::vector<uint32_t> webcam_frame_;
     bool imgui_ready_ = false;
     bool settings_writable_ = true; // false after a failed load, so the unread file is not overwritten
     uint32_t texture_width_ = 240u;

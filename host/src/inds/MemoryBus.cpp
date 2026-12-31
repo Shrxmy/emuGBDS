@@ -746,7 +746,13 @@ uint32_t MemoryBus::Read(bool arm9, uint32_t address, uint32_t size, bool use_tc
             }
             return value;
         }
-        const uint32_t id_mask = accessory == core::Slot2Accessory::RumblePak ? 0xFFFDu : 0xFFFFu;
+        if (accessory == core::Slot2Accessory::GuitarGrip) {
+            const uint32_t halfwords = 0xF9FFF9FFu;
+            return (halfwords >> ((address & 1u) * 8u)) & (size == 1u ? 0xFFu : size == 2u ? 0xFFFFu : 0xFFFFFFFFu);
+        }
+        const uint32_t id_mask = accessory == core::Slot2Accessory::RumblePak ? 0xFFFDu
+            : accessory == core::Slot2Accessory::Paddle ? 0xFFFEu
+            : accessory == core::Slot2Accessory::MotionPak ? 0xFFFCu : 0xFFFFu;
         const uint32_t halfwords = ((address >> 1u) & id_mask) | ((((address + 2u) >> 1u) & id_mask) << 16u);
         return (halfwords >> ((address & 1u) * 8u)) & (size == 1u ? 0xFFu : size == 2u ? 0xFFFFu : 0xFFFFFFFFu);
     }
@@ -755,6 +761,26 @@ uint32_t MemoryBus::Read(bool arm9, uint32_t address, uint32_t size, bool use_tc
         // without the slot reads 00h; an empty slot reads FFh (GBATEK "GBA Slot").
         if (self.io_.Slot2Owner() != (arm9 ? 0 : 1)) {
             return 0u;
+        }
+        const auto accessory = slot2_accessory();
+        if (accessory == core::Slot2Accessory::GuitarGrip) {
+            // Active-low bits 3..6 = Blue, Yellow, Red, Green frets; other bits 1.
+            const uint8_t byte = static_cast<uint8_t>(~((guitar_frets_ & 0x0Fu) << 3u));
+            return byte * (size == 1u ? 1u : size == 2u ? 0x0101u : 0x01010101u);
+        }
+        if (accessory == core::Slot2Accessory::Paddle) {
+            const uint16_t val = static_cast<uint16_t>(paddle_pos_ & 0x0FFFu);
+            if (size == 1u) return (address & 1u) ? static_cast<uint8_t>(val >> 8u) : static_cast<uint8_t>(val);
+            return size == 2u ? val : (uint32_t(val) | (uint32_t(val) << 16u));
+        }
+        if (accessory == core::Slot2Accessory::MotionPak) {
+            const uint16_t ax = static_cast<uint16_t>(std::clamp(0x0800 + slot2_motion_x_ * 8, 0, 0x0FFF));
+            const uint16_t ay = static_cast<uint16_t>(std::clamp(0x0800 + slot2_motion_y_ * 8, 0, 0x0FFF));
+            const uint16_t az = 0x0A00u; // ~1g resting
+            const uint32_t off = address & 7u;
+            const uint16_t word = off < 2u ? ax : off < 4u ? ay : az;
+            if (size == 1u) return (off & 1u) ? static_cast<uint8_t>(word >> 8u) : static_cast<uint8_t>(word);
+            return size == 2u ? word : (uint32_t(word) | (uint32_t(ay) << 16u));
         }
         const uint8_t byte = (!Slot2CartridgeVisible() || slot2_rom_.empty()) ? 0xFFu : slot2_backup_.Read8(address & 0xFFFFu);
         return byte * (size == 1u ? 1u : size == 2u ? 0x0101u : 0x01010101u);
@@ -845,7 +871,7 @@ void MemoryBus::SyncState(core::StateStream& s) {
     if (s.version() >= core::StateStream::kSlot2AccessoryVersion) {
         s.Tag("SL2A");
         s.Value(slot2_accessory_);
-        s.Require(slot2_accessory_ >= core::Slot2Accessory::Auto && slot2_accessory_ <= core::Slot2Accessory::MemoryExpansion);
+        s.Require(slot2_accessory_ >= core::Slot2Accessory::Auto && slot2_accessory_ <= core::Slot2Accessory::MotionPak);
         s.Value(slot2_ram_unlocked_);
         s.Value(rumble_latch_);
         s.Value(rumble_frames_);
