@@ -173,6 +173,15 @@ bool App::KeepSaves() {
 }
 
 
+void App::ConfigureRewind() {
+    if (!settings_.rewind_enabled) {
+        rewind_.Clear();
+    } else {
+        rewind_.Configure(static_cast<size_t>(settings_.rewind_seconds) * 15u);
+    }
+}
+
+
 void App::EndSession() {
     if (!session_) {
         return;
@@ -180,6 +189,10 @@ void App::EndSession() {
     SaveSettings(); // while game_key_ still says whose playing time it was
     played_ = 0.0;
     pad_paused_ = false;
+    rewind_hold_ = false;
+    rewind_.Clear();
+    cheats_.clear();
+    show_cheats_ = false;
     session_.reset();
 }
 
@@ -349,6 +362,10 @@ void App::Boot(const runtime::BootConfig& config, const std::vector<std::string>
         settings_.AddRecentRom(stored.u8string()); // absolute, so the list works from any working folder
         settings_.last_directory = stored.parent_path().u8string();
     }
+    rewind_.Clear();
+    rewind_frame_tick_ = 0u;
+    ConfigureRewind();
+    LoadCheats();
     SaveSettings();
 }
 
@@ -362,6 +379,9 @@ void App::EnterGbaMode() {
     slots_stale_ = true;
     vault_stale_ = true;
     rewind_noted_ = false;
+    rewind_.Clear();
+    rewind_frame_tick_ = 0u;
+    LoadCheats();
     previous_mask_ = 0u; // the button that picked the game is not pressed in it
     RebuildBindings();
     frame_stats_skip_ = 60u;

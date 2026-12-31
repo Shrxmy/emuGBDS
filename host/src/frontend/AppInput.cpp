@@ -37,6 +37,7 @@ void App::HandleEvent(const SDL_Event& event) {
             stick_mask_ = 0u;
             mouse_down_ = false;
             fast_forward_hold_ = false;
+            rewind_hold_ = false;
             trigger_fast_forward_ = false;
             if (settings_.pause_on_focus_loss && session_ && !paused_) {
                 paused_ = true;
@@ -172,6 +173,9 @@ void App::HandleEvent(const SDL_Event& event) {
         if (event.key.scancode == hotkeys_[static_cast<size_t>(Hotkey::FastForward)].key) {
             fast_forward_hold_ = false;
         }
+        if (event.key.scancode == hotkeys_[static_cast<size_t>(Hotkey::Rewind)].key) {
+            rewind_hold_ = false;
+        }
         for (size_t i = 0; i < Settings::kButtonCount; ++i) {
             if (bindings_[i] == event.key.scancode) {
                 held_mask_ &= ~(1u << i);
@@ -301,6 +305,14 @@ void App::HandleHotkey(const SDL_KeyboardEvent& key) {
             fast_forward_toggle_ = !fast_forward_toggle_;
         } else {
             fast_forward_hold_ = true;
+        }
+        break;
+    case Hotkey::Rewind:
+        if (dialog_focus_) {
+            break;
+        }
+        if (settings_.rewind_enabled && session_) {
+            rewind_hold_ = true;
         }
         break;
     case Hotkey::Mute:

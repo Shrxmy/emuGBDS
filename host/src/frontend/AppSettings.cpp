@@ -107,6 +107,19 @@ void App::DrawGeneralPage() {
         SaveSettings();
     }
     ImGui::TextDisabled("Otherwise it runs fast while the key is held. The right trigger is always held.");
+    if (ImGui::Checkbox("Enable rewind", &settings_.rewind_enabled)) {
+        ConfigureRewind();
+        SaveSettings();
+    }
+    ImGui::BeginDisabled(!settings_.rewind_enabled);
+    ImGui::SetNextItemWidth(Px(220.0f));
+    ImGui::SliderInt("Rewind buffer", &settings_.rewind_seconds, 5, 60, "%d seconds", ImGuiSliderFlags_AlwaysClamp);
+    if (ImGui::IsItemDeactivatedAfterEdit()) {
+        ConfigureRewind();
+        SaveSettings();
+    }
+    ImGui::EndDisabled();
+    ImGui::TextDisabled("Hold the Rewind shortcut (default Backspace) to step backwards in time.");
     ImGui::SeparatorText("Debugging");
     if (ImGui::Checkbox("Show debug console", &settings_.show_console)) {
         if (!options_.hidden) {

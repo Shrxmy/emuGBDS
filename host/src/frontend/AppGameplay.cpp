@@ -52,6 +52,20 @@ void App::RunEmulation(Clock::time_point frame_begin) {
     session_->ds().SetHiddenLayers(1, hidden_layers_[2]);
     SendInput();
 
+    if (!step_ && rewind_hold_ && settings_.rewind_enabled) {
+        if (audio_stream_ != nullptr) {
+            SDL_ClearAudioStream(audio_stream_);
+            audio_gain_ = 0.0f;
+            audio_fed_ = false;
+        }
+        std::vector<uint8_t> snap;
+        if (core::IEmuCore* core = session_->kernel().active_core(); core != nullptr && rewind_.Pop(snap)) {
+            std::string error;
+            core->LoadState(snap, error);
+        }
+        return;
+    }
+
     const bool fast = !step_ && (FastForward());
     if (!fast) {
         TickOnce(!step_);
@@ -72,6 +86,7 @@ void App::RunEmulation(Clock::time_point frame_begin) {
 
 
 bool App::TickOnce(bool queue_audio) {
+    ApplyCheats();
     runtime::TickResult result{};
     std::string error;
     bool ticked = false;
@@ -94,6 +109,15 @@ bool App::TickOnce(bool queue_audio) {
     }
     ++executed_frames_;
     ++fps_frames_;
+    if (settings_.rewind_enabled && !rewind_hold_ && !options_.hidden && (++rewind_frame_tick_ % 4u) == 0u) {
+        if (core::IEmuCore* core = session_->kernel().active_core(); core != nullptr) {
+            std::vector<uint8_t> snap;
+            std::string snap_err;
+            if (core->SaveState(snap, snap_err)) {
+                rewind_.Push(std::move(snap));
+            }
+        }
+    }
     if (result.status == runtime::TickStatus::Transitioned) {
         became_gba_ = true; // the window's thread does the rest: CoverStalls ticks as well
         FadeOutAudio();

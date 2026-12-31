@@ -118,6 +118,7 @@ set(EMUGBDS_INHOUSE_GBA_SOURCES
 
 # Shared by both cores.
 set(EMUGBDS_CORE_COMMON_SOURCES
+    host/src/core/CheatEngine.cpp
     host/src/core/RomImage.cpp
     host/src/core/SaveFile.cpp
     host/src/core/SaveVault.cpp
@@ -172,6 +173,7 @@ set(EMUGBDS_WINDOW_SOURCES
     host/src/frontend/AppUi.cpp
     host/src/frontend/AppVault.cpp
     host/src/frontend/AppCarts.cpp
+    host/src/frontend/AppCheats.cpp
     host/src/frontend/AppDebug.cpp
     host/src/frontend/AppInfo.cpp
     host/src/frontend/FileBrowser.cpp

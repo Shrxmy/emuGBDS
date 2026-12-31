@@ -24,13 +24,14 @@ constexpr std::array<const char*, 4> kLayoutNames = {"vertical", "horizontal", "
 constexpr std::array<const char*, 4> kSlot2Names = {"auto", "none", "rumble", "ram"};
 constexpr std::array<const char*, 3> kVsyncNames = {"off", "on", "adaptive"};
 
-constexpr std::array<std::pair<const char*, bool Settings::*>, 17> kFlags = {{
+constexpr std::array<std::pair<const char*, bool Settings::*>, 18> kFlags = {{
     {"ds_swap", &Settings::ds_swap},
     {"ds_3d_texture_filter", &Settings::ds_3d_texture_filter},
     {"integer_scaling", &Settings::integer_scaling},
     {"color_correction", &Settings::color_correction},
     {"lcd_ghosting", &Settings::lcd_ghosting},
     {"fast_forward_toggles", &Settings::fast_forward_toggles},
+    {"rewind_enabled", &Settings::rewind_enabled},
     {"gba_via_ds_firmware", &Settings::gba_via_ds_firmware},
     {"dsi_sd_card", &Settings::dsi_sd_card},
     {"prefer_dsi_mode", &Settings::prefer_dsi_mode},
@@ -291,6 +292,8 @@ bool Settings::Load(const std::filesystem::path& path, std::string& error, bool*
             ReadLayout(value, ds_layout);
         } else if (key == "fast_forward_speed") {
             ReadNumber(value, 0, 16, fast_forward_speed);
+        } else if (key == "rewind_seconds") {
+            ReadNumber(value, 5, 60, rewind_seconds);
         } else if (key == "ds_gap") {
             ReadNumber(value, 0, kMaxDsGap, ds_gap);
         } else if (key == "vault_size") {
@@ -384,6 +387,7 @@ bool Settings::Save(const std::filesystem::path& path, std::string& error) const
            << "ds_layout=" << LayoutName(ds_layout) << "\n"
            << "ds_gap=" << ds_gap << "\n"
            << "fast_forward_speed=" << fast_forward_speed << "\n"
+           << "rewind_seconds=" << rewind_seconds << "\n"
            << "volume=" << volume << "\n"
            << "sunlight=" << sunlight << "\n"
            << "vault_size=" << vault_size << "\n"

@@ -45,6 +45,7 @@ void App::DrawUi() {
     DrawCartsWindow();
     DrawPropertiesWindow();
     DrawReportWindow();
+    DrawCheatsWindow();
     DrawDebugWindow();
     DrawMemoryWindow();
     DrawNotices();
@@ -224,6 +225,9 @@ void App::DrawMenuBar() {
         const std::string fast_key = std::string(HotkeyLabel(Hotkey::FastForward)) +
             (settings_.fast_forward_toggles || *HotkeyLabel(Hotkey::FastForward) == '\0' ? "" : " (hold)");
         ImGui::MenuItem("Fast-forward", fast_key.c_str(), &fast_forward_toggle_);
+        if (ImGui::MenuItem("Cheats...", nullptr, show_cheats_, running)) {
+            show_cheats_ = !show_cheats_;
+        }
         if (ImGui::MenuItem("Mute", HotkeyLabel(Hotkey::Mute), Muted())) {
             Muted() = !Muted();
             SaveSettings();

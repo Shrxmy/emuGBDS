@@ -23,10 +23,12 @@
 #include "VideoVulkan.h"
 #include "VideoSoftware.h"
 #include "WindowsShell.h"
+#include "emugbds/core/CheatEngine.h"
 #include "emugbds/core/SaveFile.h"
 #include "emugbds/core/SaveVault.h"
 #include "emugbds/frontend/FrameStats.h"
 #include "emugbds/frontend/LogFile.h"
+#include "emugbds/frontend/RewindBuffer.h"
 #include "emugbds/frontend/SaveSlots.h"
 #include "emugbds/frontend/Settings.h"
 #include "emugbds/frontend/Text.h"
@@ -420,6 +422,12 @@ private:
     void RefreshSlots();
     void AskAboutSlot(SlotAction action, int number);
     void DrawSlotPopup();
+    std::filesystem::path CheatFilePath() const;
+    void LoadCheats();
+    void SaveCheats();
+    void ApplyCheats();
+    void DrawCheatsWindow();
+    void ConfigureRewind();
     void DrawDebugWindow();
     void DrawMonitor();
     static std::string PowerText(SDL_PowerState state, int percent);
@@ -542,6 +550,13 @@ private:
     bool step_ = false;
     bool fast_forward_toggle_ = false;
     bool fast_forward_hold_ = false;
+    bool rewind_hold_ = false;
+    RewindBuffer rewind_;
+    uint32_t rewind_frame_tick_ = 0u;
+    bool show_cheats_ = false;
+    std::vector<core::CheatEntry> cheats_;
+    std::array<char, 128> cheat_name_{};
+    std::array<char, 4096> cheat_code_{};
     uint64_t executed_frames_ = 0;
 
     uint32_t held_mask_ = 0u;

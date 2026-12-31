@@ -28,7 +28,7 @@ enum class VideoFilter { Nearest, Bilinear, SharpBilinear, LcdGrid, SubpixelLcd,
 enum class VsyncMode { Off, On, Adaptive };
 
 // What the keyboard shortcuts do. "Fast-forward" is held or pressed, see Settings::fast_forward_toggles.
-enum class Hotkey { OpenRom, Settings, Restart, Pause, Step, FastForward, Mute, SaveState, LoadState, States, SwapScreens,
+enum class Hotkey { OpenRom, Settings, Restart, Pause, Step, FastForward, Rewind, Mute, SaveState, LoadState, States, SwapScreens,
     Fullscreen, ShowFps, Screenshot, Debug, Count };
 constexpr size_t kHotkeyCount = static_cast<size_t>(Hotkey::Count);
 struct HotkeyInfo {
@@ -43,6 +43,7 @@ constexpr std::array<HotkeyInfo, kHotkeyCount> kHotkeys = {{
     {"pause", "Pause", "P"},
     {"step", "Step one frame", "N"},
     {"fast_forward", "Fast-forward", "Tab"},
+    {"rewind", "Rewind", "Backspace"},
     {"mute", "Mute", "M"},
     {"save_state", "Save state (slot 1)", "F5"},
     {"load_state", "Load state (slot 1)", "F7"},
@@ -128,6 +129,8 @@ struct Settings {
     VsyncMode vsync = VsyncMode::Off;
     int fast_forward_speed = 4; // emulated frames per shown frame; 0 = unlimited
     bool fast_forward_toggles = false; // its key switches it on and off instead of being held
+    bool rewind_enabled = true; // record in-memory snapshots so holding Rewind steps backwards
+    int rewind_seconds = 15;    // 5..60 seconds of rewind history (capped at 128 MiB RAM)
     bool gba_via_ds_firmware = false;
     bool prefer_dsi_mode = false; // run .nds games in experimental Nintendo DSi mode when DSi files are available
     int sunlight = 0; // percent, on the solar sensor of the Boktai cartridges; dark, as the game first asks for it

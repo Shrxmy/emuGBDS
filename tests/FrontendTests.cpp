@@ -1,10 +1,12 @@
 #include "TestSupport.h"
 
 #include "emugbds/boot/BootPolicy.h"
+#include "emugbds/core/CheatEngine.h"
 #include "emugbds/core/HostPerformance.h"
 #include "emugbds/core/SaveVault.h"
 #include "emugbds/frontend/FrameStats.h"
 #include "emugbds/frontend/LogFile.h"
+#include "emugbds/frontend/RewindBuffer.h"
 #include "emugbds/frontend/Session.h"
 #include "emugbds/frontend/Text.h"
 #include "emugbds/frontend/UsageMonitor.h"
@@ -817,11 +819,100 @@ void TestGbSession(TestContext& t) {
     std::filesystem::remove_all(dir);
 }
 
+void TestRewindAndCheats(TestContext& t) {
+    // 1. Lossless XOR-RLE RewindBuffer
+    frontend::RewindBuffer rw;
+    rw.Configure(10u);
+    std::vector<uint8_t> s0(4096u, 0x11u);
+    std::vector<uint8_t> s1 = s0; s1[100] = 0x22u; s1[101] = 0x33u;
+    std::vector<uint8_t> s2 = s1; s2[2000] = 0x44u;
+    rw.Push(s0);
+    rw.Push(s1);
+    rw.Push(s2);
+    t.Expect(rw.count() == 2u && rw.memory_bytes() < s0.size() * 2u, "RewindBuffer compresses deltas far below raw state size");
+    std::vector<uint8_t> out;
+    t.Expect(rw.Pop(out) && out == s1, "first rewind pop restores s1 exactly");
+    t.Expect(rw.Pop(out) && out == s0, "second rewind pop restores s0 exactly");
+    t.Expect(!rw.Pop(out), "rewinding past oldest snapshot returns false");
+
+    // 2. CheatEngine: GB GameShark, GBA CodeBreaker, and DS Action Replay (0/1/2/5/B/C/D/E opcodes)
+    std::vector<uint8_t> ram(0x10000u, 0u);
+    auto make_mem = [&](uint32_t base) {
+        core::CheatMemory m{};
+        m.read8 = [&ram, base](uint32_t a) -> uint8_t { return (a >= base && a - base < ram.size()) ? ram[a - base] : 0u; };
+        m.read16 = [&ram, base](uint32_t a) -> uint16_t {
+            const uint8_t lo = (a >= base && a - base < ram.size()) ? ram[a - base] : 0u;
+            const uint8_t hi = (a + 1u >= base && a + 1u - base < ram.size()) ? ram[a + 1u - base] : 0u;
+            return static_cast<uint16_t>(lo | (uint16_t(hi) << 8u));
+        };
+        m.read32 = [&ram, base](uint32_t a) -> uint32_t {
+            uint32_t v = 0u;
+            for (uint32_t i = 0u; i < 4u; ++i) {
+                if (a + i >= base && a + i - base < ram.size()) v |= uint32_t(ram[a + i - base]) << (i * 8u);
+            }
+            return v;
+        };
+        m.write8 = [&ram, base](uint32_t a, uint8_t v) { if (a >= base && a - base < ram.size()) ram[a - base] = v; };
+        m.write16 = [&ram, base](uint32_t a, uint16_t v) {
+            if (a >= base && a - base < ram.size()) ram[a - base] = static_cast<uint8_t>(v);
+            if (a + 1u >= base && a + 1u - base < ram.size()) ram[a + 1u - base] = static_cast<uint8_t>(v >> 8u);
+        };
+        m.write32 = [&ram, base](uint32_t a, uint32_t v) {
+            for (uint32_t i = 0u; i < 4u; ++i) {
+                if (a + i >= base && a + i - base < ram.size()) ram[a + i - base] = static_cast<uint8_t>(v >> (i * 8u));
+            }
+        };
+        return m;
+    };
+
+    // GB GameShark: 01 63 34 C0 -> write 0x63 to 0xC034
+    auto gb_mem = make_mem(0xC000u);
+    core::CheatEngine::Apply(core::EmuMode::GB, {{"HP", "016334C0", true}}, gb_mem);
+    t.Expect(gb_mem.read8(0xC034u) == 0x63u, "GB GameShark writes byte to little-endian WRAM address");
+
+    // GBA conditional + 16-bit write
+    std::fill(ram.begin(), ram.end(), 0u);
+    auto gba_mem = make_mem(0x02000000u);
+    gba_mem.write16(0x02000010u, 0x0005u);
+    core::CheatEngine::Apply(core::EmuMode::GBA, {{"Cond", "D0000010 0005\n82000020 03E7", true}}, gba_mem);
+    t.Expect(gba_mem.read16(0x02000020u) == 999u, "GBA conditional 16-bit cheat applies when match holds");
+
+    // DS Action Replay: 32-bit write, 32-bit equal conditional, pointer deref (B), loop (C/D1), E-patch block
+    std::fill(ram.begin(), ram.end(), 0u);
+    auto ds_mem = make_mem(0x02000000u);
+    ds_mem.write32(0x02000100u, 0x02000200u);
+    const std::string ar_code =
+        "02000040 12345678\n"
+        "52000040 12345678\n"
+        "B2000100 00000000\n"
+        "10000004 0000BEEF\n"
+        "D2000000 00000000\n"
+        "E2000300 00000006\n"
+        "AABBCCDD 0000EEFF\n";
+    core::CheatEngine::Apply(core::EmuMode::DS, {{"ARDS", ar_code, true}}, ds_mem);
+    t.Expect(ds_mem.read32(0x02000040u) == 0x12345678u &&
+        ds_mem.read16(0x02000204u) == 0xBEEFu &&
+        ds_mem.read8(0x02000300u) == 0xDDu && ds_mem.read8(0x02000305u) == 0xEEu,
+        "DS Action Replay executes 0/5/B/1/D2/E opcodes cleanly");
+
+    // .cht file persistence
+    const auto dir = FreshFolder("cheats-test");
+    std::string error;
+    std::vector<core::CheatEntry> saved = {{"Widescreen", "E2000300 00000004\n11223344 00000000", true}, {"Disabled", "02000000 00000001", false}};
+    std::vector<core::CheatEntry> loaded;
+    t.Expect(core::CheatEngine::SaveFile(dir / "game.cht", saved, error) &&
+        core::CheatEngine::LoadFile(dir / "game.cht", loaded, error) &&
+        loaded.size() == 2u && loaded[0].name == "Widescreen" && loaded[0].enabled && !loaded[1].enabled,
+        "cheat files save and load cleanly");
+    std::filesystem::remove_all(dir);
+}
+
 } // namespace
 
 std::vector<NamedTest> FrontendTests() {
     return {
         {"gb_session", &TestGbSession},
+        {"rewind_and_cheats", &TestRewindAndCheats},
         {"frontend_settings", &TestFrontendSettings},
         {"save_slots", &TestSaveSlots},
         {"save_ownership", &TestSaveOwnership},
