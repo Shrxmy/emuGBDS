@@ -39,7 +39,10 @@ void App::DrawSettingsWindow() {
         if (game_key_.empty() && settings_page_ == Page::Game) {
             settings_page_ = Page::General;
         }
-        ImGui::BeginChild("##pages", ImVec2(Px(140.0f), 0.0f));
+        ImGui::BeginChild("##pages", ImVec2(Px(144.0f), 0.0f));
+        ImGui::PushStyleVar(ImGuiStyleVar_ButtonTextAlign, ImVec2(0.0f, 0.5f));
+        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(Px(10.0f), Px(5.0f)));
+        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(Px(8.0f), Px(4.0f)));
         for (const auto& [page, name] : kPages) {
             if (page == Page::Game) {
                 ImGui::Spacing();
@@ -47,15 +50,22 @@ void App::DrawSettingsWindow() {
                 ImGui::Spacing();
                 ImGui::BeginDisabled(game_key_.empty());
             }
-            if (ImGui::Selectable(name, settings_page_ == page, 0, ImVec2(0.0f, Px(24.0f)))) {
+            const bool active = settings_page_ == page;
+            const ImGuiStyle& st = ImGui::GetStyle();
+            ImGui::PushStyleColor(ImGuiCol_Button, active ? st.Colors[ImGuiCol_Header] : ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
+            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, active ? st.Colors[ImGuiCol_Header] : st.Colors[ImGuiCol_HeaderHovered]);
+            ImGui::PushStyleColor(ImGuiCol_ButtonActive, st.Colors[ImGuiCol_HeaderActive]);
+            if (ImGui::Button(name, ImVec2(-1.0f, Px(28.0f)))) {
                 settings_page_ = page;
                 bios_stale_ = true;
                 StopCapturing();
             }
+            ImGui::PopStyleColor(3);
             if (page == Page::Game) {
                 ImGui::EndDisabled();
             }
         }
+        ImGui::PopStyleVar(3);
         ImGui::EndChild();
         ImGui::SameLine();
         ImGui::PushStyleColor(ImGuiCol_ChildBg, Rgb(light_ ? 0xFFFFFFu : 0x1E2024u));

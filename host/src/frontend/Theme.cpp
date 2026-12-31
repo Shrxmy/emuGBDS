@@ -48,6 +48,7 @@ void ApplyTheme(bool light, float scale) {
     style.TabRounding = 5.0f;
     style.SeparatorTextBorderSize = 1.0f;
     style.SeparatorTextPadding = ImVec2(14.0f, 4.0f);
+    style.SelectableTextAlign = ImVec2(0.0f, 0.5f);
     light ? ImGui::StyleColorsLight(&style) : ImGui::StyleColorsDark(&style);
 
     const uint32_t accent = light ? 0x6A50C4u : 0x9C86EAu; // the violet of the crystal
