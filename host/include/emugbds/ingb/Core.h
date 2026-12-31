@@ -28,6 +28,7 @@ public:
     Picture picture() const noexcept;
     void SetButtons(uint8_t pressed) noexcept { bus_.SetButtons(pressed); }
     bool FlushSave(std::string& error) { return bus_.cartridge().Flush(error); }
+    bool rumble_active() const noexcept { return bus_.rumble_active(); }
     void DetachSaveFile() noexcept { bus_.cartridge().DetachFile(); }
     std::vector<uint8_t> SaveState();
     bool SaveState(std::vector<uint8_t>& bytes, std::string& error);

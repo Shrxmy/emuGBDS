@@ -6,6 +6,7 @@
 #include "emugbds/ingba/Backup.h"
 #include "emugbds/ingba/CartRtc.h"
 #include "emugbds/ingba/MotionSensors.h"
+#include "emugbds/ingba/Serial.h"
 #include "emugbds/ingba/SolarSensor.h"
 
 #include <algorithm>
@@ -153,6 +154,11 @@ public:
         gyro_.set_turn(x);
         tilt_.set_tilt(x, y);
     }
+    // The motor of WarioWare: Twisted! and Drill Dozer, on GPIO bit 3. On solar cartridges that pin is the sensor's.
+    // shortcut: the pin as it is now, so a pulse within one frame can be missed; keep it for a frame if a game needs that.
+    bool rumble_active() const noexcept { return !HasSolarSensor() && (gpio_data_ & gpio_direction_ & 8u) != 0u; }
+    // The other consoles on the cable, or null for nothing plugged in. `link` has to outlive its use here.
+    void SetMultiplayerLink(MultiplayerLink* link);
     CartRtc& rtc() noexcept { return rtc_; }
     const Apu& apu() const noexcept { return apu_; }
 
@@ -192,6 +198,13 @@ private:
     void WriteSerial(uint32_t address, uint16_t value) noexcept;
     void FinishSerial() noexcept;
     void SyncSerial(core::StateStream& s);
+    bool InMultiplayer() const noexcept;
+    void UpdateMultiplayer() noexcept;
+    void BeginMultiplayer(uint8_t players, uint32_t cycles) noexcept;
+    void FinishMultiplayer() noexcept;
+    void ScheduleMultiplayer() noexcept;
+    void StepMultiplayer();
+    void ExchangeMultiplayer();
     static constexpr uint64_t kNever = ~uint64_t{0};
     // Called by every access whose moment matters: lets the time pass that the CPU has spent since its last one.
     void CatchUp() const;
@@ -297,6 +310,7 @@ private:
     uint64_t timer_event_ = kNever;
     uint64_t dma_event_ = kNever;
     uint64_t serial_event_ = kNever; // the end of a transfer
+    uint64_t multiplayer_event_ = kNever;
     std::array<uint64_t, 4u> interrupt_changes_{kNever, kNever, kNever, kNever}; // when interrupt_line_ will flip
     bool attention_ = true;
     bool interrupt_requested_ = false; // IME and an enabled flag, now
@@ -330,6 +344,7 @@ private:
     };
     mutable ObjectSchedule object_schedule_{};
     std::vector<uint8_t> bios_file_;
+    MultiplayerPort multiplayer_{};
 };
 
 } // namespace emugbds::ingba

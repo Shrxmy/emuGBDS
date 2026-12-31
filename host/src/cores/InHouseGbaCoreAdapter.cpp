@@ -1,11 +1,74 @@
 #include "emugbds/cores/InHouseGbaCoreAdapter.h"
 
+#include "emugbds/inds/UdpWifiLink.h"
+
+#include <algorithm>
 #include <iostream>
 
 namespace emugbds::cores {
+namespace {
+
+// The Multi-Player cable between two to four windows: the DS's local wireless, on ports of its own. A packet is kind, sender,
+// sequence, value (16 bits each) and cycles (32), little-endian.
+class CableLink final : public ingba::MultiplayerLink {
+public:
+    static constexpr uint16_t kFirstPort = inds::UdpWifiLink::kFirstPort + 2u * inds::UdpWifiLink::kPorts; // after the GB's
+    CableLink() {
+        if (!link_.open()) {
+            std::cerr << "[ingba] link cable off: " << link_.error() << "\n";
+        }
+    }
+
+    ingba::MultiplayerSeat Exchange(const std::vector<ingba::MultiplayerPacket>& sent,
+                                    std::vector<ingba::MultiplayerPacket>& received) override {
+        received.clear();
+        std::vector<inds::WifiPacket> out;
+        for (const auto& p : sent) {
+            const auto byte = [](uint32_t value, uint32_t index) { return static_cast<uint8_t>(value >> (index * 8u)); };
+            out.push_back({});
+            out.back().frame = {static_cast<uint8_t>(p.start ? 1u : 0u), link_.slot(), byte(p.sequence, 0u), byte(p.sequence, 1u),
+                byte(p.value, 0u), byte(p.value, 1u), byte(p.cycles, 0u), byte(p.cycles, 1u), byte(p.cycles, 2u), byte(p.cycles, 3u)};
+        }
+        std::vector<inds::WifiPacket> in;
+        std::vector<inds::MacAddress> peers;
+        link_.Exchange({'G', 'B', 'A', 0u, 0u, link_.slot()}, out, in, peers);
+        // The first window with its cable in use is the parent, and the others follow in their order.
+        std::vector<uint8_t> slots{link_.slot()};
+        for (const auto& mac : peers) {
+            if (mac[5] < kWindows && std::find(slots.begin(), slots.end(), mac[5]) == slots.end()) { // from another process too
+                slots.push_back(mac[5]);
+            }
+        }
+        std::sort(slots.begin(), slots.end());
+        const auto player = [&slots](uint8_t slot) {
+            return static_cast<uint8_t>(std::find(slots.begin(), slots.end(), slot) - slots.begin());
+        };
+        for (const auto& packet : in) {
+            const auto& f = packet.frame; // from another process
+            if (f.size() == 10u && f[0] < 2u && player(f[1]) < slots.size()) {
+                received.push_back({f[0] == 1u, player(f[1]), static_cast<uint16_t>(f[2] | (f[3] << 8u)),
+                    static_cast<uint16_t>(f[4] | (f[5] << 8u)),
+                    f[6] | (uint32_t{f[7]} << 8u) | (uint32_t{f[8]} << 16u) | (uint32_t{f[9]} << 24u)});
+            }
+        }
+        return {player(link_.slot()), static_cast<uint8_t>(slots.size())};
+    }
+    void Leave() override { link_.Leave(); }
+
+private:
+    static constexpr uint32_t kWindows = 4u;
+    inds::UdpWifiLink link_{kFirstPort, kWindows};
+};
+
+} // namespace
 
 core::EmuMode InHouseGbaCoreAdapter::mode() const noexcept {
     return core::EmuMode::GBA;
+}
+
+bool InHouseGbaCoreAdapter::Configure(const core::BootRequest& request, std::string&) {
+    link_cable_ = request.local_wireless;
+    return true;
 }
 
 bool InHouseGbaCoreAdapter::Initialize(std::string& error) {
@@ -38,6 +101,10 @@ bool InHouseGbaCoreAdapter::LoadPrimaryRom(const std::filesystem::path& rom_path
     if (save_in_memory_) {
         core_->DetachSave();
     }
+    if (link_cable_ && !cable_) {
+        cable_ = std::make_unique<CableLink>();
+    }
+    core_->SetLink(link_cable_ ? cable_.get() : nullptr);
     loaded_ = true;
     return true;
 }
@@ -77,6 +144,10 @@ void InHouseGbaCoreAdapter::Shutdown() noexcept {
     if (initialized_ && !core_->FlushSave(error)) {
         std::cerr << "[ingba] " << error << "\n";
     }
+    if (core_) {
+        core_->SetLink(nullptr);
+    }
+    cable_.reset();
     core_.reset(); // frees the ROM image and the console's memory
     initialized_ = false;
     loaded_ = false;

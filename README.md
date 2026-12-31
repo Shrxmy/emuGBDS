@@ -97,7 +97,7 @@ Same-name collision check: if `Game.nds` and `Game.gba` (or `.gb`/`.gbc`) sit in
 
 Open two windows with separately named ROM copies (like `Game.nds` and `Game 2.nds`) so each player gets their own save. Start both normally and use the in-game wireless menus. Tested with PictoChat and Pokemon Black battles and trades; online play and multi-PC wireless aren't supported.
 
-Game Boy and Game Boy Color games use a link cable between two windows the same way. Switch both on or off in **Settings → General**.
+Game Boy and Game Boy Color games use a link cable between two windows the same way, and Game Boy Advance games between two to four. On the GBA each player needs the game (no single-cartridge play), and the window opened first is player 1. One switch in **Settings → General** turns all of this on or off.
 
 [See a Pokemon Black wireless session](docs/images/ds-local-wireless-pokemon-black.png)
 

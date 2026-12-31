@@ -2,6 +2,10 @@
 
 #include "emugbds/core/ConsoleClock.h"
 
+#include <atomic>
+#include <chrono>
+#include <thread>
+
 namespace emugbds::tests {
 namespace {
 
@@ -677,6 +681,30 @@ void TestIngbaMotionSensors(TestContext& t) {
     yoshi.Write8(0x0E008100u, 0xAAu);
     t.Expect(yoshi.Read8(0x0E008200u) == 0x02u, "only both writes start one");
 
+    // The motor is on bit 3 of the same port, and neither chip notices the other.
+    twisted.set_motion(100, 0);
+    twisted.Write16(0x080000C4u, 8u);
+    t.Expect(twisted.rumble_active(), "bit 3 starts the motor");
+    twisted.Write16(0x080000C6u, 3u);
+    t.Expect(!twisted.rumble_active(), "but not as an input");
+    twisted.Write16(0x080000C6u, 0x0Bu);
+    twisted.Write16(0x080000C4u, 0x0Bu);
+    twisted.Write16(0x080000C4u, 0x0Au);
+    uint32_t reading = 0u;
+    for (int i = 0; i < 16; ++i) {
+        reading = reading * 2u + ((twisted.Read16(0x080000C4u) >> 2u) & 1u);
+        twisted.Write16(0x080000C4u, 8u);
+        twisted.Write16(0x080000C4u, 0x0Au);
+    }
+    t.Expect(reading == 0x9E3u && twisted.rumble_active(), "the gyro is read while the motor runs");
+    twisted.Write16(0x080000C4u, 2u);
+    t.Expect(!twisted.rumble_active(), "clearing the bit stops it");
+    emugbds::ingba::MemoryBus sunny;
+    load(sunny, 'U');
+    sunny.Write16(0x080000C6u, 0x0Fu);
+    sunny.Write16(0x080000C4u, 8u);
+    t.Expect(!sunny.rumble_active(), "on a solar cartridge that pin is the sensor's");
+
     emugbds::ingba::MemoryBus plain;
     load(plain, 'A');
     plain.set_motion(100, 100);
@@ -897,6 +925,213 @@ void TestIngbaSerialPort(TestContext& t) {
     bus.Elapse(280896u);
     t.Expect((bus.Read16(0x04000128u) & 0x80u) != 0u && (bus.Read16(0x04000202u) & 0x80u) == 0u, "one that waits for the other console's clock waits");
 }
+
+// Up to four consoles on one Multi-Player cable, in one thread.
+struct MultiplayerHub {
+    struct End final : emugbds::ingba::MultiplayerLink {
+        MultiplayerHub* hub = nullptr;
+        std::vector<emugbds::ingba::MultiplayerPacket> inbox;
+        bool here = false;
+        emugbds::ingba::MultiplayerSeat Exchange(const std::vector<emugbds::ingba::MultiplayerPacket>& sent,
+                                                 std::vector<emugbds::ingba::MultiplayerPacket>& received) override {
+            here = true;
+            received = std::exchange(inbox, {});
+            emugbds::ingba::MultiplayerSeat seat{0u, 0u};
+            for (End& end : hub->ends) {
+                if (&end == this) {
+                    seat.id = seat.count;
+                } else if (end.here) {
+                    end.inbox.insert(end.inbox.end(), sent.begin(), sent.end());
+                }
+                seat.count = static_cast<uint8_t>(seat.count + (end.here ? 1u : 0u));
+            }
+            return seat;
+        }
+        void Leave() override {
+            here = false;
+            inbox.clear();
+        }
+    };
+    std::array<End, 4u> ends;
+    MultiplayerHub() {
+        for (End& end : ends) {
+            end.hub = this;
+        }
+    }
+};
+
+void TestIngbaMultiplayer(TestContext& t) {
+    constexpr uint32_t kMulti = 0x04000120u, kSioCnt = 0x04000128u, kSend = 0x0400012Au, kRcnt = 0x04000134u, kIf = 0x04000202u;
+    MultiplayerHub hub;
+    std::array<std::unique_ptr<emugbds::ingba::Core>, 4u> gba;
+    std::array<emugbds::ingba::MemoryBus*, 4u> bus{};
+    for (size_t i = 0u; i < gba.size(); ++i) {
+        gba[i] = RunGbaProgram(t, "multiplayer", BuildProgramGbaRom({EncodeBranchRelativeWords(-2)}));
+        bus[i] = const_cast<emugbds::ingba::MemoryBus*>(&gba[i]->bus());
+        bus[i]->Write16(kRcnt, 0u);
+    }
+    const auto run = [&](uint32_t cycles) {
+        for (; cycles != 0u; cycles -= 64u) {
+            for (auto* b : bus) {
+                b->Elapse(64u);
+            }
+        }
+    };
+    const auto multi = [&](size_t i) { return bus[i]->Read32(kMulti) | (uint64_t{bus[i]->Read32(kMulti + 4u)} << 32u); };
+    const auto busy = [&](size_t i) { return (bus[i]->Read16(kSioCnt) & 0x80u) != 0u; };
+    const auto irq = [&](size_t i) { return (bus[i]->Read16(kIf) & 0x80u) != 0u; };
+    const auto start = [&](uint16_t siocnt, std::initializer_list<uint16_t> words) {
+        size_t i = 0u;
+        for (const uint16_t word : words) {
+            bus[i]->Write16(kSend, word);
+            bus[i++]->Write16(kIf, 0xFFFFu);
+        }
+        bus[0]->Write16(kSioCnt, static_cast<uint16_t>(siocnt | 0x80u));
+    };
+
+    // A cable with nobody at the other end is no cable.
+    gba[0]->SetLink(&hub.ends[0]);
+    bus[0]->Write16(kSioCnt, 0x6003u);
+    run(8192u);
+    t.Expect(bus[0]->Read16(kSioCnt) == 0x600Fu && bus[0]->Read16(kRcnt) == 0x000Fu, "alone: the registers of an empty port");
+    start(0x6003u, {0x1111u});
+    run(280896u);
+    t.Expect(busy(0u) && !irq(0u), "alone: a transfer never ends");
+    bus[0]->Write16(kSioCnt, 0x6003u);
+
+    gba[1]->SetLink(&hub.ends[1]);
+    run(8192u);
+    t.Expect(bus[0]->Read16(kSioCnt) == 0x600Fu, "a console in another mode is not there");
+    bus[1]->Write16(kSioCnt, 0x6003u);
+    run(8192u);
+    t.Expect(bus[0]->Read16(kSioCnt) == 0x600Bu && bus[1]->Read16(kSioCnt) == 0x601Fu, "the parent is player 0, the child player 1, and both are ready");
+    t.Expect(bus[0]->Read16(kRcnt) == 0x000Bu && bus[1]->Read16(kRcnt) == 0x000Fu, "RCNT shows SI too");
+
+    start(0x6003u, {0xA5A5u, 0x3C3Cu});
+    t.Expect(busy(0u) && multi(0u) == ~uint64_t{0}, "the received words are FFFFh while it runs");
+    run(4096u);
+    t.Expect(busy(0u) && busy(1u) && !irq(0u) && !irq(1u), "both consoles are busy");
+    run(4096u);
+    t.Expect(multi(0u) == 0xFFFFFFFF3C3CA5A5ull && multi(1u) == multi(0u), "both get both words, and FFFFh for the empty seats");
+    t.Expect(!busy(0u) && !busy(1u) && irq(0u) && irq(1u), "both get the interrupt");
+
+    bus[1]->Write16(kSioCnt, 0x2003u);
+    start(0x2003u, {1u, 2u});
+    run(8192u);
+    t.Expect(multi(1u) == 0xFFFFFFFF00020001ull && !irq(0u) && !irq(1u), "SIOCNT bit 14 is what asks for the interrupt");
+    bus[1]->Write16(kSioCnt, 0x6083u);
+    run(8192u);
+    t.Expect(!busy(1u) && !busy(0u) && !irq(0u), "a child cannot start");
+
+    // One after the other, as fast as the game sees the last one end; the child has its next word ready a little later.
+    bool all = true;
+    bus[1]->Write16(kSend, 0x8000u);
+    for (uint32_t i = 0u; i < 256u; ++i) {
+        bus[0]->Write16(kSend, static_cast<uint16_t>(i));
+        bus[0]->Write16(kSioCnt, 0x6083u);
+        bus[1]->Write16(kIf, 0xFFFFu);
+        bool answered = false;
+        for (uint32_t wait = 0u; wait < 1024u && (busy(0u) || !answered); ++wait) {
+            run(64u);
+            if (!answered && irq(1u)) {
+                answered = true;
+                all = all && multi(1u) == (0xFFFFFFFF80000000ull | (i << 16u) | i);
+                bus[1]->Write16(kSend, static_cast<uint16_t>(0x8001u + i));
+            }
+        }
+        all = all && answered && !busy(0u) && multi(0u) == (0xFFFFFFFF80000000ull | (i << 16u) | i);
+    }
+    t.Expect(all, "256 transfers in a row lose and repeat nothing");
+
+    // A state from the middle: the parent sends its word again.
+    start(0x6003u, {0x1234u, 0x5678u});
+    run(1024u);
+    std::vector<uint8_t> state;
+    std::string error;
+    t.Expect(gba[0]->SaveState(state, error) && gba[0]->LoadState(state, error), "a state during a transfer: " + error);
+    run(65536u);
+    t.Expect(!busy(0u) && !busy(1u) && multi(0u) == 0xFFFFFFFF56781234ull && multi(1u) == multi(0u), "goes on with it");
+
+    for (size_t i = 2u; i < 4u; ++i) {
+        gba[i]->SetLink(&hub.ends[i]);
+        bus[i]->Write16(kSioCnt, 0x6003u);
+    }
+    run(8192u);
+    t.Expect(bus[2]->Read16(kSioCnt) == 0x602Fu && bus[3]->Read16(kSioCnt) == 0x603Fu, "players 2 and 3");
+    start(0x6003u, {0x000Au, 0x000Bu, 0x000Cu, 0x000Du});
+    run(16384u);
+    t.Expect(multi(0u) == 0x000D000C000B000Aull && multi(1u) == multi(0u) && multi(2u) == multi(0u) && multi(3u) == multi(0u) &&
+        irq(0u) && irq(1u) && irq(2u) && irq(3u), "four consoles share four words");
+
+    start(0x6000u, {1u, 2u, 3u, 4u});
+    run(8192u);
+    for (size_t i = 1u; i < 4u; ++i) {
+        gba[i]->SetLink(nullptr);
+    }
+    run(8192u);
+    t.Expect(!busy(0u) && irq(0u) && bus[0]->Read16(kSioCnt) == 0x600Cu, "pulling the cable ends the transfer");
+    bus[1]->Write16(kSioCnt, 0x6083u);
+    run(65536u);
+    t.Expect(bus[1]->Read16(kSioCnt) == 0x608Fu, "without a cable all is as before");
+    gba[0]->SetLink(nullptr); // the hub goes first
+}
+
+#ifdef _WIN32
+// Two windows: both adapters on their own thread, joined by the real sockets.
+void TestIngbaMultiplayerWindows(TestContext& t) {
+    // The parent counts up whenever the child has answered with the complement of its word. Both keep their progress at 2000000h.
+    const std::vector<uint8_t> rom = BuildProgramGbaRom({
+        0xE3A00301u, 0xE2800E12u,              // r0 = 4000120h
+        0xE28060E2u, 0xE3A07402u,              // r6 = 4000202h (IF), r7 = 2000000h
+        0xE3A01000u, 0xE1C011B4u,              // RCNT = 0
+        0xE3A01A06u, 0xE2811003u, 0xE281A080u, // r1 = 6003h, r10 = 6083h
+        0xE3A04001u, 0xE3A08080u,              // r4 = 1, r8 = 80h
+        0xE3E09000u, 0xE1A09829u,              // r9 = FFFFh
+        0xE1C010B8u,                           // SIOCNT = r1
+        0xE1D010B8u, 0xE201203Cu, 0xE352000Cu, 0x0AFFFFFBu, // until SIOCNT shows another console
+        0xE3110004u, 0x1A00000Bu,              // SI high: go to the child
+        0xE1C040BAu, 0xE1C680B0u, 0xE1C0A0B8u, // parent: SIOMLT_SEND = r4, clear IF, start
+        0xE1D610B0u, 0xE3110080u, 0x0AFFFFFCu, // until the interrupt
+        0xE1D020B2u, 0xE0825004u, 0xE1550009u, 0x02844001u, // if SIOMULTI1 + r4 == FFFFh, ++r4
+        0xE5874000u, 0xEAFFFFF3u,              // keep it, and again
+        0xE1D610B0u, 0xE3110080u, 0x0AFFFFFCu, 0xE1C680B0u, // child: until the interrupt, clear IF
+        0xE1D020B0u, 0xE0293002u, 0xE1C030BAu, // SIOMLT_SEND = ~SIOMULTI0
+        0xE5872000u, 0xE5905004u, 0xE5875004u, 0xEAFFFFF4u}); // keep it and SIOMULTI2-3, and again
+    const auto dir = MakeTempRoot() / "ingba-multiplayer";
+    WriteFile(dir / "a.gba", rom);
+    WriteFile(dir / "b.gba", rom);
+    std::array<bool, 2u> booted{};
+    std::array<std::atomic<bool>, 2u> done{};
+    std::array<uint32_t, 2u> siocnt{}, words{}, empty_seats{};
+    const auto window = [&](size_t i) {
+        emugbds::cores::InHouseGbaCoreAdapter gba;
+        emugbds::core::BootRequest request;
+        request.local_wireless = true;
+        std::string error;
+        booted[i] = gba.Configure(request, error) && gba.LoadPrimaryRom(dir / (i == 0u ? "a.gba" : "b.gba"), error);
+        const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+        while (booted[i] && !(done[0] && done[1]) && std::chrono::steady_clock::now() < end && gba.RunFrame(error)) {
+            const auto& bus = gba.core().bus();
+            words[i] = bus.Read32(0x02000000u);
+            if (!done[i] && words[i] >= 1000u && words[i] < 0xFFFFu) {
+                siocnt[i] = bus.Read16(0x04000128u) & 0x7F7Fu; // without the busy bit
+                empty_seats[i] = bus.Read32(0x02000004u);
+                done[i] = true;
+            }
+        }
+    };
+    std::thread other(window, 1u);
+    window(0u);
+    other.join();
+    const size_t parent = (siocnt[0] & 0x30u) == 0u ? 0u : 1u; // the window that got the first port
+    t.Expect(booted[0] && booted[1] && done[0] && done[1], "two windows swap words over the loopback link: " +
+        std::to_string(words[0]) + " and " + std::to_string(words[1]));
+    t.Expect(siocnt[parent] == 0x600Bu && siocnt[1u - parent] == 0x601Fu, "they get two seats: " +
+        std::to_string(siocnt[0]) + " and " + std::to_string(siocnt[1]));
+    t.Expect(empty_seats[1u - parent] == 0xFFFFFFFFu, "and the other two seats are empty");
+    std::filesystem::remove_all(dir);
+}
+#endif
 
 void TestIngbaApuFifoMixing(TestContext& t) {
     emugbds::ingba::Apu apu;
@@ -1298,6 +1533,10 @@ std::vector<NamedTest> GbaTests() {
         {"ingba_irq_wakes_halt", &TestIngbaIrqWakesHalt},
         {"ingba_halt_wakes_with_masked_irq", &TestIngbaHaltWakesWithMaskedIrq},
         {"ingba_serial_port", &TestIngbaSerialPort},
+        {"ingba_multiplayer", &TestIngbaMultiplayer},
+#ifdef _WIN32
+        {"ingba_multiplayer_windows", &TestIngbaMultiplayerWindows},
+#endif
         {"ingba_apu_fifo_mixing", &TestIngbaApuFifoMixing},
         {"ingba_apu_psg", &TestIngbaApuPsg},
         {"ingba_sound_dma_refills_fifo", &TestIngbaSoundDmaRefillsFifo},

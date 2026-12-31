@@ -16,8 +16,9 @@ browser's own rules and the
 ## Local wireless and link cable
 
 DS wireless connects emulator windows on the same PC. While a DS game runs, emuGBDS listens on one UDP port from 7064
-to 7071, and while a Game Boy game runs on one from 7072 to 7079 for the link cable, on this PC's loopback address
-(127.0.0.1) only. Other devices cannot reach it, but other programs on your PC could. Turn both off in **Settings → General**.
+to 7071. For the link cable it listens on one from 7072 to 7079 while a Game Boy game runs, and on one from 7080 to 7083
+while a Game Boy Advance game runs. All of them are on this PC's loopback address (127.0.0.1) only. Other devices cannot reach
+them, but other programs on your PC could. One switch in **Settings → General** turns all of it off.
 
 ## Microphone
 

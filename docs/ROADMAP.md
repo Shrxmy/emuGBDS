@@ -13,7 +13,7 @@ Finish 0.6.0 stabilization before starting the next core.
 - Integrated `.gb` and `.gbc` into the unified frontend, CLI, Save Vault, and four-way same-name save collision checks,
   alongside a hidden-by-default console setting and native Windows Explorer file dialogs.
 - Still open for follow-up polish: full Blargg / Acid2 conformance sweeps.
-- Added for 0.8.0: Super Game Boy palettes and borders, and the link cable between two windows on one PC.
+- Added for 0.8.0: Super Game Boy palettes and borders, and the link cable between two windows on one PC (two to four for the GBA's Multi-Player mode).
 
 ### 0.7.0 — Nintendo DSi
 
@@ -62,7 +62,8 @@ Still missing or simplified:
   also comes three one-cycle instructions later after HALT than the first, so H-Blanks 1232 cycles apart read as 4D3h, as they
   do here, and not 4D0h. They must be from another build of it. The multi-player transfers count as skipped there: they need a
   second console.
-- The serial port answers as with nothing plugged in. There is no link cable, and UART mode sends nothing.
+- The link cable carries Multi-Player mode only, checked with test programs and not yet with a game. In the other modes the serial port
+  answers as with nothing plugged in, and UART mode sends nothing.
 - Without a BIOS file, CpuSet and CpuFastSet run as ARM code of our own in the built-in BIOS, and unpacking moves the data at
   once and then waits as long as a BIOS does (it does not wait for the picture when it unpacks to VRAM). Div, DivArm, Sqrt, ArcTan,
   ArcTan2, CpuSet, CpuFastSet, Halt and IntrWait take as long to the cycle as with a BIOS file, in 1,100 calls compared.

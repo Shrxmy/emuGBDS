@@ -56,7 +56,7 @@ struct BootRequest {
     bool dsi_mode = false;
     // Direct-boot the DSi Launcher executable from TWLN NAND.
     bool dsi_menu = false;
-    // DS wifi and the GB link cable talk to other emulator windows on this PC (UDP on 127.0.0.1).
+    // DS wifi and the GB and GBA link cables talk to other emulator windows on this PC (UDP on 127.0.0.1).
     bool local_wireless = false;
     bool super_game_boy = true; // for .gb games made for it
     // Another window owns the save (Slot-1 card, firmware, or Slot-2 cartridge): load it, never write it.

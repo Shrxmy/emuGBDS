@@ -68,7 +68,7 @@ std::vector<uint8_t> Message(uint8_t type, uint32_t sequence, const MacAddress& 
 
 #ifdef _WIN32
 
-UdpWifiLink::UdpWifiLink(uint16_t first_port) : first_port_(first_port) {
+UdpWifiLink::UdpWifiLink(uint16_t first_port, uint32_t ports) : first_port_(first_port), ports_(ports) {
     WSADATA data{};
     if (WSAStartup(MAKEWORD(2, 2), &data) != 0) {
         error_ = "Winsock is not available";
@@ -87,7 +87,7 @@ UdpWifiLink::UdpWifiLink(uint16_t first_port) : first_port_(first_port) {
     ::WSAIoctl(s, SIO_UDP_CONNRESET, &report_unreachable, sizeof(report_unreachable), nullptr, 0, &returned, nullptr, nullptr);
     u_long nonblocking = 1;
     ::ioctlsocket(s, FIONBIO, &nonblocking);
-    for (uint32_t i = 0u; i < kPorts; ++i) {
+    for (uint32_t i = 0u; i < ports_; ++i) {
         sockaddr_in address{};
         address.sin_family = AF_INET;
         address.sin_addr.s_addr = htonl(INADDR_LOOPBACK); // this PC only
@@ -98,7 +98,7 @@ UdpWifiLink::UdpWifiLink(uint16_t first_port) : first_port_(first_port) {
             return;
         }
     }
-    error_ = "All local wireless ports are in use (more than 8 windows?)";
+    error_ = "All local wireless ports are in use (more than " + std::to_string(ports_) + " windows?)";
     ::closesocket(s);
     WSACleanup();
 }
@@ -142,7 +142,7 @@ void UdpWifiLink::ReadPending(int wait_ms) {
             return; // nothing more (or an error): try again next time
         }
         const uint16_t port = ntohs(from.sin_port);
-        if (from.sin_addr.s_addr != htonl(INADDR_LOOPBACK) || port < first_port_ || port >= first_port_ + kPorts || port == port_) {
+        if (from.sin_addr.s_addr != htonl(INADDR_LOOPBACK) || port < first_port_ || port >= first_port_ + ports_ || port == port_) {
             continue; // not one of ours
         }
         Handle(buffer_.data(), static_cast<size_t>(size), port);
@@ -151,7 +151,7 @@ void UdpWifiLink::ReadPending(int wait_ms) {
 
 #else
 
-UdpWifiLink::UdpWifiLink(uint16_t first_port) : first_port_(first_port) { error_ = "Local wireless is only available on Windows"; }
+UdpWifiLink::UdpWifiLink(uint16_t first_port, uint32_t ports) : first_port_(first_port), ports_(ports) { error_ = "Local wireless is only available on Windows"; }
 UdpWifiLink::~UdpWifiLink() = default;
 void UdpWifiLink::SendTo(uint16_t, const std::vector<uint8_t>&) const {}
 void UdpWifiLink::ReadPending(int) {}
@@ -222,7 +222,7 @@ void UdpWifiLink::Exchange(const MacAddress& mac, std::vector<WifiPacket>& sent,
     ++sequence_;
     const std::vector<uint8_t> message = Message(kQuantum, sequence_, mac, sent);
     if (sequence_ % kDiscoveryQuanta == 1u) {
-        for (uint32_t i = 0u; i < kPorts; ++i) {
+        for (uint32_t i = 0u; i < ports_; ++i) {
             if (first_port_ + i != port_) {
                 SendTo(static_cast<uint16_t>(first_port_ + i), message);
             }

@@ -129,6 +129,11 @@ void Mappers(TestContext& t) {
     cart.Write8(0x4000, 15); t.Expect(cart.Read8(0xA000) == 99, "MBC5 RAM bank fifteen");
     t.Expect(cart.Load(Rom(0x1E, 0, 3), error), "rumble MBC5 loads"); cart.Write8(0, 10); cart.Write8(0x4000, 8); cart.Write8(0xA000, 71);
     t.Expect(cart.rumble_active(), "rumble bit activates motor"); cart.Write8(0x4000, 0);
+    ingb::Core gb; gb.LoadRom(Rom(0x1E, 0, 3), error); gb.bus().Write8(0x4000, 9);
+    const bool on = gb.rumble_active(); gb.bus().Write8(0x4000, 1);
+    t.Expect(on && !gb.rumble_active(), "the core passes the motor on");
+    gb.LoadRom(Rom(0x1B, 0, 3), error); gb.bus().Write8(0x4000, 8);
+    t.Expect(!gb.rumble_active(), "on an MBC5 without a motor the same bit is a RAM bank");
     t.Expect(!cart.rumble_active() && cart.Read8(0xA000) == 71, "rumble bit is excluded from RAM bank");
 }
 void Rtc(TestContext& t) {

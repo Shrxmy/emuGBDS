@@ -144,11 +144,11 @@ void App::DrawGeneralPage() {
         SaveSettings();
     }
     ImGui::EndDisabled();
-    if (ImGui::Checkbox("Link cable and local wireless between windows on this PC", &settings_.local_wireless)) {
+    if (ImGui::Checkbox("Link cable (GB/GBC, GBA) and DS local wireless between windows on this PC", &settings_.local_wireless)) {
         SaveSettings();
         ShowStatus("Takes effect when the game is restarted");
     }
-    HintTooltip("Two Game Boy windows act as if joined by a link cable, and DS windows as if near each other. Nothing leaves this PC.");
+    HintTooltip("Two GB/GBC windows or two to four GBA windows act as if joined by a link cable, and DS windows as if near each other. Nothing leaves this PC.");
     ImGui::SeparatorText("Debugging");
     if (ImGui::Checkbox("Show debug console", &settings_.show_console)) {
         if (!options_.hidden) {

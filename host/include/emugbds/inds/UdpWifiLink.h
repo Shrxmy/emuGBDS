@@ -23,8 +23,8 @@ public:
     static constexpr uint32_t kPorts = 8u;
     static constexpr int kWaitMs = 50;
 
-    // The GB link cable uses the same transport on ports of its own.
-    explicit UdpWifiLink(uint16_t first_port = kFirstPort);
+    // The GB and GBA link cables use the same transport on ports of their own.
+    explicit UdpWifiLink(uint16_t first_port = kFirstPort, uint32_t ports = kPorts);
     ~UdpWifiLink() override;
     UdpWifiLink(const UdpWifiLink&) = delete;
     UdpWifiLink& operator=(const UdpWifiLink&) = delete;
@@ -33,7 +33,7 @@ public:
     bool open() const noexcept { return socket_ != kNoSocket; }
     const std::string& error() const noexcept { return error_; }
     uint16_t port() const noexcept { return port_; }
-    // Which of the ports this window got: 0..kPorts-1.
+    // Which of the ports this window got: 0..ports-1.
     uint8_t slot() const noexcept { return static_cast<uint8_t>(port_ - first_port_); }
 
     void Exchange(const MacAddress& mac, std::vector<WifiPacket>& sent, std::vector<WifiPacket>& received,
@@ -57,6 +57,7 @@ private:
 
     uintptr_t socket_ = kNoSocket;
     uint16_t first_port_ = kFirstPort;
+    uint32_t ports_ = kPorts;
     uint16_t port_ = 0;
     std::string error_;
     uint32_t sequence_ = 0;

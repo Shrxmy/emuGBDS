@@ -56,7 +56,8 @@ bool RuntimeKernel::Boot(const BootConfig& config, std::string& error) {
             state_ = RuntimeState::Error;
             return false;
         }
-        if (!ds_core_->Configure(core_request, error)) {
+        // The Slot-2 cartridge may be started later, in GBA mode.
+        if (!ds_core_->Configure(core_request, error) || (gba_core_ && !gba_core_->Configure(core_request, error))) {
             state_ = RuntimeState::Error;
             return false;
         }

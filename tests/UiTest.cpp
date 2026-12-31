@@ -1615,7 +1615,7 @@ void GbWorkflow(const fs::path& gb) {
     Expect(ui.app.Diagnostics(false).find("Running: GB") != std::string::npos, "GB diagnostic report is safe");
 
     ui.Settings("General");
-    ui.Click("/##page_", "Link cable and local wireless between windows on this PC");
+    ui.Click("/##page_", "Link cable (GB/GBC, GBA) and DS local wireless between windows on this PC");
     Expect(!ui.app.settings_.local_wireless, "the link cable is switched on the General page");
     ui.Settings("Video");
     ui.Click("/##page_", "Super Game Boy borders & palettes");

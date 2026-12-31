@@ -52,6 +52,8 @@ public:
     uint16_t keyinput_state() const noexcept { return bus_.keyinput_state(); }
     void set_sunlight(uint32_t percent) noexcept { bus_.set_sunlight(percent); } // for cartridges with a solar sensor
     void set_motion(int32_t x, int32_t y) noexcept { bus_.set_motion(x, y); } // for those with a gyro or tilt sensor
+    void SetLink(MultiplayerLink* link) { bus_.SetMultiplayerLink(link); }
+    bool rumble_active() const noexcept { return bus_.rumble_active(); }
     const uint32_t* video_pixels() const noexcept { return video_buffer_.data(); }
     uint32_t video_width() const noexcept { return kVideoWidth; }
     uint32_t video_height() const noexcept { return kVideoHeight; }

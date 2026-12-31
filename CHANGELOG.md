@@ -10,6 +10,14 @@ Game Boy and Game Boy Color
   sprites are not emulated, and only player one has a gamepad.
 - Save states are now version 20. Older ones still load; a state made before this version goes on without Super Game Boy features until the game is reset.
 
+- Games on MBC5 cartridges with a motor now rumble the gamepad.
+
+Game Boy Advance
+- Added the **link cable** for two to four emulator windows on the same PC, for games that use Multi-Player mode. It shares the switch in
+  **Settings > General**. The other link modes (Normal, UART, JOY bus, so also single-cartridge play and the wireless adapter) still act as
+  if nothing were plugged in.
+- Cartridges with a motor (Drill Dozer, WarioWare: Twisted!) now rumble the gamepad.
+
 Nintendo DS
 - Improved **3D anti-aliasing**: edges flatter than 45 degrees are now blended by how much of each pixel they cover, at 1x and at every HD scale.
   Before, only their row ends were.

@@ -434,8 +434,12 @@ bool App::DriverBusy() {
 
 
 void App::Render(bool new_picture) {
-    if (pad_) SDL_RumbleGamepad(pad_, 0, ShowingDs() && !paused_ && !session_->ds().core().memory().io().sleeping() &&
-        session_->ds().core().memory().rumble_active() ? 0x8000 : 0, 50);
+    if (pad_) {
+        const bool rumble = !paused_ && ((ShowingDs() && !session_->ds().core().memory().io().sleeping() &&
+                                             session_->ds().core().memory().rumble_active()) ||
+            (ShowingGb() && session_->gb().rumble_active()) || (ShowingGba() && session_->gba().rumble_active()));
+        SDL_RumbleGamepad(pad_, 0, rumble ? 0x8000 : 0, 50);
+    }
     filter_count_ = 0;
     if (session_ && have_frame_) {
         std::array<SDL_Rect, 2> src{}, dst{};

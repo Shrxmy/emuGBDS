@@ -38,6 +38,7 @@ public:
     bool boot_mapped() const noexcept { return boot_mapped_; }
     const Cartridge& cartridge() const noexcept { return cartridge_; }
     Cartridge& cartridge() noexcept { return cartridge_; }
+    bool rumble_active() const noexcept { return cartridge_.rumble_active(); }
     Ppu& ppu() noexcept { return ppu_; }
     const Ppu& ppu() const noexcept { return ppu_; }
     Timers& timers() noexcept { return timers_; }

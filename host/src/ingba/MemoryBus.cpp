@@ -530,6 +530,9 @@ void MemoryBus::RunEvents() {
         if (now_ >= serial_event_) {
             FinishSerial();
         }
+        if (now_ >= multiplayer_event_) {
+            StepMultiplayer();
+        }
         if (now_ >= interrupt_changes_[0]) {
             std::copy(interrupt_changes_.begin() + 1, interrupt_changes_.end(), interrupt_changes_.begin());
             interrupt_changes_.back() = kNever;
@@ -543,7 +546,7 @@ void MemoryBus::RunEvents() {
 
 
 void MemoryBus::RefreshNextEvent() noexcept {
-    next_event_ = std::min({lcd_event_, timer_event_, dma_event_, serial_event_, interrupt_changes_[0]});
+    next_event_ = std::min({lcd_event_, timer_event_, dma_event_, serial_event_, multiplayer_event_, interrupt_changes_[0]});
 }
 
 

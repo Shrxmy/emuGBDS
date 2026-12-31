@@ -71,7 +71,7 @@ decoding is unaffected.
 | `Swi.cpp` | BIOS/SWI behavior (the `ICpuHost` implementation) |
 | `SoundDriver.cpp` | the BIOS sound driver (SWI 1Ah-1Eh, 28h, 29h) for playing without a BIOS file |
 | `MemoryBus.cpp` | address map, MMIO, timers, the console's clock and its events, routing to the save chip |
-| `Serial.cpp` | the serial port with nothing plugged in: what its registers read in each mode, and transfers with the GBA's own clock |
+| `Serial.cpp` | the serial port: Multi-Player transfers with other windows (`MultiplayerLink`, carried by `UdpWifiLink`), and with nothing plugged in what its registers read in each mode, and transfers with the GBA's own clock |
 | `Dma.cpp` | the four DMA channels: triggers, priorities, one unit at a time |
 | `VideoMemory.cpp` | when the LCD circuit reads VRAM, OAM and the palette, and how long the CPU and DMA wait for it |
 | `Backup.cpp` | cartridge save chip picked from the ROM ID string: SRAM/FRAM, FLASH 64K/128K, EEPROM over DMA3; `<rom>.sav` files |

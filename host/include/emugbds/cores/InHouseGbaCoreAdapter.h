@@ -14,6 +14,7 @@ class InHouseGbaCoreAdapter final : public core::IEmuCore {
 public:
     core::EmuMode mode() const noexcept override;
     bool Initialize(std::string& error) override;
+    bool Configure(const core::BootRequest& request, std::string& error) override;
     bool LoadPrimaryRom(const std::filesystem::path& rom_path, std::string& error) override;
     bool RunFrame(std::string& error) override;
     bool Reset(std::string& error) override;
@@ -63,6 +64,7 @@ public:
             core_->set_motion(x, y);
         }
     }
+    bool rumble_active() const noexcept { return loaded_ && core_->rumble_active(); }
     bool HasMotionSensor() const noexcept { return loaded_ && (core_->bus().HasGyroSensor() || core_->bus().HasTiltSensor()); }
     bool HasSolarSensor() const noexcept { return loaded_ && core_->bus().HasSolarSensor(); }
     void SetUnseen(bool unseen) noexcept {
@@ -74,10 +76,12 @@ public:
 private:
     // Heap-owned: the core is large and holds a CPU bound to its own bus, so Initialize replaces it instead of assigning.
     // Allocated by Initialize and freed by Shutdown, so an unused GBA core costs nothing.
+    std::unique_ptr<ingba::MultiplayerLink> cable_; // outlives core_, which points to it
     std::unique_ptr<ingba::Core> core_;
     bool initialized_ = false;
     bool loaded_ = false;
     bool save_in_memory_ = false;
+    bool link_cable_ = false;
     std::optional<std::filesystem::path> bios_path_;
 };
 

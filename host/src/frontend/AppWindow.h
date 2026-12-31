@@ -360,6 +360,7 @@ private:
 
     // Layout
     bool ShowingGb() const noexcept { return session_ && session_->kernel().active_mode() == core::EmuMode::GB; }
+    bool ShowingGba() const noexcept { return session_ && session_->kernel().active_mode() == core::EmuMode::GBA; }
     bool ShowingDs() const noexcept { return session_ && session_->kernel().active_mode() == core::EmuMode::DS; }
     bool FastForward() const noexcept { return fast_forward_toggle_ || fast_forward_hold_ || trigger_fast_forward_; }
     void UpdateStick();
