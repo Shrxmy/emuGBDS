@@ -63,6 +63,7 @@ public:
     bool arm9_halted() const noexcept { return arm9_halted_; }
     bool arm7_halted() const noexcept { return arm7_halted_; }
     void SetVideoOptions(int scale, bool texture_filter, bool widescreen = false);
+    void SetTextureHooks(TextureLoader loader, TextureDumper dumper) { bus_.gpu3d().SetTextureHooks(std::move(loader), std::move(dumper)); }
     void SetSlot2Accessory(core::Slot2Accessory accessory) noexcept { bus_.SetSlot2Accessory(accessory); }
     void SetSlot2GuitarFrets(uint8_t frets) noexcept { bus_.SetSlot2GuitarFrets(frets); }
     void SetSlot2Paddle(uint16_t pos) noexcept { bus_.SetSlot2Paddle(pos); }

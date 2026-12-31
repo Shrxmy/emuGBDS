@@ -77,6 +77,15 @@ void Gpu3d::SetVideoOptions(int scale, bool texture_filter, bool widescreen) {
     frame_current_ = false;
 }
 
+void Gpu3d::SetTextureHooks(TextureLoader loader, TextureDumper dumper) {
+    FinishRender();
+    texture_loader_ = std::move(loader);
+    texture_dumper_ = std::move(dumper);
+    texture_hashes_.clear();
+    replacements_.clear();
+    frame_current_ = false;
+}
+
 void Gpu3d::Reset() {
     FinishRender();
     fifo_.clear();

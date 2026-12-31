@@ -1,0 +1,79 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+
+jobs:
+  release:
+    runs-on: windows-2022
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Check the version and take its notes
+        shell: pwsh
+        run: |
+          if ($env:GITHUB_REF_NAME -cnotmatch '\Av(\d+\.\d+\.\d+)(?:-([0-9A-Za-z.-]+))?\z') { throw "Not a version tag: $env:GITHUB_REF_NAME" }
+          $Version = $env:GITHUB_REF_NAME.Substring(1)
+          $Number, $Prerelease = $Matches[1], $Matches[2]
+          $InSource = [regex]::Match((Get-Content -Raw CMakeLists.txt), 'project\(emuGBDS VERSION (\d+\.\d+\.\d+)').Groups[1].Value
+          if ($Number -cne $InSource) { throw "The tag is version $Number, and CMakeLists.txt is $InSource." }
+          $Section = [regex]::Match((Get-Content -Raw CHANGELOG.md), "(?ms)^## $([regex]::Escape($Version))(?: [^\r\n]*)?\r?\n(.*?)(?=^## |\z)")
+          $Notes = $Section.Groups[1].Value.Trim()
+          if (-not $Notes) { throw "CHANGELOG.md has no section ## $Version." }
+          # Links to files of the repository do not work on the release page.
+          $Notes = $Notes -replace '\]\((?!https?:|#)', "](https://github.com/$env:GITHUB_REPOSITORY/blob/$env:GITHUB_REF_NAME/"
+          New-Item -ItemType Directory -Force build | Out-Null
+          Set-Content build/release-notes.md $Notes
+          "VERSION=$Version", "PRERELEASE=$Prerelease" | Add-Content $env:GITHUB_ENV
+
+      - name: Build static SDL3
+        shell: pwsh
+        run: ./tools/setup-sdl3.ps1
+
+      - name: Configure CMake
+        shell: pwsh
+        run: cmake --preset msvc-release "-DEMUGBDS_PRERELEASE=$env:PRERELEASE"
+
+      - name: Build
+        run: cmake --build --preset build-msvc-release
+
+      - name: Run tests
+        env:
+          SDL_AUDIO_DRIVER: dummy
+        run: ctest --test-dir build -C Release --output-on-failure
+
+      - name: Package
+        working-directory: build
+        run: cpack -G ZIP -C Release
+
+      - name: Check the package and write its checksum
+        shell: pwsh
+        run: ./tools/check-package.ps1 -Package "build/emuGBDS-$env:VERSION-windows-x64.zip" -Write
+
+      - name: Publish
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $Tag = $env:GITHUB_REF_NAME
+          $Zip = "build/emuGBDS-$env:VERSION-windows-x64.zip"
+          $Kind = "--prerelease=$($env:PRERELEASE ? 'true' : 'false')"
+          gh release view $Tag --repo $env:GITHUB_REPOSITORY *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release edit $Tag --repo $env:GITHUB_REPOSITORY --title "emuGBDS $env:VERSION" --notes-file build/release-notes.md $Kind
+            if ($LASTEXITCODE -ne 0) { throw "Could not edit the release." }
+            gh release upload $Tag $Zip "$Zip.sha256" --repo $env:GITHUB_REPOSITORY --clobber
+          } else {
+            gh release create $Tag $Zip "$Zip.sha256" --repo $env:GITHUB_REPOSITORY --verify-tag --title "emuGBDS $env:VERSION" --notes-file build/release-notes.md $Kind
+          }
+          if ($LASTEXITCODE -ne 0) { throw "Could not publish the release." }

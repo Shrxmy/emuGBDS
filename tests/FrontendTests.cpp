@@ -795,6 +795,8 @@ void TestGbSession(TestContext& t) {
     settings.ds_rotation = 90;
     settings.ds_3d_scale = 3;
     settings.ds_3d_texture_filter = true;
+    t.Expect(!settings.ds_custom_textures && !settings.ds_dump_textures, "texture packs and dumps are off at first");
+    settings.ds_custom_textures = settings.ds_dump_textures = true;
     settings.slot2_accessory = core::Slot2Accessory::RumblePak;
     frontend::GameOverrides ov;
     ov.video_filter = frontend::VideoFilter::LcdGrid;
@@ -802,12 +804,13 @@ void TestGbSession(TestContext& t) {
     ov.lcd_ghosting = true;
     ov.ds_3d_scale = 2;
     ov.ds_3d_texture_filter = true;
+    ov.ds_custom_textures = false;
     ov.ds_rotation = 270;
     settings.games["C:/roms/demo.nds"] = ov;
     t.Expect(settings.Save(dir / "settings.ini", error) && loaded.Load(dir / "settings.ini", error) && loaded.gb_scale == 5 &&
         loaded.gb_boot_rom == "dmg.bin" && loaded.gbc_boot_rom == "cgb.bin" &&
         loaded.ds_layout == frontend::DsLayout::Hybrid && loaded.ds_rotation == 90 &&
-        loaded.ds_3d_scale == 3 && loaded.ds_3d_texture_filter &&
+        loaded.ds_3d_scale == 3 && loaded.ds_3d_texture_filter && loaded.ds_custom_textures && loaded.ds_dump_textures &&
         loaded.slot2_accessory == core::Slot2Accessory::RumblePak &&
         loaded.games.count("C:/roms/demo.nds") == 1u &&
         loaded.games["C:/roms/demo.nds"].video_filter == frontend::VideoFilter::LcdGrid &&
@@ -815,6 +818,7 @@ void TestGbSession(TestContext& t) {
         loaded.games["C:/roms/demo.nds"].lcd_ghosting == true &&
         loaded.games["C:/roms/demo.nds"].ds_3d_scale == 2 &&
         loaded.games["C:/roms/demo.nds"].ds_3d_texture_filter == true &&
+        loaded.games["C:/roms/demo.nds"].ds_custom_textures == false &&
         loaded.games["C:/roms/demo.nds"].ds_rotation == 270, "GB, HD 3D, layout, rotation, Slot-2, and per-game settings persist");
     std::filesystem::remove_all(dir);
 }

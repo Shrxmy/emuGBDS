@@ -1,5 +1,8 @@
 #include "AppWindow.h"
+#include "TexturePack.h"
+#include "emugbds/nds/NdsCartridgeHeader.h"
 
+#include <cctype>
 #include <cmath>
 #include <cstring>
 #include <exception>
@@ -273,10 +276,31 @@ bool App::UpdatePicture() {
 
 
 void App::ApplyDsVideo() {
-    if (ShowingDs()) session_->ds().SetVideoOptions(
+    if (!ShowingDs()) {
+        return;
+    }
+    session_->ds().SetVideoOptions(
         InEffect(&GameOverrides::ds_3d_scale, settings_.ds_3d_scale),
         InEffect(&GameOverrides::ds_3d_texture_filter, settings_.ds_3d_texture_filter),
         Widescreen());
+    inds::TextureLoader loader;
+    inds::TextureDumper dumper;
+    const bool custom = InEffect(&GameOverrides::ds_custom_textures, settings_.ds_custom_textures);
+    const auto& rom = session_->config().nds_rom_path;
+    nds::NdsCartridgeHeaderInfo header;
+    std::string error;
+    if ((custom || settings_.ds_dump_textures) && rom && nds::InspectNdsCartridgeHeader(*rom, header, error)) {
+        std::string code = header.game_code.empty() ? "____" : header.game_code; // homebrew often has none, or "####"
+        std::replace_if(code.begin(), code.end(), [](unsigned char c) { return std::isalnum(c) == 0; }, '_');
+        const std::filesystem::path folder = BasePath() / "textures" / code;
+        if (custom) {
+            loader = LoadTexturesFrom(folder);
+        }
+        if (settings_.ds_dump_textures && !(dumper = DumpTexturesTo(folder / "dump"))) {
+            ShowStatus("Could not make the folder for dumped textures");
+        }
+    }
+    session_->ds().SetTextureHooks(std::move(loader), std::move(dumper));
 }
 
 FilterUniforms App::FilterParams() const {

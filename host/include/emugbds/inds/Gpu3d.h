@@ -8,8 +8,8 @@
 // registers and texture memory taken at line 214, so the picture is the same either way.
 // Commands take GBATEK's cycle counts and queue in the 256-entry FIFO (plus the 4-entry PIPE) meanwhile;
 // a program that overfills it is held until there is room (Core::RunCpu).
-// shortcut: wire-frame polygons draw a one-pixel outline; anti-aliasing uses each row's horizontal
-// edge coverage only (near-horizontal edges stay hard), and edge marking does not enlarge polygons.
+// shortcut: wire-frame polygons draw a one-pixel outline; anti-aliasing keeps one surface behind each edge
+// pixel and leaves edges that lie exactly level hard, and edge marking does not enlarge polygons.
 
 #include "emugbds/inds/VideoMemory.h"
 
@@ -17,8 +17,10 @@
 #include <condition_variable>
 #include <cstdint>
 #include <deque>
+#include <functional>
 #include <mutex>
 #include <thread>
+#include <unordered_map>
 #include <vector>
 
 namespace emugbds::core {
@@ -26,6 +28,16 @@ class StateStream;
 }
 
 namespace emugbds::inds {
+
+// A texture as a picture: R, G, B, A bytes per pixel, top line first.
+struct TextureImage {
+    uint32_t width = 0u;
+    uint32_t height = 0u;
+    std::vector<uint8_t> rgba;
+};
+// Both are asked once per texture, by its hash, on the thread that renders.
+using TextureLoader = std::function<bool(uint64_t hash, TextureImage& out)>; // false: there is no replacement
+using TextureDumper = std::function<void(uint64_t hash, const TextureImage& original)>;
 
 class Gpu3d {
 public:
@@ -42,6 +54,8 @@ public:
     Gpu3d& operator=(const Gpu3d&) = delete;
     void Reset();
     void SetVideoOptions(int scale, bool texture_filter, bool widescreen = false);
+    // Replacement textures and texture dumps; empty functions switch them off.
+    void SetTextureHooks(TextureLoader loader, TextureDumper dumper);
     uint32_t scale() const noexcept { return scale_; }
     bool texture_filter() const noexcept { return texture_filter_; }
     bool widescreen() const noexcept { return widescreen_; }
@@ -152,7 +166,10 @@ private:
         uint8_t wrap_s = 0u; // 0 = clamp, 1 = repeat, 2 = flip
         uint8_t wrap_t = 0u;
         bool transparent0 = false;
+        bool soft_alpha = false;             // the DS format has translucent texels, so a replacement may too
+        const TextureImage* image = nullptr; // with kReplaced
     };
+    static constexpr uint32_t kReplaced = 8u; // TexInfo::format, after the seven of the DS
     struct PreparedPolygon {
         std::array<ScreenVertex, 11> screen{};
         uint32_t count = 0u;
@@ -176,10 +193,29 @@ private:
         bool update_translucent_depth = false;
         bool shadow = false;
         bool antialias = false;
+        bool shallow_edges = false; // anti-aliased, with an edge flatter than 45 degrees
         bool translucent = false;
         bool flat_color = false;
         bool flat_white = false;
     };
+
+    // One run of a polygon's pixels in a row, with the attributes at its ends.
+    struct RowPiece {
+        ScreenVertex left{}, right{};
+        int32_t first = 0, last = -1;
+    };
+    // How much of a pixel is on the inner side of the edge at one end of a row.
+    struct RowEdge {
+        double x = 0.0;                // where the edge crosses the middle of the row
+        double inv_run = 1.0;          // 1 / columns it crosses within the row, at least one
+        int32_t first = 0, last = -1;  // columns it covers partly
+    };
+    static uint32_t FindRowEdges(const PreparedPolygon& poly, double center, std::array<RowPiece, 3>& pieces,
+        RowEdge& left, RowEdge& right) noexcept;
+    static double Coverage(int32_t column, const RowEdge& left, const RowEdge& right) noexcept;
+    static uint64_t HashTexture(const TexInfo& tex) noexcept;
+    static TextureImage DecodeTexture(const TexInfo& tex);
+    void ReplaceTexture(const Polygon& polygon, TexInfo& tex);
 
     void Render(uint16_t disp3dcnt) noexcept;
     template <uint32_t Scale, bool Filter> void RenderScaled(uint16_t disp3dcnt) noexcept;
@@ -290,6 +326,10 @@ private:
     bool frame_current_ = false; // the picture shows rendering_, drawn with the copies above and below
     std::vector<uint8_t> texture_copy_;
     std::vector<uint8_t> palette_copy_;
+    TextureLoader texture_loader_;
+    TextureDumper texture_dumper_;
+    std::unordered_map<uint64_t, uint64_t> texture_hashes_;      // by TEXIMAGE_PARAM and PLTT_BASE, for the copies above
+    std::unordered_map<uint64_t, TextureImage> replacements_;    // by hash; without pixels: looked for, not there
     // The render worker
     bool threaded_ = false;
     std::thread worker_;

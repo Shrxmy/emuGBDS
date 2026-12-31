@@ -106,7 +106,7 @@ moment matters; LCD steps, timer overflows, DMA and interrupts then run in their
 | `VideoMemory.cpp` | VRAM banks A-I and VRAMCNT mapping, palettes, OAM, extended palette slots |
 | `Engine2d.cpp` | one 2D engine: registers and a scanline renderer (BGs, OBJs, windows, blending, brightness), the 3D picture as engine A BG0, display capture |
 | `Gpu3d.cpp` | 3D geometry engine: command FIFO and geometry DMA, matrices and stacks, lighting, vertices, clipping, culling, box/position/vector tests, SWAP_BUFFERS at V-Blank |
-| `Gpu3dRender.cpp` | 3D renderer: rear plane, opaque then translucent polygons, depth buffer, textures in all formats, shading and blending |
+| `Gpu3dRender.cpp` | 3D renderer: rear plane, opaque then translucent polygons, depth buffer, textures in all formats and their replacements (`docs/TEXTURE_PACKS.md`; `frontend/TexturePack.cpp` has the files), shading, blending and edge anti-aliasing |
 | `Rtc.cpp` | ARM7 bit-banged Seiko RTC on 4000138h, its alarms and other interrupts through RCNT's SI line; `core::SettableClock` as in GBA cartridges, `<firmware>.rtc` |
 | `MathUnit.cpp` | ARM9 divider and square root |
 | `Cp15.cpp` | ARM9 CP15: ID and control registers, TCM regions, wait for interrupt |

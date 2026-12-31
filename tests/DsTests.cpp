@@ -1,4 +1,5 @@
 #include "TestSupport.h"
+#include "emugbds/nds/NdsCartridgeHeader.h"
 
 namespace emugbds::tests {
 namespace {
@@ -1177,11 +1178,58 @@ void TestIndsCoreDirectNdsBoot(TestContext& t) {
     t.Expect(!core.PollTransition().has_value(), "inds direct NDS boot does not emit slot2 transition");
 }
 
+void TestNdsBannerIcon(TestContext& t) {
+    const auto dir = MakeTempRoot() / "nds-banner";
+    const auto path = dir / "banner.nds";
+    std::array<uint32_t, 32 * 32> icon{};
+    constexpr uint32_t kBanner = 0x400u;
+    std::vector<uint8_t> rom = BuildSyntheticNdsRom();
+    rom.resize(kBanner + 0x240u);
+    WriteLe32(rom, 0x68u, kBanner);
+    WriteLe16(rom, kBanner, 1u);
+    rom[kBanner + 0x20u] = 0x21u;                     // tile 0: pixel (0, 0) colour 1, (1, 0) colour 2
+    rom[kBanner + 0x20u + 32u + 4u] = 0x30u;          // tile 1, its second row: (9, 1) colour 3
+    rom[kBanner + 0x20u + 15u * 32u + 31u] = 0xF0u;   // tile 15, its last pixel: (31, 31) colour 15
+    WriteLe16(rom, kBanner + 0x220u, 0x7FFFu);        // colour 0 is transparent whatever it says
+    WriteLe16(rom, kBanner + 0x222u, 0x001Fu);
+    WriteLe16(rom, kBanner + 0x224u, 0x03E0u);
+    WriteLe16(rom, kBanner + 0x226u, 0x7C00u);
+    WriteLe16(rom, kBanner + 0x23Eu, 0x4210u);
+    WriteFile(path, rom);
+    t.Expect(nds::ReadNdsBannerIcon(path, icon), "a banner icon is read");
+    t.Expect(icon[0] == 0xFF0000FFu && icon[1] == 0xFF00FF00u && icon[32u + 9u] == 0xFFFF0000u && icon[31u * 32u + 31u] == 0xFF848484u,
+        "its tiles, nibbles and BGR555 colours are where they belong");
+    t.Expect(icon[2] == 0u && std::count(icon.begin(), icon.end(), 0u) == 1020, "colour 0 is transparent");
+
+    const auto refused = [&](const std::vector<uint8_t>& bytes, std::string_view what) {
+        WriteFile(path, bytes);
+        t.Expect(!nds::ReadNdsBannerIcon(path, icon) && std::count(icon.begin(), icon.end(), 0u) == 1024, what);
+    };
+    auto broken = rom;
+    broken.pop_back();
+    refused(broken, "a banner cut off by the end of the file is refused");
+    broken = rom;
+    WriteLe32(broken, 0x68u, 0u);
+    refused(broken, "a ROM without a banner has no icon");
+    WriteLe32(broken, 0x68u, 0xFFFFFFF0u);
+    refused(broken, "a banner far outside the file is refused");
+    broken = rom;
+    WriteLe16(broken, kBanner, 0xFFFFu);
+    refused(broken, "erased data is no banner");
+    broken = rom;
+    std::fill_n(broken.begin() + kBanner + 0x20u, 0x200u, uint8_t{0u});
+    refused(broken, "an empty icon is as good as none");
+    refused(std::vector<uint8_t>(0x20u), "a file shorter than a header has no icon");
+    std::filesystem::remove_all(dir);
+    t.Expect(!nds::ReadNdsBannerIcon(path, icon), "a missing file has no icon");
+}
+
 } // namespace
 
 std::vector<NamedTest> DsTests() {
     return {
         {"inds_memory_bus", &TestIndsMemoryBus},
+        {"nds_banner_icon", &TestNdsBannerIcon},
         {"inds_cp15_and_tcm", &TestIndsCp15AndTcm},
         {"inds_wramcnt", &TestIndsWramcnt},
         {"inds_direct_boot_runs_both_cpus", &TestIndsDirectBootRunsBothCpus},

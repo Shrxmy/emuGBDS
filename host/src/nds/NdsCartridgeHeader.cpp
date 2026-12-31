@@ -120,4 +120,40 @@ bool InspectNdsCartridgeHeader(const uint8_t* header, size_t size,
     return true;
 }
 
+bool ReadNdsBannerIcon(const std::filesystem::path& path, std::array<uint32_t, 32 * 32>& out_rgba) {
+    out_rgba.fill(0u);
+    std::ifstream input(path, std::ios::binary);
+    std::array<uint8_t, 4> pointer{};
+    if (!input.seekg(0x68) || !input.read(reinterpret_cast<char*>(pointer.data()), pointer.size())) {
+        return false;
+    }
+    const uint32_t offset = ReadLe32(pointer.data());
+    std::array<uint8_t, 0x240> banner{}; // version and checksums, the bitmap at 20h, the palette at 220h
+    if (offset < kHeaderReadSize || !input.seekg(static_cast<std::streamoff>(offset)) ||
+        !input.read(reinterpret_cast<char*>(banner.data()), banner.size())) {
+        return false;
+    }
+    const uint32_t version = banner[0] | (static_cast<uint32_t>(banner[1]) << 8);
+    if (version != 1u && version != 2u && version != 3u && version != 0x103u) { // erased or other data
+        return false;
+    }
+    bool visible = false;
+    for (std::size_t i = 0; i < out_rgba.size(); ++i) { // 4x4 tiles of 8x8 pixels, the left pixel in the low nibble
+        const std::size_t x = (i / 64u % 4u) * 8u + i % 8u;
+        const std::size_t y = (i / 256u) * 8u + i / 8u % 8u;
+        const uint32_t index = (banner[0x20u + i / 2u] >> ((i & 1u) * 4u)) & 15u;
+        if (index == 0u) {
+            continue; // transparent
+        }
+        const uint32_t color = banner[0x220u + index * 2u] | (static_cast<uint32_t>(banner[0x221u + index * 2u]) << 8);
+        const auto channel = [color](uint32_t shift) {
+            const uint32_t five = (color >> shift) & 31u;
+            return (five << 3) | (five >> 2);
+        };
+        out_rgba[y * 32u + x] = 0xFF000000u | (channel(10u) << 16) | (channel(5u) << 8) | channel(0u);
+        visible = true;
+    }
+    return visible;
+}
+
 } // namespace emugbds::nds

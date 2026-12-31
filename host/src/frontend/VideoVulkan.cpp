@@ -538,7 +538,7 @@ bool VideoVulkan::InitGui(std::string& error) {
         info.Device = v.device;
         info.QueueFamily = v.family;
         info.Queue = v.queue;
-        info.DescriptorPoolSize = 64;
+        info.DescriptorPoolSize = 128; // the start page can show an icon for each of 64 games
         info.RenderPass = v.swap.RenderPass;
         info.MinImageCount = 2;
         info.ImageCount = v.swap.ImageCount;

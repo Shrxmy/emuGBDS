@@ -282,6 +282,12 @@ void App::DrawVideoPage() {
         video_changed = true;
     }
     HintTooltip("Widens perspective 3D FOV to 16:9. Best for 3D games with Sharp Bilinear; 2D layers stretch horizontally.");
+    video_changed |= ImGui::Checkbox("Custom 3D texture packs", &settings_.ds_custom_textures);
+    HintTooltip("Shows your own PNG or BMP pictures in place of a DS game's 3D textures, from textures\\<game code> next to emugbds.exe. "
+        "docs/TEXTURE_PACKS.md in the source code explains how to make them.");
+    video_changed |= ImGui::Checkbox("Dump 3D textures", &settings_.ds_dump_textures);
+    HintTooltip("Writes each 3D texture a DS game shows, once, as a PNG to textures\\<game code>\\dump. For making texture packs: "
+        "switch it off again afterwards, as it takes disk space.");
     if (video_changed) { ApplyDsVideo(); SaveSettings(); }
 
     ImGui::SeparatorText("Window & DS Layout");
@@ -653,6 +659,7 @@ void App::DrawGamePage() {
         }
         own_bool("3D texture smoothing override", "3D texture smoothing##game", game.ds_3d_texture_filter, settings_.ds_3d_texture_filter);
         own_bool("16:9 widescreen 3D override", "16:9 widescreen 3D##game", game.ds_widescreen, settings_.ds_widescreen);
+        own_bool("Custom 3D texture packs override", "Custom 3D texture packs##game", game.ds_custom_textures, settings_.ds_custom_textures);
         if (own("DS rotation override", game.ds_rotation.has_value()))
             game.ds_rotation = game.ds_rotation ? std::nullopt : std::optional<int>(settings_.ds_rotation);
         if (game.ds_rotation) {

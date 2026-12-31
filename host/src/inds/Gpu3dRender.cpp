@@ -240,6 +240,51 @@ inline void SampleTexel(const TexInfoT& tex, int32_t u, int32_t v, int32_t& tr, 
     }
 }
 
+inline int32_t WrapPixel(int32_t coordinate, int32_t size, uint8_t mode) noexcept { // WrapCoord for any size
+    if (mode == 0u) {
+        return std::clamp(coordinate, 0, size - 1);
+    }
+    const int32_t length = mode == 1u ? size : size * 2;
+    int32_t at = coordinate % length;
+    at += at < 0 ? length : 0;
+    return at < size ? at : length - 1 - at;
+}
+
+// Bilinear, at a position in the DS texture's own texels, whatever the size of the replacement.
+template <typename TexInfoT>
+inline void SampleImage(const TexInfoT& tex, double s, double t, int32_t& tr, int32_t& tg, int32_t& tb, int32_t& ta) noexcept {
+    const auto& image = *tex.image;
+    const int32_t width = static_cast<int32_t>(image.width);
+    const int32_t height = static_cast<int32_t>(image.height);
+    const double x = s * width / (tex.width_mask + 1) - 0.5;
+    const double y = t * height / (tex.height_mask + 1) - 0.5;
+    const int32_t left = FastFloorToInt(x), top = FastFloorToInt(y);
+    const double fx = x - left, fy = y - top;
+    double red = 0.0, green = 0.0, blue = 0.0, alpha = 0.0;
+    for (int32_t j = 0; j < 2; ++j) {
+        const int32_t row = WrapPixel(top + j, height, tex.wrap_t);
+        for (int32_t i = 0; i < 2; ++i) {
+            const size_t at = (static_cast<size_t>(row) * image.width + static_cast<size_t>(WrapPixel(left + i, width, tex.wrap_s))) * 4u;
+            const uint8_t* const pixel = image.rgba.data() + at;
+            const double weight = (i != 0 ? fx : 1.0 - fx) * (j != 0 ? fy : 1.0 - fy) * pixel[3];
+            red += pixel[0] * weight;
+            green += pixel[1] * weight;
+            blue += pixel[2] * weight;
+            alpha += weight;
+        }
+    }
+    // An opaque polygon has no half-transparent pixels: there the replacement is cut out along its half-way line.
+    ta = tex.soft_alpha ? static_cast<int32_t>(alpha * 31.0 / 255.0 + 0.5) : (alpha >= 127.5 ? 31 : 0);
+    if (ta == 0) {
+        tr = tg = tb = 0;
+        return;
+    }
+    const double to6 = 63.0 / (255.0 * alpha);
+    tr = static_cast<int32_t>(red * to6 + 0.5);
+    tg = static_cast<int32_t>(green * to6 + 0.5);
+    tb = static_cast<int32_t>(blue * to6 + 0.5);
+}
+
 template <uint32_t Format, typename ScreenVertexT>
 inline bool FindSpanEndpoints(const ScreenVertexT* screen, uint32_t count, double center, bool flat_color, bool w_buffer,
     ScreenVertexT& left, ScreenVertexT& right) noexcept {
@@ -286,6 +331,191 @@ inline bool FindSpanEndpoints(const ScreenVertexT* screen, uint32_t count, doubl
 
 } // namespace
 
+// 64-bit FNV-1a over what the texture looks like, not where it lies in VRAM: its format, size and colour-0 flag, its
+// texels, and the colours these use (a palette's other entries may hold anything). docs/TEXTURE_PACKS.md describes it.
+uint64_t Gpu3d::HashTexture(const TexInfo& tex) noexcept {
+    uint64_t hash = 0xCBF29CE484222325u;
+    const auto byte = [&hash](uint32_t value) { hash = (hash ^ (value & 0xFFu)) * 0x100000001B3u; };
+    const auto half = [&byte](uint32_t value) { byte(value); byte(value >> 8u); };
+    const uint32_t width = static_cast<uint32_t>(tex.width_mask) + 1u;
+    const uint32_t height = static_cast<uint32_t>(tex.height_mask) + 1u;
+    byte(tex.format);
+    half(width);
+    half(height);
+    const bool hole = tex.transparent0 && tex.format >= 2u && tex.format <= 4u; // the flag means nothing to the others
+    byte(hole ? 1u : 0u);
+    if (tex.format == 5u) {
+        for (uint32_t block = 0u; block < width * height / 16u; ++block) {
+            const uint32_t at = (tex.base + block * 4u) & 0x7FFFFu;
+            for (uint32_t i = 0u; i < 4u; ++i) {
+                byte(tex.tex_data[at + i]);
+            }
+            const uint32_t info = ReadU16(tex.tex_data + 0x20000u + ((at & 0x1FFFFu) >> 1u) + (at >= 0x40000u ? 0x10000u : 0u));
+            const uint32_t mode = info >> 14u;
+            const uint32_t colors = (tex.pal_base + (info & 0x3FFFu) * 4u) % 0x18000u;
+            byte(mode);
+            for (uint32_t i = 0u; i < (mode == 0u ? 3u : mode == 2u ? 4u : 2u); ++i) {
+                half(ReadU16(tex.pal_root + colors + i * 2u));
+            }
+        }
+        return hash;
+    }
+    const uint32_t bits = tex.format == 2u ? 2u : tex.format == 3u ? 4u : tex.format == 7u ? 16u : 8u; // per texel
+    const uint32_t color_mask = tex.format == 1u ? 31u : tex.format == 6u ? 7u : (1u << bits) - 1u;
+    std::array<bool, 256> used{};
+    for (uint32_t i = 0u; i < width * height * bits / 8u; ++i) {
+        const uint32_t value = tex.tex_data[(tex.base + i) & 0x7FFFFu];
+        byte(value);
+        for (uint32_t shift = 0u; shift < 8u; shift += bits) {
+            used[(value >> shift) & color_mask & 0xFFu] = true;
+        }
+    }
+    for (uint32_t i = hole ? 1u : 0u; tex.format != 7u && i < used.size(); ++i) {
+        if (used[i]) {
+            half(ReadU16(tex.pal_data + i * 2u));
+        }
+    }
+    return hash;
+}
+
+
+TextureImage Gpu3d::DecodeTexture(const TexInfo& tex) {
+    TextureImage image;
+    image.width = static_cast<uint32_t>(tex.width_mask) + 1u;
+    image.height = static_cast<uint32_t>(tex.height_mask) + 1u;
+    image.rgba.reserve(static_cast<size_t>(image.width) * image.height * 4u);
+    for (int32_t v = 0; v <= tex.height_mask; ++v) {
+        for (int32_t u = 0; u <= tex.width_mask; ++u) {
+            int32_t r = 0, g = 0, b = 0, a = 0;
+            switch (tex.format) {
+            case 1u: SampleTexel<1u>(tex, u, v, r, g, b, a); break;
+            case 2u: SampleTexel<2u>(tex, u, v, r, g, b, a); break;
+            case 3u: SampleTexel<3u>(tex, u, v, r, g, b, a); break;
+            case 4u: SampleTexel<4u>(tex, u, v, r, g, b, a); break;
+            case 5u: SampleTexel<5u>(tex, u, v, r, g, b, a); break;
+            case 6u: SampleTexel<6u>(tex, u, v, r, g, b, a); break;
+            default: SampleTexel<7u>(tex, u, v, r, g, b, a); break;
+            }
+            for (const int32_t c : {r, g, b}) {
+                image.rgba.push_back(static_cast<uint8_t>((c << 2) | (c >> 4)));
+            }
+            image.rgba.push_back(static_cast<uint8_t>((a << 3) | (a >> 2)));
+        }
+    }
+    return image;
+}
+
+
+void Gpu3d::ReplaceTexture(const Polygon& polygon, TexInfo& tex) {
+    // All but the repeat and flip bits and the coordinate transformation, which are the polygon's own.
+    const uint64_t key = (polygon.texture & 0x3FF0FFFFu) | (static_cast<uint64_t>(polygon.palette) << 32u);
+    const auto [known, unhashed] = texture_hashes_.try_emplace(key, 0u);
+    if (unhashed) {
+        known->second = HashTexture(tex);
+    }
+    const uint64_t hash = known->second;
+    const auto [entry, first_seen] = replacements_.try_emplace(hash);
+    TextureImage& image = entry->second;
+    if (first_seen) {
+        try { // files the player made, on a thread that must not end
+            if (texture_dumper_) {
+                texture_dumper_(hash, DecodeTexture(tex));
+            }
+            if (!texture_loader_ || !texture_loader_(hash, image) || image.width == 0u || image.height == 0u ||
+                image.rgba.size() != static_cast<size_t>(image.width) * image.height * 4u) {
+                image = {};
+            }
+        } catch (...) {
+            image = {};
+        }
+    }
+    if (!image.rgba.empty()) {
+        tex.soft_alpha = tex.format == 1u || tex.format == 6u;
+        tex.format = kReplaced;
+        tex.image = &image;
+    }
+}
+
+
+// Anti-aliasing: the edges at both ends of the row pieces[0] holds. An edge flatter than 45 degrees crosses several
+// columns within one row, some of them past the span at the row's middle: those become pieces of their own, with the
+// attributes along the edge. Returns the number of pieces. Two polygons that share an edge get the same columns and
+// coverages that add up to one, so no seam shows.
+uint32_t Gpu3d::FindRowEdges(const PreparedPolygon& poly, double center, std::array<RowPiece, 3>& pieces,
+    RowEdge& left, RowEdge& right) noexcept {
+    RowPiece& row = pieces[0];
+    left = {row.left.x, 1.0, row.first, row.first};
+    right = {row.right.x, 1.0, row.last, row.last};
+    if (!poly.shallow_edges) {
+        return 1u;
+    }
+    struct Side {
+        const ScreenVertex* a = nullptr;
+        const ScreenVertex* b = nullptr;
+        double x = 0.0, slope = 0.0;
+    };
+    Side sides[2];
+    for (uint32_t i = 0u; i < poly.count; ++i) {
+        const ScreenVertex& a = poly.screen[i];
+        const ScreenVertex& b = poly.screen[i + 1u];
+        // Half open, so that at a vertex every polygon looks at the edge below it.
+        if (!(std::min(a.y, b.y) <= center && center < std::max(a.y, b.y))) {
+            continue;
+        }
+        const double slope = (b.x - a.x) / (b.y - a.y);
+        const Side side{&a, &b, a.x + (center - a.y) * slope, slope};
+        const auto before = [](const Side& one, const Side& other) { // at the same place, the one going left below
+            return std::abs(one.x - other.x) > 1e-9 ? one.x < other.x : one.slope < other.slope;
+        };
+        if (sides[0].a == nullptr || before(side, sides[0])) {
+            sides[0] = side;
+        }
+        if (sides[1].a == nullptr || before(sides[1], side)) {
+            sides[1] = side;
+        }
+    }
+    if (sides[0].a == sides[1].a) {
+        return 1u;
+    }
+    uint32_t count = 1u;
+    for (uint32_t end = 0u; end < 2u; ++end) {
+        const Side& side = sides[end];
+        const double run = std::abs(side.slope);
+        if (run <= 1.0) {
+            continue;
+        }
+        RowEdge& edge = end == 0u ? left : right;
+        const double low = std::min(side.a->x, side.b->x);
+        const double high = std::max(side.a->x, side.b->x);
+        edge.inv_run = 1.0 / run;
+        edge.first = std::max(FastFloorToInt(std::max(edge.x - run * 0.5 - 0.5, low - 1.0)) + 1, FastFloorToInt(low));
+        edge.last = std::min(FastCeilToInt(std::min(edge.x + run * 0.5 - 0.5, high + 1.0)) - 1, FastCeilToInt(high) - 1);
+        const auto on_edge = [&](int32_t column) {
+            const ScreenVertex& a = *side.a;
+            const ScreenVertex& b = *side.b;
+            const double t = Clamp01((column + 0.5 - a.x) / (b.x - a.x));
+            const auto mix = [t](double from, double to) { return from + (to - from) * t; };
+            return ScreenVertex{mix(a.x, b.x), center, mix(a.inv_w, b.inv_w), mix(a.depth, b.depth),
+                mix(a.r, b.r), mix(a.g, b.g), mix(a.b, b.b), mix(a.s, b.s), mix(a.t, b.t)};
+        };
+        if (end == 0u && edge.first < row.first) {
+            pieces[count++] = {on_edge(edge.first), row.left, edge.first, row.first - 1};
+        } else if (end == 1u && edge.last > row.last) {
+            pieces[count++] = {row.right, on_edge(edge.last), row.last + 1, edge.last};
+        }
+    }
+    return count;
+}
+
+
+inline double Gpu3d::Coverage(int32_t column, const RowEdge& left, const RowEdge& right) noexcept {
+    const double middle = column + 0.5;
+    const double from_left = column <= left.last ? Clamp01(0.5 + (middle - left.x) * left.inv_run) : 1.0;
+    const double from_right = column >= right.first ? Clamp01(0.5 + (right.x - middle) * right.inv_run) : 1.0;
+    return from_left + from_right - 1.0;
+}
+
+
 void Gpu3d::RenderFrame(uint16_t disp3dcnt) {
     FinishRender();
     bool same = frame_current_ && frame_regs_ == render_regs_ && frame_flags_ == rendering_flags_ && frame_disp3dcnt_ == disp3dcnt;
@@ -315,10 +545,16 @@ void Gpu3d::RenderFrame(uint16_t disp3dcnt) {
         }
     }
     if (need_tex) {
-        same = !video_.CopyArea(Area::Texture, texture_copy_) && same;
+        if (video_.CopyArea(Area::Texture, texture_copy_)) {
+            texture_hashes_.clear();
+            same = false;
+        }
     }
     if (need_pal) {
-        same = !video_.CopyArea(Area::TexturePalette, palette_copy_) && same;
+        if (video_.CopyArea(Area::TexturePalette, palette_copy_)) {
+            texture_hashes_.clear();
+            same = false;
+        }
         const size_t base_size = palette_copy_.size();
         palette_copy_.resize(base_size + 512u);
         std::memcpy(palette_copy_.data() + base_size, palette_copy_.data(), 512u);
@@ -505,6 +741,13 @@ bool Gpu3d::PreparePolygon(const Polygon& polygon, uint16_t disp3dcnt, int32_t a
     out.shadow = shadow;
     out.fog = (attr & (1u << 15)) != 0u ? kFog : 0u;
     out.antialias = (disp3dcnt & (1u << 4)) != 0u && !out.wireframe && !polygon.translucent;
+    out.shallow_edges = false;
+    const bool has_middle = top <= first_row + 0.5 && first_row + 0.5 < bottom; // not if it lies between two rows' middles
+    for (uint32_t i = 0u; out.antialias && has_middle && i < out.count; ++i) {
+        const ScreenVertex& a = out.screen[i];
+        const ScreenVertex& b = out.screen[i + 1u];
+        out.shallow_edges |= a.y != b.y && std::abs(b.x - a.x) > std::abs(b.y - a.y);
+    }
     out.translucent = polygon.translucent;
     out.flat_color = flat_color;
     out.flat_r = v0.r;
@@ -588,7 +831,10 @@ void Gpu3d::RenderScaled(uint16_t disp3dcnt) noexcept {
             prepared_.pop_back();
             continue;
         }
-        const PreparedPolygon& p = prepared_.back();
+        PreparedPolygon& p = prepared_.back();
+        if (p.tex.format != 0u && (texture_loader_ || texture_dumper_)) {
+            ReplaceTexture(polygon, p.tex);
+        }
         total_rows += static_cast<uint32_t>(p.row_max - p.row_min + 1);
         const uint32_t index = static_cast<uint32_t>(prepared_.size() - 1u);
         if (p.translucent) {
@@ -779,6 +1025,7 @@ void Gpu3d::DrawPreparedPolygon(const PreparedPolygon& poly, uint16_t disp3dcnt,
     case 5u: DrawGeneralPolygon<5u, Scale, Filter>(poly, disp3dcnt, w_buffer, frame_aa, frame_edges, need_opaque_id, need_flags, band, split); return;
     case 6u: DrawGeneralPolygon<6u, Scale, Filter>(poly, disp3dcnt, w_buffer, frame_aa, frame_edges, need_opaque_id, need_flags, band, split); return;
     case 7u: DrawGeneralPolygon<7u, Scale, Filter>(poly, disp3dcnt, w_buffer, frame_aa, frame_edges, need_opaque_id, need_flags, band, split); return;
+    case kReplaced: DrawGeneralPolygon<kReplaced, Scale, false>(poly, disp3dcnt, w_buffer, frame_aa, frame_edges, need_opaque_id, need_flags, band, split); return;
     default: return;
     }
 }
@@ -829,6 +1076,7 @@ void Gpu3d::DrawOpaquePolygon(const PreparedPolygon& poly, bool frame_edges, boo
         }
     }
 
+    std::array<RowPiece, 3> pieces; // out here so that rows do not clear it
     int32_t row = poly.row_min;
     if (split && ((row >> 4) & 1) != band) {
         row = ((row >> 4) + 1) << 4;
@@ -837,16 +1085,24 @@ void Gpu3d::DrawOpaquePolygon(const PreparedPolygon& poly, bool frame_edges, boo
         const int32_t strip_end = split ? std::min(poly.row_max, row | 15) : poly.row_max;
         for (; row <= strip_end; ++row) {
         const double center = std::clamp(row + 0.5, poly.top, poly.bottom);
-        ScreenVertex left;
-        ScreenVertex right;
-        if (!FindSpanEndpoints<Format>(poly.screen.data(), poly.count, center, poly.flat_color, false, left, right)) {
+        if (!FindSpanEndpoints<Format>(poly.screen.data(), poly.count, center, poly.flat_color, false, pieces[0].left, pieces[0].right)) {
             continue;
         }
-        int32_t first_column = FrameAa && poly.antialias ? FastFloorToInt(left.x) : FastCeilToInt(left.x - 0.5);
-        int32_t last_column = (FrameAa && poly.antialias ? FastCeilToInt(right.x) : FastCeilToInt(right.x - 0.5)) - 1;
-        if (last_column < first_column) {
-            last_column = first_column;
-        }
+        const bool blend_edges = FrameAa && poly.antialias;
+        pieces[0].first = blend_edges ? FastFloorToInt(pieces[0].left.x) : FastCeilToInt(pieces[0].left.x - 0.5);
+        pieces[0].last = std::max(
+            (blend_edges ? FastCeilToInt(pieces[0].right.x) : FastCeilToInt(pieces[0].right.x - 0.5)) - 1, pieces[0].first);
+        RowEdge left_edge;
+        RowEdge right_edge;
+        const uint32_t piece_count = blend_edges ? FindRowEdges(poly, center, pieces, left_edge, right_edge) : 1u;
+        for (uint32_t piece = 0u; piece < piece_count; ++piece) {
+        const ScreenVertex left = pieces[piece].left;
+        const ScreenVertex right = pieces[piece].right;
+        const int32_t first_column = pieces[piece].first;
+        const int32_t last_column = pieces[piece].last;
+        // The outline's columns: up to the first of these, and from the second on.
+        const int32_t outline_left = piece != 0u ? last_column : blend_edges ? std::max(left_edge.last, first_column) : first_column;
+        const int32_t outline_right = blend_edges ? std::min(right_edge.first, last_column) : last_column;
         const int32_t col_start = std::max(first_column, 0);
         const int32_t col_end = std::min(last_column, static_cast<int32_t>(kWidth) - 1);
         if (col_start > col_end) {
@@ -902,6 +1158,13 @@ void Gpu3d::DrawOpaquePolygon(const PreparedPolygon& poly, bool frame_edges, boo
                     }
                 };
                 const auto draw_edge = [&](int32_t column) noexcept {
+                    double coverage = 1.0;
+                    if (blend_edges) {
+                        coverage = Coverage(column, left_edge, right_edge);
+                        if (piece != 0u && coverage <= 0.0) {
+                            return;
+                        }
+                    }
                     const double t = Clamp01((static_cast<double>(column) + 0.5 - left.x) * inv_span);
                     const uint32_t depth = static_cast<uint32_t>(left.depth + d_depth * t);
                     const bool depth_ok = depth < depth_row[column];
@@ -938,17 +1201,11 @@ void Gpu3d::DrawOpaquePolygon(const PreparedPolygon& poly, bool frame_edges, boo
                             behind_alpha_row[column] = 31u;
                             return;
                         }
-                        if (poly.antialias) {
-                            const double coverage = Clamp01(
-                                std::min(static_cast<double>(column + 1), right.x) - std::max(static_cast<double>(column), left.x));
-                            if (coverage < 1.0) {
-                                behind_rgb_row[column] = rgb6_row[column];
-                                behind_depth_row[column] = depth_row[column];
-                                behind_alpha_row[column] = alpha_row[column];
-                                coverage_row[column] = CoverageByte(coverage);
-                            } else {
-                                coverage_row[column] = 0u;
-                            }
+                        if (coverage < 1.0) {
+                            behind_rgb_row[column] = rgb6_row[column];
+                            behind_depth_row[column] = depth_row[column];
+                            behind_alpha_row[column] = alpha_row[column];
+                            coverage_row[column] = CoverageByte(coverage);
                         } else {
                             coverage_row[column] = 0u;
                         }
@@ -957,11 +1214,11 @@ void Gpu3d::DrawOpaquePolygon(const PreparedPolygon& poly, bool frame_edges, boo
                     alpha_row[column] = 31u;
                     depth_row[column] = depth;
                 };
-                if (col_start == first_column) {
-                    draw_edge(col_start);
+                for (int32_t column = col_start; column <= std::min(outline_left, col_end); ++column) {
+                    draw_edge(column);
                 }
-                const int32_t in_start = col_start == first_column ? col_start + 1 : col_start;
-                const int32_t in_end = col_end == last_column ? col_end - 1 : col_end;
+                const int32_t in_start = std::max(col_start, outline_left + 1);
+                const int32_t in_end = std::min(col_end, outline_right - 1);
                 if (in_start <= in_end) {
                     const bool both_repeat = wrap_s == 1u && wrap_t == 1u;
                     int32_t column = in_start;
@@ -1079,14 +1336,19 @@ void Gpu3d::DrawOpaquePolygon(const PreparedPolygon& poly, bool frame_edges, boo
                         }
                     }
                 }
-                if (col_end == last_column && col_end >= in_start) { // not already drawn as the left edge
-                    draw_edge(col_end);
+                for (int32_t column = std::max(in_start, outline_right); column <= col_end; ++column) { // not already drawn as the left edge
+                    draw_edge(column);
                 }
                 continue;
             }
         }
         double col_center = static_cast<double>(col_start) + 0.5;
         for (int32_t column = col_start; column <= col_end; ++column, col_center += 1.0) {
+            const bool on_outline = column <= outline_left || column >= outline_right;
+            const double coverage = blend_edges && on_outline ? Coverage(column, left_edge, right_edge) : 1.0;
+            if (piece != 0u && coverage <= 0.0) {
+                continue;
+            }
             const double t = Clamp01((col_center - left.x) * inv_span);
             const uint32_t depth = static_cast<uint32_t>(left.depth + d_depth * t);
             const bool depth_ok = depth < depth_row[column];
@@ -1156,17 +1418,11 @@ void Gpu3d::DrawOpaquePolygon(const PreparedPolygon& poly, bool frame_edges, boo
                     behind_alpha_row[column] = 31u;
                     continue;
                 }
-                if (poly.antialias && (column == first_column || column == last_column)) {
-                    const double coverage = Clamp01(
-                        std::min(static_cast<double>(column + 1), right.x) - std::max(static_cast<double>(column), left.x));
-                    if (coverage < 1.0) {
-                        behind_rgb_row[column] = rgb6_row[column];
-                        behind_depth_row[column] = depth_row[column];
-                        behind_alpha_row[column] = alpha_row[column];
-                        coverage_row[column] = CoverageByte(coverage);
-                    } else {
-                        coverage_row[column] = 0u;
-                    }
+                if (coverage < 1.0) {
+                    behind_rgb_row[column] = rgb6_row[column];
+                    behind_depth_row[column] = depth_row[column];
+                    behind_alpha_row[column] = alpha_row[column];
+                    coverage_row[column] = CoverageByte(coverage);
                 } else {
                     coverage_row[column] = 0u;
                 }
@@ -1178,9 +1434,10 @@ void Gpu3d::DrawOpaquePolygon(const PreparedPolygon& poly, bool frame_edges, boo
                 opaque_id_row[column] = uid;
             }
             if (need_flags) {
-                const bool outline = frame_edges && (row_outline || column == first_column || column == last_column);
+                const bool outline = frame_edges && (row_outline || on_outline);
                 flags_row[column] = static_cast<uint8_t>(poly.fog | (outline ? kEdge : 0u));
             }
+        }
         }
         }
         row += 16;
@@ -1209,6 +1466,7 @@ void Gpu3d::DrawGeneralPolygon(const PreparedPolygon& poly, uint16_t disp3dcnt, 
     uint32_t* const behind_depth_base = behind_depth_.data();
     uint8_t* const behind_alpha_base = behind_alpha_.data();
 
+    std::array<RowPiece, 3> pieces; // out here so that rows do not clear it
     int32_t row = poly.row_min;
     if (split && ((row >> 4) & 1) != band) {
         row = ((row >> 4) + 1) << 4;
@@ -1217,16 +1475,23 @@ void Gpu3d::DrawGeneralPolygon(const PreparedPolygon& poly, uint16_t disp3dcnt, 
         const int32_t strip_end = split ? std::min(poly.row_max, row | 15) : poly.row_max;
         for (; row <= strip_end; ++row) {
         const double center = std::clamp(row + 0.5, poly.top, poly.bottom);
-        ScreenVertex left;
-        ScreenVertex right;
-        if (!FindSpanEndpoints<Format>(poly.screen.data(), poly.count, center, poly.flat_color, w_buffer, left, right)) {
+        if (!FindSpanEndpoints<Format>(poly.screen.data(), poly.count, center, poly.flat_color, w_buffer, pieces[0].left, pieces[0].right)) {
             continue;
         }
-        int32_t first_column = poly.antialias ? FastFloorToInt(left.x) : FastCeilToInt(left.x - 0.5);
-        int32_t last_column = (poly.antialias ? FastCeilToInt(right.x) : FastCeilToInt(right.x - 0.5)) - 1;
-        if (last_column < first_column) {
-            last_column = first_column;
-        }
+        const bool blend_edges = poly.antialias;
+        pieces[0].first = blend_edges ? FastFloorToInt(pieces[0].left.x) : FastCeilToInt(pieces[0].left.x - 0.5);
+        pieces[0].last = std::max(
+            (blend_edges ? FastCeilToInt(pieces[0].right.x) : FastCeilToInt(pieces[0].right.x - 0.5)) - 1, pieces[0].first);
+        RowEdge left_edge;
+        RowEdge right_edge;
+        const uint32_t piece_count = blend_edges ? FindRowEdges(poly, center, pieces, left_edge, right_edge) : 1u;
+        for (uint32_t piece = 0u; piece < piece_count; ++piece) {
+        const ScreenVertex left = pieces[piece].left;
+        const ScreenVertex right = pieces[piece].right;
+        const int32_t first_column = pieces[piece].first;
+        const int32_t last_column = pieces[piece].last;
+        const int32_t outline_left = piece != 0u ? last_column : blend_edges ? std::max(left_edge.last, first_column) : first_column;
+        const int32_t outline_right = blend_edges ? std::min(right_edge.first, last_column) : last_column;
         const int32_t col_start = std::max(first_column, 0);
         const int32_t col_end = std::min(last_column, static_cast<int32_t>(kWidth) - 1);
         if (col_start > col_end) {
@@ -1266,6 +1531,11 @@ void Gpu3d::DrawGeneralPolygon(const PreparedPolygon& poly, uint16_t disp3dcnt, 
         double col_center = static_cast<double>(col_start) + 0.5;
         for (int32_t column = col_start; column <= col_end; ++column, col_center += 1.0) {
             if (poly.wireframe && !row_outline && column != first_column && column != last_column) {
+                continue;
+            }
+            const bool on_outline = column <= outline_left || column >= outline_right;
+            const double coverage = blend_edges && on_outline ? Coverage(column, left_edge, right_edge) : 1.0;
+            if (piece != 0u && coverage <= 0.0) {
                 continue;
             }
             if (early_translucent_id && translucent_id_row[column] == poly.id) {
@@ -1335,17 +1605,10 @@ void Gpu3d::DrawGeneralPolygon(const PreparedPolygon& poly, uint16_t disp3dcnt, 
                 red = highlight ? red : toon_r;
             }
             if constexpr (Format != 0u) {
-                int32_t fs, ft;
-#ifdef EMUGBDS_GPU3D_SSE2
-                FloorPair(v_left_st, v_d_st, t, w, fs, ft);
-#else
-                fs = FastFloorToInt((left.s + d_s * t) * w);
-                ft = FastFloorToInt((left.t + d_t * t) * w);
-#endif
-                const int32_t u = WrapCoord(fs >> 4, poly.tex.width_mask, poly.tex.wrap_s);
-                const int32_t v = WrapCoord(ft >> 4, poly.tex.height_mask, poly.tex.wrap_t);
                 int32_t tr, tg, tb, ta;
-                if constexpr (Filter) {
+                if constexpr (Format == kReplaced) {
+                    SampleImage(poly.tex, (left.s + d_s * t) * w / 16.0, (left.t + d_t * t) * w / 16.0, tr, tg, tb, ta);
+                } else if constexpr (Filter) {
                     const double ss = (left.s + d_s * t) * w / 16.0 - 0.5;
                     const double tt = (left.t + d_t * t) * w / 16.0 - 0.5;
                     const int32_t su = FastFloorToInt(ss), tv = FastFloorToInt(tt);
@@ -1365,6 +1628,15 @@ void Gpu3d::DrawGeneralPolygon(const PreparedPolygon& poly, uint16_t disp3dcnt, 
                     tg = aa > 0 ? static_cast<int32_t>(gg / aa + 0.5) : 0;
                     tb = aa > 0 ? static_cast<int32_t>(bb / aa + 0.5) : 0;
                 } else {
+                    int32_t fs, ft;
+#ifdef EMUGBDS_GPU3D_SSE2
+                    FloorPair(v_left_st, v_d_st, t, w, fs, ft);
+#else
+                    fs = FastFloorToInt((left.s + d_s * t) * w);
+                    ft = FastFloorToInt((left.t + d_t * t) * w);
+#endif
+                    const int32_t u = WrapCoord(fs >> 4, poly.tex.width_mask, poly.tex.wrap_s);
+                    const int32_t v = WrapCoord(ft >> 4, poly.tex.height_mask, poly.tex.wrap_t);
                     SampleTexel<Format>(poly.tex, u, v, tr, tg, tb, ta);
                 }
                 if (poly.mode == 1u) { // decal
@@ -1435,17 +1707,11 @@ void Gpu3d::DrawGeneralPolygon(const PreparedPolygon& poly, uint16_t disp3dcnt, 
                 }
             } else {
                 if (frame_aa) {
-                    if (poly.antialias && (column == first_column || column == last_column)) {
-                        const double coverage = Clamp01(
-                            std::min(static_cast<double>(column + 1), right.x) - std::max(static_cast<double>(column), left.x));
-                        if (coverage < 1.0) {
-                            behind_rgb_row[column] = rgb6_row[column];
-                            behind_depth_row[column] = depth_row[column];
-                            behind_alpha_row[column] = alpha_row[column];
-                            coverage_row[column] = CoverageByte(coverage);
-                        } else {
-                            coverage_row[column] = 0u;
-                        }
+                    if (coverage < 1.0) {
+                        behind_rgb_row[column] = rgb6_row[column];
+                        behind_depth_row[column] = depth_row[column];
+                        behind_alpha_row[column] = alpha_row[column];
+                        coverage_row[column] = CoverageByte(coverage);
                     } else {
                         coverage_row[column] = 0u;
                     }
@@ -1460,10 +1726,11 @@ void Gpu3d::DrawGeneralPolygon(const PreparedPolygon& poly, uint16_t disp3dcnt, 
                     opaque_id_row[column] = uid;
                 }
                 if (need_flags) {
-                    const bool outline = frame_edges && (row_outline || column == first_column || column == last_column);
+                    const bool outline = frame_edges && (row_outline || on_outline);
                     flags_row[column] = static_cast<uint8_t>((flags_row[column] & kStencil) | poly.fog | (outline ? kEdge : 0u));
                 }
             }
+        }
         }
         }
         row += 16;

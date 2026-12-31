@@ -56,6 +56,12 @@ public:
             core_->SetVideoOptions(scale, texture_filter, widescreen);
         }
     }
+    // For the running core only: a new one starts without.
+    void SetTextureHooks(inds::TextureLoader loader, inds::TextureDumper dumper) {
+        if (core_) {
+            core_->SetTextureHooks(std::move(loader), std::move(dumper));
+        }
+    }
     void SetSlot2GuitarFrets(uint8_t frets) noexcept { if (core_) core_->SetSlot2GuitarFrets(frets); }
     void SetSlot2Paddle(uint16_t pos) noexcept { if (core_) core_->SetSlot2Paddle(pos); }
     void SetSlot2Motion(int x, int y) noexcept { if (core_) core_->SetSlot2Motion(x, y); }

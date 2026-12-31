@@ -180,6 +180,7 @@ set(EMUGBDS_WINDOW_SOURCES
     host/src/frontend/AppDebug.cpp
     host/src/frontend/AppInfo.cpp
     host/src/frontend/FileBrowser.cpp
+    host/src/frontend/TexturePack.cpp
     host/src/frontend/Theme.cpp
     host/src/frontend/WindowsShell.cpp
 )

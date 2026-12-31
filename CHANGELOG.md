@@ -10,6 +10,13 @@ Game Boy and Game Boy Color
   sprites are not emulated, and only player one has a gamepad.
 - Save states are now version 20. Older ones still load; a state made before this version goes on without Super Game Boy features until the game is reset.
 
+Nintendo DS
+- Improved **3D anti-aliasing**: edges flatter than 45 degrees are now blended by how much of each pixel they cover, at 1x and at every HD scale.
+  Before, only their row ends were.
+- Added **custom 3D texture packs** (PNG or BMP, any size) and a switch that dumps a game's own textures to start from, both under
+  **Settings > Video** and off by default. See [docs/TEXTURE_PACKS.md](docs/TEXTURE_PACKS.md).
+- The start page shows the DS games' own icons.
+
 ## 0.7.0
 
 Graphics, filters, and performance

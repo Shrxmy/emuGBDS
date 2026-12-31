@@ -162,6 +162,7 @@ private:
     struct RecentGame { // a row of the start page
         std::string rom;
         bool missing = false;
+        ImTextureID icon = 0u; // a DS game's own; 0: the cartridge is drawn
     };
     struct VaultRow {
         core::VaultEntry entry;

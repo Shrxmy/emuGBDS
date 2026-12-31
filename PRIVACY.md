@@ -35,6 +35,7 @@ These files are not encrypted, and emuGBDS sends none of them. Beside `emugbds.e
 | `emugbds.log`, `emugbds.log.old` | When it started, and errors. Messages can name files and folders. A log past 256 KB becomes the `.old` one. |
 | `states` | Save states: the console's memory, a small picture and the playing time. |
 | `screenshots`, `dumps`, `reports` | Only what you make yourself. |
+| `textures` | Your DS texture packs, and the textures a game shows while **Dump 3D textures** is on. |
 | `rescued-saves` | Copies of saves that could not be written to their place. |
 
 Beside each game: its save (`.sav`), up to 20 earlier versions in `.sav.vault` (five at first), and a `.sav.lock` while it

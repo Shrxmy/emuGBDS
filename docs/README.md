@@ -9,6 +9,7 @@ If you are new to this codebase, read in this order:
 5. `docs/DUAL_SLOT.md` (DS card and GBA cartridge together, DS Download Play)
 6. `docs/RELEASING.md` (making and checking a release)
 7. `docs/ROADMAP.md`
+8. `docs/TEXTURE_PACKS.md` (replacing the 3D textures of DS games)
 
 ## Quick Start
 

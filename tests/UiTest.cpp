@@ -6,6 +6,7 @@
 // Everything it writes goes under the system's temporary folder.
 
 #include "AppWindow.h"
+#include "TexturePack.h"
 #include "emugbds/boot/BootPolicy.h"
 #include "emugbds/core/SaveFile.h"
 #include "emugbds/frontend/SaveSlots.h"
@@ -372,6 +373,45 @@ double WaitSeconds(Ui& ui) {
     return std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count();
 }
 
+// A DS game's own icon on the start page, with whichever renderer runs. Leaves the list as it was.
+void BannerIcon(Ui& ui, const fs::path& folder) {
+    App& app = ui.app;
+    const auto listed = app.settings_.recent_roms;
+    const fs::path rom = folder / "Paper Lantern.nds";
+    std::vector<uint8_t> bytes = Bytes(folder / "ds.nds");
+    const size_t banner = bytes.size();
+    for (int i = 0; i < 4; ++i) {
+        bytes[0x68u + static_cast<size_t>(i)] = static_cast<uint8_t>(banner >> (8 * i));
+    }
+    bytes.resize(banner + 0x240u);
+    bytes[banner] = 1u; // version
+    std::fill_n(bytes.begin() + static_cast<std::ptrdiff_t>(banner) + 0x20, 0x200, uint8_t{0x11u}); // colour 1 everywhere:
+    bytes[banner + 0x222u] = 0x1Fu; // red
+    Write(rom, bytes);
+    app.settings_.AddRecentRom(rom.u8string());
+    app.recents_stale_ = true;
+    ui.Frames(2);
+    const auto icon = [&] {
+        const auto game = std::find_if(app.recents_.begin(), app.recents_.end(), [&](const auto& entry) { return entry.rom == rom.u8string(); });
+        return game != app.recents_.end() ? game->icon : ImTextureID{0};
+    };
+    const ImTextureID first = icon();
+    Expect(first != 0, "the start page has the game's own icon");
+    ui.Shot("start-banner");
+    const bool opengl = app.gl_context_ != nullptr;
+    Expect(!opengl || glIsTexture(static_cast<GLuint>(first)), "as a texture");
+    bytes[0x68u] = bytes[0x69u] = bytes[0x6Au] = bytes[0x6Bu] = 0u;
+    Write(rom, bytes);
+    app.recents_stale_ = true;
+    ui.Frames(2);
+    Expect(icon() == 0 && !app.quit_, "a game without one gets the cartridge");
+    Expect(!opengl || !glIsTexture(static_cast<GLuint>(first)), "and the texture is gone");
+    app.settings_.recent_roms = listed;
+    app.recents_stale_ = true;
+    ui.Frames(2);
+    fs::remove(rom);
+}
+
 void StartPageLook(const fs::path& gba) {
     Ui ui;
     const auto resize = [&ui](int width, int height) {
@@ -381,6 +421,7 @@ void StartPageLook(const fs::path& gba) {
     ui.app.settings_.recent_roms.clear();
     resize(720, 526);
     ui.Shot("start-first-run");
+    BannerIcon(ui, gba.parent_path());
     for (const char* name : {"Moonlit Garden.nds", "Tiny Harbor.gba", "Clockwork Kingdom - The Long Winter (Europe) (En,Fr,De,Es,It).nds",
              "Pocket Trail.gb", "Star Courier.nds", "Prism Isle.gbc", "Rainy Day Racers.gba"}) {
         ui.app.settings_.AddRecentRom((gba.parent_path() / name).u8string());
@@ -618,6 +659,7 @@ void VulkanWorkflow(const fs::path& gba) {
             const auto discrete = std::find_if(ui.app.gpu_devices_.begin(), ui.app.gpu_devices_.end(), [](const auto& gpu) { return gpu.type == "Discrete"; });
             if (discrete != ui.app.gpu_devices_.end()) Expect(ui.app.gpu_name_ == discrete->name, "a missing GPU preference falls back to Auto and prefers the dedicated GPU");
             Expect(ui.app.logo_ != 0, "Vulkan uploads the application logo");
+            BannerIcon(ui, gba.parent_path());
             ui.Drop(gba);
             ui.app.settings_.lcd_ghosting = true;
             ui.app.settings_.color_correction = true;
@@ -683,6 +725,7 @@ void SoftwareWorkflow(const fs::path& gba) {
         if (ui.ready && ui.app.using_software_) {
             auto& app = ui.app;
             SDL_ShowWindow(app.window_);
+            BannerIcon(ui, gba.parent_path());
             ui.Drop(gba);
             Expect(app.have_frame_ && app.logo_, "Software uploads real game frames and the application logo");
             for (int filter = 0; filter < 7; ++filter) {
@@ -1244,6 +1287,52 @@ void PerGameSettings(const fs::path& gba, const fs::path& other) {
     Expect(ui.app.bindings_[0] == SDL_SCANCODE_Q, "unticking follows the settings for all games again");
     ui.Click("/##page_", "Use the settings for all games");
     Expect(ui.app.settings_.games.empty() && ui.app.Scale() == 4 && !ui.app.Muted(), "one button drops all of them");
+}
+
+void TexturePacks(const fs::path& nds) {
+    using emugbds::inds::TextureImage;
+    const fs::path folder = g_home / "textures" / fs::u8path("p\xC3\xA4" "ck");
+    TextureImage picture{2u, 1u, {1u, 2u, 3u, 255u, 40u, 50u, 60u, 132u}};
+    const auto dump = DumpTexturesTo(folder);
+    Expect(static_cast<bool>(dump) && !LoadTexturesFrom(folder), "an empty folder is no pack");
+    dump(0x0123456789ABCDEFu, picture);
+    const fs::path png = folder / "0123456789abcdef.png";
+    Expect(fs::is_regular_file(png), "a texture is dumped under its hash");
+    const auto written = Bytes(png);
+    picture.rgba[0] = 99u;
+    dump(0x0123456789ABCDEFu, picture);
+    Expect(Bytes(png) == written, "a file that is there is left alone");
+    fs::copy_file(png, folder / "00000000000000AA.PNG");
+    fs::copy_file(png, folder / "notes.png");
+    Write(folder / "00000000000000bb.png", {0x89u, 'P', 'N', 'G', 0u});
+    SDL_Surface* bmp = SDL_CreateSurface(3, 2, SDL_PIXELFORMAT_RGB24);
+    SDL_FillSurfaceRect(bmp, nullptr, SDL_MapSurfaceRGB(bmp, 10, 20, 30));
+    SDL_SaveBMP(bmp, (folder / "00000000000000cc.bmp").u8string().c_str());
+    SDL_DestroySurface(bmp);
+    auto load = LoadTexturesFrom(folder);
+    TextureImage back;
+    Expect(load && load(0x0123456789ABCDEFu, back) && back.width == 2u && back.height == 1u &&
+        back.rgba == std::vector<uint8_t>({1u, 2u, 3u, 255u, 40u, 50u, 60u, 132u}), "and comes back as it was");
+    Expect(load && load(0xAAu, back) && back.width == 2u, "in capitals as well");
+    Expect(load && load(0xCCu, back) && back.width == 3u && back.height == 2u && back.rgba[0] == 10u && back.rgba[2] == 30u && back.rgba[3] == 255u, "a BMP is read");
+    Expect(load && !load(0xBBu, back) && !load(0xDDu, back), "a broken file and an unknown texture are not");
+
+    Ui ui;
+    App& app = ui.app;
+    ui.Drop(nds);
+    Expect(!app.settings_.ds_custom_textures && !app.settings_.ds_dump_textures, "texture packs are off at first");
+    const auto header = Bytes(nds);
+    const fs::path game = g_home / "textures" / std::string(header.begin() + 0x0C, header.begin() + 0x10); // the game code
+    Expect(!fs::exists(game), "and nothing is written");
+    ui.Settings("Video");
+    ui.Click("/##page_", "Custom 3D texture packs");
+    Expect(app.settings_.ds_custom_textures && !fs::exists(game), "a pack is only read");
+    ui.Click("/##page_", "Dump 3D textures");
+    Expect(app.settings_.ds_dump_textures && fs::is_directory(game / "dump"), "dumps have a folder named after the game code");
+    ui.Shot("settings-textures");
+    ui.Click("/##page_", "Custom 3D texture packs");
+    ui.Click("/##page_", "Dump 3D textures");
+    Expect(!app.settings_.ds_custom_textures && !app.settings_.ds_dump_textures && !app.quit_, "both switch off again");
 }
 
 void SettingsPages(const fs::path& gba) {
@@ -2506,6 +2595,7 @@ int main(int argc, char** argv) {
             {"memory_viewer", [&] { MemoryViewer(roms / "ui.gba", roms / "ds.nds"); }},
             {"properties_and_report", [&] { PropertiesAndReport(roms / "ui.gba", roms / "ds.nds"); }},
             {"settings_pages", [&] { SettingsPages(roms / "ui.gba"); }},
+            {"texture_packs", [&] { TexturePacks(roms / "ds.nds"); }},
             {"gb_workflow", [&] { GbWorkflow(roms / "test.gb"); }},
             {"ds_and_menus", [&] { DsAndMenus(roms / "ds.nds"); }},
             {"vault", [&] { Vault(roms / "ui.gba"); }},

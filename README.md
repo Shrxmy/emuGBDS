@@ -30,6 +30,9 @@ Most games boot right away without extra files. If you want authentic boot anima
 
 emuGBDS never connects to the internet. To update, close the app, unzip the new release and drop its files over your old ones: your settings, saves and save states stay put. Every release ships with a `.sha256` file so you can check your download with `Get-FileHash emuGBDS-0.7.0-windows-x64.zip`.
 
+> **Windows SmartScreen:** releases are not code-signed, so Windows may warn on first start. Pick **More info → Run anyway**.
+> Before you do, check that the zip's SHA-256 matches the `.sha256` file on the release page.
+
 Hit `Ctrl+,` anytime for **Settings** (graphics backend, GPU selection, filters, HD 3D, rewind, Slot-2 peripherals, and more), or pick **This game** to give an individual game its own controls, volume, video filter, HD 3D, layout, or rotation.
 
 ## Quick reference
@@ -97,6 +100,13 @@ Open two windows with separately named ROM copies (like `Game.nds` and `Game 2.n
 Game Boy and Game Boy Color games use a link cable between two windows the same way. Switch both on or off in **Settings → General**.
 
 [See a Pokemon Black wireless session](docs/images/ds-local-wireless-pokemon-black.png)
+
+</details>
+
+<details>
+<summary><strong>DS texture packs</strong></summary>
+
+**Settings → Video → Custom 3D texture packs** shows your own PNG or BMP pictures in place of a DS game's 3D textures. **Dump 3D textures** next to it writes the game's own, already named, for you to repaint. [How to make a pack](docs/TEXTURE_PACKS.md)
 
 </details>
 

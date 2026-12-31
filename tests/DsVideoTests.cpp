@@ -834,6 +834,219 @@ void TestIndsGpu3dWidescreen(TestContext& t) {
     t.Expect(near_to(span(perspective, 0x800, -0x1000, true), 64, 191), "3D on the touch screen stays where the game expects the pen");
 }
 
+// The 3D engine with an identity camera, one screen pixel (at 1x) to 1/128 across and 1/96 down.
+struct Gpu3dScene {
+    emugbds::inds::VideoMemory video;
+    emugbds::inds::Gpu3d gpu{video};
+
+    Gpu3dScene() { gpu.WriteWord(0x04000354u, 0x7FFFu, 0xFFFFFFFFu); } // CLEAR_DEPTH: far
+    void Port(uint32_t command, uint32_t value) { gpu.WriteWord(0x04000400u + command * 4u, value, 0xFFFFFFFFu); }
+    // x and y in screen pixels, z in clip space; u and v in texels.
+    void Vertex(double x, double y, double z = 0.0, int32_t u = 0, int32_t v = 0) {
+        const auto fixed = [](double value) { return static_cast<uint32_t>(std::lround(value * 4096.0)) & 0xFFFFu; };
+        Port(0x22u, (static_cast<uint32_t>(u * 16) & 0xFFFFu) | (static_cast<uint32_t>(v * 16) << 16u));
+        Port(0x23u, fixed(x / 128.0 - 1.0) | (fixed(1.0 - y / 96.0) << 16u));
+        Port(0x23u, fixed(z));
+    }
+    void Begin(uint32_t primitive, uint32_t color, uint32_t attr = 0x001F00C0u) { // alpha 31, both sides
+        Port(0x29u, attr);
+        Port(0x40u, primitive);
+        Port(0x20u, color);
+    }
+    void Show(uint16_t disp3dcnt) {
+        Port(0x50u, 0u);
+        gpu.Advance(1u << 20);
+        gpu.StartVBlank();
+        gpu.RenderFrame(disp3dcnt);
+    }
+    uint16_t Color(uint32_t x, uint32_t y) const { return gpu.scale() > 1u ? gpu.hd_color(x, y) : gpu.color(x, y); }
+    uint8_t Alpha(uint32_t x, uint32_t y) const { return gpu.scale() > 1u ? gpu.hd_alpha(x, y) : gpu.alpha(x, y); }
+};
+
+void TestIndsGpu3dDiagonalAntialiasing(TestContext& t) {
+    constexpr uint16_t kAntialias = 1u << 4;
+    Gpu3dScene scene;
+    auto& gpu = scene.gpu;
+    gpu.WriteWord(0x04000350u, 0x001F0000u, 0xFFFFFFFFu); // CLEAR_COLOR: black, opaque
+    for (int scale = 1; scale <= 4; ++scale) {
+        gpu.SetVideoOptions(scale, false);
+        const std::string at = " at " + std::to_string(scale) + "x";
+        const uint32_t s = static_cast<uint32_t>(scale);
+        // White below an edge that falls by `drop` lines over 200 columns: from flat to steeper than 45 degrees.
+        for (const double drop : {10.0, 50.0, 140.0, 180.0}) {
+            const std::string edge = " (an edge falling " + std::to_string(static_cast<int>(drop)) + " lines)" + at;
+            const auto draw = [&](uint16_t control) {
+                scene.Begin(0u, 0x7FFFu);
+                scene.Vertex(20.0, 5.0);
+                scene.Vertex(20.0, 5.0 + drop);
+                scene.Vertex(220.0, 5.0 + drop);
+                scene.Show(control);
+            };
+            // The white of a column adds up to the height of the triangle there; most columns end in a grey.
+            const auto measure = [&] {
+                double worst = 0.0;
+                uint32_t greys = 0u;
+                for (uint32_t x = 30u * s; x < 200u * s; ++x) {
+                    double white = 0.0;
+                    for (uint32_t y = 0u; y < 192u * s; ++y) {
+                        const uint32_t level = scene.Color(x, y) & 31u;
+                        white += level / 31.0;
+                        greys += level != 0u && level != 31u ? 1u : 0u;
+                    }
+                    worst = std::max(worst, std::abs(white - drop * (220.0 * s - x - 0.5) / 200.0));
+                }
+                return std::pair{worst, greys};
+            };
+            draw(0u);
+            const auto [hard_error, hard_greys] = measure();
+            t.Expect(hard_greys == 0u && hard_error > 0.35, "without anti-aliasing the edge is hard" + edge);
+            draw(kAntialias);
+            const auto [error, greys] = measure();
+            t.Expect(greys > 100u * s && error < 0.15, "with it the edge is blended by how much it covers" + edge);
+            t.Expect(scene.Color(25u * s, (5u + static_cast<uint32_t>(drop) - 2u) * s) == 0x7FFFu, "the inside stays solid" + edge);
+        }
+        // Three triangles that meet inside a square, tilted away and in either order: no seam shows the black behind.
+        for (const bool backwards : {false, true}) {
+            struct Corner { double x, y, z; };
+            const Corner corners[4] = {{30.0, 20.0, 0.1}, {230.0, 20.0, 0.3}, {230.0, 150.0, 0.6}, {30.0, 150.0, 0.4}};
+            const Corner middle{101.3, 41.7, 0.1 + 0.2 * 71.3 / 200.0 + 0.3 * 21.7 / 130.0};
+            for (int i = 0; i < 4; ++i) {
+                const int from = backwards ? 3 - i : i;
+                const Corner& a = corners[from];
+                const Corner& b = corners[(from + 1) % 4];
+                scene.Begin(0u, 0x7FFFu);
+                scene.Vertex(a.x, a.y, a.z);
+                scene.Vertex(b.x, b.y, b.z);
+                scene.Vertex(middle.x, middle.y, middle.z);
+            }
+            scene.Show(kAntialias);
+            uint32_t seams = 0u;
+            for (uint32_t y = 22u * s; y < 148u * s; ++y) {
+                for (uint32_t x = 32u * s; x < 228u * s; ++x) {
+                    seams += scene.Color(x, y) != 0x7FFFu ? 1u : 0u;
+                }
+            }
+            t.Expect(seams == 0u, "triangles side by side leave no seam" + at + ": " + std::to_string(seams));
+        }
+    }
+    // Over a transparent rear plane the edge becomes translucent, for the 2D picture behind to show through.
+    gpu.SetVideoOptions(1, false);
+    gpu.WriteWord(0x04000350u, 0u, 0xFFFFFFFFu);
+    scene.Begin(0u, 0x7FFFu);
+    scene.Vertex(20.0, 5.0);
+    scene.Vertex(20.0, 55.0);
+    scene.Vertex(220.0, 55.0);
+    scene.Show(kAntialias);
+    uint32_t translucent = 0u;
+    for (uint32_t y = 0u; y < 192u; ++y) {
+        translucent += scene.Alpha(100u, y) != 0u && scene.Alpha(100u, y) != 31u ? 1u : 0u;
+    }
+    t.Expect(translucent != 0u && translucent <= 2u, "a shallow edge over nothing is translucent");
+}
+
+void TestIndsGpu3dTextureReplacement(TestContext& t) {
+    using emugbds::inds::TextureImage;
+    Gpu3dScene scene;
+    auto& gpu = scene.gpu;
+    auto& video = scene.video;
+    // Fills 16-bit words of texture slot 0 (bank A) or the texture palette (bank E).
+    const auto fill = [&](uint32_t bank, uint32_t at, const std::vector<uint16_t>& words) {
+        video.SetBankControl(bank, 0x80u);
+        std::memcpy(video.CpuPointer(true, (bank == 0u ? 0x06800000u : 0x06880000u) + at), words.data(), words.size() * 2u);
+        video.SetBankControl(bank, 0x83u);
+    };
+    const auto square = [&](uint32_t texture, uint32_t palette = 0u, uint32_t attr = 0x001F00C0u) { // 8 texels over 128 pixels
+        scene.Port(0x2Au, texture);
+        scene.Port(0x2Bu, palette);
+        scene.Begin(1u, 0x7FFFu, attr);
+        scene.Vertex(64.0, 32.0, 0.0, 0, 0);
+        scene.Vertex(192.0, 32.0, 0.0, 8, 0);
+        scene.Vertex(192.0, 160.0, 0.0, 8, 8);
+        scene.Vertex(64.0, 160.0, 0.0, 0, 8);
+        scene.Show(1u); // texture mapping
+    };
+    constexpr uint32_t kDirect = 7u << 26, kSixteen = 3u << 26, kA5I3 = 6u << 26;
+    fill(0u, 0u, std::vector<uint16_t>(64u, 0x83E0u)); // 8x8, green
+    square(kDirect);
+    t.Expect(scene.Color(100u, 90u) == 0x03E0u, "without a pack the game's texture shows");
+
+    std::vector<uint64_t> asked;
+    std::vector<TextureImage> dumped;
+    TextureImage picture; // 32x32: red on the left, blue on the right, and a hole in the upper left corner
+    picture.width = picture.height = 32u;
+    for (uint32_t i = 0u; i < 32u * 32u; ++i) {
+        const bool right = i % 32u >= 16u;
+        const bool hole = i % 32u < 8u && i / 32u < 8u;
+        for (const int value : {right ? 0 : 255, 0, right ? 255 : 0, hole ? 0 : 255}) {
+            picture.rgba.push_back(static_cast<uint8_t>(value));
+        }
+    }
+    const auto load = [&](uint64_t hash, TextureImage& out) { asked.push_back(hash); out = picture; return true; };
+    const auto dump = [&](uint64_t, const TextureImage& original) { dumped.push_back(original); };
+    for (int scale = 1; scale <= 4; ++scale) {
+        const uint32_t s = static_cast<uint32_t>(scale);
+        gpu.SetVideoOptions(scale, false);
+        gpu.SetTextureHooks(load, {});
+        square(kDirect);
+        t.Expect(scene.Color(100u * s, 90u * s) == 0x001Fu && scene.Color(160u * s, 90u * s) == 0x7C00u, "the replacement is shown instead");
+        const uint16_t between = scene.Color(128u * s, 90u * s);
+        t.Expect((between & 31u) > 8u && (between & 31u) < 24u && (between >> 10u) > 8u && (between >> 10u) < 24u, "its pixels are smoothed");
+        t.Expect(scene.Alpha(70u * s, 40u * s) == 0u && scene.Alpha(120u * s, 40u * s) == 31u, "and its transparent ones are cut out");
+        gpu.SetTextureHooks({}, {});
+        square(kDirect);
+        t.Expect(scene.Color(100u * s, 90u * s) == 0x03E0u && scene.Alpha(70u * s, 40u * s) == 31u, "switched off, the game's own is back");
+    }
+    gpu.SetVideoOptions(1, false);
+    t.Expect(asked.size() == 4u && asked.front() == asked.back(), "a texture is asked for once each time packs are switched on");
+    // Packs are named after this: FNV-1a of 07 0800 0800 00 and the texels. A change here breaks every pack.
+    t.Expect(asked.front() == 0x5E6C65B4D22AF952u, "the hash of a texture never changes");
+
+    // The dump is what the DS draws, and can be loaded back as it is.
+    gpu.SetTextureHooks({}, dump);
+    square(kDirect);
+    gpu.RenderFrame(0u);
+    gpu.RenderFrame(1u);
+    t.Expect(dumped.size() == 1u && dumped[0].width == 8u && dumped[0].height == 8u && dumped[0].rgba.size() == 256u &&
+        dumped[0].rgba[0] == 0u && dumped[0].rgba[1] == 255u && dumped[0].rgba[2] == 0u && dumped[0].rgba[3] == 255u, "a texture is dumped once");
+    t.Expect(scene.Color(100u, 90u) == 0x03E0u, "dumping changes nothing on screen");
+
+    // 16 colours: the same picture elsewhere in VRAM, beside another unused palette entry, is the same texture.
+    asked.clear();
+    gpu.SetTextureHooks([&](uint64_t hash, TextureImage&) { asked.push_back(hash); return false; }, {});
+    fill(0u, 0x100u, std::vector<uint16_t>(16u, 0x2121u));
+    fill(4u, 0u, {0u, 0x001Fu, 0x03E0u, 0x1111u});
+    square(kSixteen | 0x20u);
+    fill(0u, 0x200u, std::vector<uint16_t>(16u, 0x2121u));
+    fill(4u, 0x40u, {0u, 0x001Fu, 0x03E0u, 0x2222u});
+    square(kSixteen | 0x40u, 4u);
+    t.Expect(asked.size() == 1u && scene.Color(70u, 40u) == 0x001Fu, "where a texture lies does not matter");
+    fill(4u, 0x44u, {0x7C00u});
+    square(kSixteen | 0x40u, 4u);
+    t.Expect(asked.size() == 2u, "a colour it uses does");
+
+    // Only formats with translucent texels keep a replacement's half-transparency.
+    fill(0u, 0x300u, std::vector<uint16_t>(32u, uint16_t{0xF8F8u})); // A5I3: alpha 31, colour 0
+    picture.width = picture.height = 1u;
+    picture.rgba = {255u, 0u, 0u, 132u};
+    gpu.SetTextureHooks(load, {});
+    asked.clear();
+    square(kA5I3 | 0x60u | (1u << 29)); // colour 0 cannot be transparent here, so the flag does not count
+    square(kA5I3 | 0x60u);
+    t.Expect(asked.size() == 1u, "a flag without meaning does not make another texture");
+    t.Expect(scene.Alpha(100u, 90u) == 16u, "a translucent format keeps the replacement's alpha");
+    square(kDirect);
+    t.Expect(scene.Alpha(100u, 90u) == 31u, "an opaque one does not");
+
+    // A file that turns out to be broken leaves the game's texture alone.
+    picture.rgba.pop_back();
+    gpu.SetTextureHooks(load, {});
+    square(kDirect);
+    t.Expect(scene.Color(100u, 90u) == 0x03E0u, "a picture of the wrong size is not used");
+    gpu.SetTextureHooks([](uint64_t, TextureImage&) -> bool { throw std::runtime_error("no"); }, {});
+    square(kDirect);
+    t.Expect(scene.Color(100u, 90u) == 0x03E0u, "nor one that could not be read");
+}
+
 } // namespace
 
 std::vector<NamedTest> DsVideoTests() {
@@ -845,6 +1058,8 @@ std::vector<NamedTest> DsVideoTests() {
         {"inds_gpu3d_hd_scale", &TestIndsGpu3dHdScale},
         {"inds_gpu3d_widescreen", &TestIndsGpu3dWidescreen},
         {"inds_gpu3d_effects", &TestIndsGpu3dEffects},
+        {"inds_gpu3d_diagonal_antialiasing", &TestIndsGpu3dDiagonalAntialiasing},
+        {"inds_gpu3d_texture_replacement", &TestIndsGpu3dTextureReplacement},
         {"inds_gpu3d_memory", &TestIndsGpu3dMemory},
         {"inds_engine2d_mosaic", &TestIndsEngine2dMosaic},
         {"inds_engine2d_direct_bitmap", &TestIndsEngine2dDirectBitmap},

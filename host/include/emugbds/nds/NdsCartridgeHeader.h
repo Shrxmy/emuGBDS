@@ -55,4 +55,8 @@ bool InspectNdsCartridgeHeader(
     NdsCartridgeHeaderInfo& info,
     std::string& error);
 
+// The game's 32x32 icon as the DS menu shows it: R, G, B, A bytes, top line first (GBATEK "DS Cartridge Icon/Title").
+// False when the ROM has none, or it is out of the file or empty.
+bool ReadNdsBannerIcon(const std::filesystem::path& path, std::array<uint32_t, 32 * 32>& out_rgba);
+
 } // namespace emugbds::nds

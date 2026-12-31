@@ -1,13 +1,23 @@
 # Releases
 
-A release is a Windows zip and its checksum, uploaded to GitHub by hand:
+A release is a Windows zip and its checksum on GitHub:
 
 - `emuGBDS-<version>-windows-x64.zip`
 - `emuGBDS-<version>-windows-x64.zip.sha256`
 
 emuGBDS never looks for new versions and does not install them. Players download the zip themselves.
 
-## Each Release
+## By Pushing a Tag
+
+Pushing a tag `v<version>` runs [release.yml](../.github/workflows/release.yml): it builds, tests, packages and checks the zip like below, and
+**publishes** the release at once, with the `## <version>` section of `CHANGELOG.md` as its notes. The version in `CMakeLists.txt` has to be
+the tag's; `v0.8.0-beta.1` makes a prerelease. Run again for the same tag, it replaces the notes and both files.
+
+GitHub has no games to train a profile with, so this build is slower than one made with `build-release.ps1`. To offer that one instead, wait
+until the workflow is done, then replace **both** files on the release page. The tag of a release made by hand starts the workflow as well,
+which then replaces its files.
+
+## By Hand
 
 1. Set the version in `CMakeLists.txt`, and give `CHANGELOG.md` a section `## <version>`.
 2. Run the checks in [WORKFLOW.md](WORKFLOW.md). Commit everything.
@@ -23,7 +33,7 @@ emuGBDS never looks for new versions and does not install them. Players download
    when it is done. The zip and its `.sha256` are then in `build\pgo`. Write down the commit it prints.
 
    Running `cpack` by hand also makes a zip with a release's name. That is **not a release**: it may come from changed files,
-   without the profile and without the tests. It has no `.sha256`.
+   without the profile and without the tests. It has no `.sha256`. (The workflow does use `cpack`, on a fresh checkout and after the tests.)
 4. Unpack the zip on another PC, or at least in an empty folder, and play a GBA and a DS game.
 5. Create a **draft** release on GitHub with the tag `v<version>` on the commit from step 3. Upload both files, unchanged.
 6. Download both from the draft into an empty folder and check them, from a clean checkout of the same commit:

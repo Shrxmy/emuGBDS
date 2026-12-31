@@ -1,5 +1,7 @@
 #include "AppWindow.h"
 
+#include "emugbds/nds/NdsCartridgeHeader.h"
+
 #include <cmath>
 
 namespace emugbds::frontend {
@@ -161,10 +163,19 @@ void App::DrawSparkles(const ImVec2& middle, float size) {
 // Pinned games first, then the latest. Whether the files are still there is only looked at now and then.
 void App::RefreshRecents() {
     recents_stale_ = false;
+    for (RecentGame& game : recents_) {
+        DeleteUiTexture(game.icon);
+    }
     recents_.clear();
+    std::array<uint32_t, 32 * 32> icon;
     for (const std::string& rom : settings_.recent_roms) {
+        const std::filesystem::path path = std::filesystem::u8path(rom);
         std::error_code error;
-        recents_.push_back({rom, !std::filesystem::is_regular_file(std::filesystem::u8path(rom), error)});
+        RecentGame game{rom, !std::filesystem::is_regular_file(path, error)};
+        if (!game.missing && CartridgeKindForExtension(path.extension().u8string()) == CartridgeKind::Ds && nds::ReadNdsBannerIcon(path, icon)) {
+            game.icon = CreateUiTexture(32u, 32u, icon.data());
+        }
+        recents_.push_back(std::move(game));
     }
     std::stable_partition(recents_.begin(), recents_.end(),
         [this](const RecentGame& game) { return settings_.pinned_roms.count(game.rom) != 0u; });
@@ -213,8 +224,13 @@ void App::DrawRecentGames(float width) {
         ImGui::PopStyleVar();
         ImGui::PopID();
         ImDrawList* draw = ImGui::GetWindowDrawList();
-        const float icon_h = kind == CartridgeKind::Gba ? 0.88f * em : 1.08f * em;
-        DrawCartridgeIcon(draw, kind, ImVec2(corner.x + 1.25f * em, corner.y + 0.5f * row), icon_h, light_, game.missing);
+        const ImVec2 middle(corner.x + 1.25f * em, corner.y + 0.5f * row);
+        if (game.icon != 0u) {
+            const float half = 0.7f * em;
+            draw->AddImage(game.icon, ImVec2(middle.x - half, middle.y - half), ImVec2(middle.x + half, middle.y + half));
+        } else {
+            DrawCartridgeIcon(draw, kind, middle, kind == CartridgeKind::Gba ? 0.88f * em : 1.08f * em, light_, game.missing);
+        }
         const std::string tag = std::string(pinned ? "Pinned  " : "") + (game.missing ? "Missing" : CartridgeLabel(kind));
         const ImVec2 size = ImGui::CalcTextSize(tag.c_str());
         const float text_y = corner.y + 0.5f * (row - size.y);

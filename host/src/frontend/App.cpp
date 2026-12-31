@@ -570,6 +570,7 @@ void App::ShutdownSdl() {
     if (imgui_ready_) {
         for (SlotView& slot : slots_) DeleteUiTexture(slot.texture);
         DeleteUiTexture(logo_);
+        for (RecentGame& game : recents_) DeleteUiTexture(game.icon);
         if (using_vulkan_) vulkan_.Shutdown();
         else if (using_software_) ImGui_ImplSDLRenderer3_Shutdown();
         else ImGui_ImplOpenGL3_Shutdown();
