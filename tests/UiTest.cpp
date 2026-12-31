@@ -243,6 +243,7 @@ public:
         Room();
         if (!app.show_settings_) {
             Press(SDL_SCANCODE_COMMA, SDL_KMOD_CTRL);
+            Press(SDL_SCANCODE_LCTRL); // lets go of Ctrl, or text fields take no letters
         }
         Frames(2);
         Click("##pages", page);
@@ -537,6 +538,65 @@ void StartPageLook(const fs::path& gba) {
     ui.Press(SDL_SCANCODE_COMMA, SDL_KMOD_CTRL);
     Expect(ui.app.show_settings_, "Ctrl+, opens the settings from the start page");
     ui.app.settings_.theme = Theme::Dark;
+}
+
+// The tabs and the search above the recent games. Leaves the list as it was.
+void StartPageFilter(const fs::path& gba) {
+    Ui ui;
+    App& app = ui.app;
+    const auto listed = app.settings_.recent_roms;
+    const auto pinned = app.settings_.pinned_roms;
+    const auto resize = [&ui](int width, int height) {
+        SDL_SetWindowSize(ui.app.window_, width, height);
+        ui.Frames(3);
+    };
+    const auto shown = [&ui](const char* name) { return ui.Find("##start_content", name) != nullptr; };
+    app.settings_.recent_roms.clear();
+    app.settings_.pinned_roms.clear();
+    app.recents_stale_ = true;
+    ui.Frames(2);
+    Expect(!shown("All") && !shown("##filter"), "with no recent games there is nothing to filter");
+    for (const char* name : {"Moonlit Garden.nds", "Tiny Harbor.gba", "Pocket Trail.gb", "Prism Isle.gbc", "Moon Racers.GBA"}) {
+        app.settings_.AddRecentRom((gba.parent_path() / name).u8string());
+    }
+    app.recents_stale_ = true;
+    ui.Room();
+    ui.Frames(2);
+    struct Case { const char* tab; std::vector<const char*> games; };
+    const std::vector<const char*> all = {"Moonlit Garden", "Tiny Harbor", "Pocket Trail", "Prism Isle", "Moon Racers"};
+    for (const Case& c : {Case{"DS", {"Moonlit Garden"}}, Case{"GBA", {"Tiny Harbor", "Moon Racers"}}, Case{"GBC", {"Prism Isle"}},
+             Case{"GB", {"Pocket Trail"}}, Case{"All", all}}) {
+        ui.Click("##start_content", c.tab);
+        for (const char* name : all) {
+            const bool wanted = std::find(c.games.begin(), c.games.end(), name) != c.games.end();
+            Expect(shown(name) == wanted, std::string(c.tab) + (wanted ? " shows " : " hides ") + name);
+        }
+    }
+    ui.Click("##start_content", "##filter");
+    ui.Type("mOOn");
+    Expect(shown("Moonlit Garden") && shown("Moon Racers") && !shown("Tiny Harbor"), "typing finds games by part of their name, in any case");
+    ui.Shot("start-filter");
+    ui.Click("##start_content", "GBA");
+    Expect(!shown("Moonlit Garden") && shown("Moon Racers"), "tab and search work together");
+    ui.Click("##start_content", "GB");
+    Expect(!shown("Moon Racers") && !shown("Pocket Trail") && shown("All"), "with no match the tabs stay");
+    ui.Shot("start-filter-none");
+    resize(400, 366);
+    Expect(!shown("##filter") && shown("Pocket Trail"), "a small window has no search, and does not filter by it");
+    for (const auto& [width, height] : {std::make_pair(256, 214), std::make_pair(480, 366), std::make_pair(720, 526), std::make_pair(1440, 1000)}) {
+        resize(width, height);
+        const Item* open = ui.Find("##start", "Open ROM...");
+        const Item* last = ui.Find("##start_content", "GB");
+        const std::string size = std::to_string(width) + " x " + std::to_string(height);
+        Expect(open != nullptr && open->box.GetHeight() > 20.0f && open->box.Max.y <= static_cast<float>(height), "Open ROM is in view at " + size);
+        Expect(last != nullptr && last->box.Max.x <= static_cast<float>(width), "the tabs fit at " + size);
+        const Item* search = ui.Find("##start_content", "##filter");
+        Expect((search != nullptr) == (width >= 420) && (search == nullptr || last == nullptr || search->box.Min.x >= last->box.Max.x),
+            "the search is there and clear of the tabs at " + size);
+        ui.Shot("start-filter-" + std::to_string(width));
+    }
+    app.settings_.recent_roms = listed;
+    app.settings_.pinned_roms = pinned;
 }
 
 // What the graphics card is about to show at a place of the window.
@@ -1333,6 +1393,110 @@ void TexturePacks(const fs::path& nds) {
     ui.Click("/##page_", "Custom 3D texture packs");
     ui.Click("/##page_", "Dump 3D textures");
     Expect(!app.settings_.ds_custom_textures && !app.settings_.ds_dump_textures && !app.quit_, "both switch off again");
+}
+
+void ControllerProfiles() {
+    const Bindings first = [] {
+        Ui ui;
+        App& app = ui.app;
+        const Bindings keys = app.settings_.keys;
+        ui.Settings("Controls");
+        const Item* none = ui.Find("/##page_", "Delete##profile");
+        Expect(none != nullptr && !none->enabled, "there is no profile to delete at first");
+        ui.Click("/##page_", "Save as...");
+        ui.Type("Arcade");
+        ui.Shot("settings-profile-save");
+        ui.Click("##Popup", "Save###save_profile");
+        Expect(app.settings_.profile == "Arcade" && app.settings_.profiles.count("Arcade") == 1u && app.settings_.keys == keys, "the controls are saved under a name");
+        app.capture_button_ = 0;
+        app.capture_for_game_ = false;
+        ui.Press(SDL_SCANCODE_J);
+        Expect(app.settings_.keys[0] == "J" && app.settings_.profiles["Arcade"].keys == keys, "a new key does not change the saved profile");
+        ui.Shot("settings-profile-changed");
+        ui.Click("/##page_", "Save as...");
+        ui.Press(SDL_SCANCODE_END);
+        ui.Type(" 2");
+        ui.Press(SDL_SCANCODE_RETURN);
+        Expect(app.settings_.profiles.count("Arcade 2") == 1u && app.settings_.profiles["Arcade 2"].keys[0] == "J", "Enter saves a second one");
+        ui.Click("/##page_", "##profile");
+        ui.Click("##Combo", "Arcade");
+        Expect(app.settings_.keys == keys && app.bindings_[0] == SDL_GetScancodeFromName(keys[0].c_str()), "picking a profile applies it at once");
+        ui.Click("/##page_", "##profile");
+        ui.Click("##Combo", "Arcade 2");
+        Expect(app.bindings_[0] == SDL_SCANCODE_J, "and so does the other");
+        return keys;
+    }();
+    Ui ui;
+    App& app = ui.app;
+    Expect(app.settings_.profile == "Arcade 2" && app.settings_.profiles.size() == 2u && app.bindings_[0] == SDL_SCANCODE_J, "profiles are remembered");
+    ui.Settings("Controls");
+    ui.Click("/##page_", "Delete##profile");
+    Expect(app.settings_.profiles.size() == 1u && app.settings_.profile.empty() && app.settings_.keys[0] == "J", "deleting one leaves the controls as they are");
+    ui.Click("/##page_", "##profile");
+    ui.Click("##Combo", "Default");
+    Expect(app.settings_.keys == Settings{}.keys && app.settings_.pad == Settings{}.pad, "Default brings the program's own controls back");
+    app.settings_.profiles.clear();
+    app.settings_.keys = first;
+}
+
+void DsiSdCardImage(const fs::path& nds) {
+    Ui ui;
+    App& app = ui.app;
+    ui.Settings("Nintendo DS");
+    const Item* option = ui.Find("/##page_", "Save writes back to SD image");
+    Expect(option != nullptr && !option->enabled && !app.settings_.dsi_sd_write_back, "without an image there is nothing to write back to");
+    ui.Click("/##page_", "Create blank 64 MiB SD image...");
+    const fs::path image = fs::u8path(app.settings_.dsi_sd_image);
+    std::error_code gone;
+    Expect(fs::file_size(image, gone) == 64u * 1024u * 1024u && !app.settings_.dsi_sd_write_back, "a blank card is made and selected, still read-only");
+    ui.Click("/##page_", "Save writes back to SD image");
+    Expect(app.settings_.dsi_sd_write_back, "until the box is ticked");
+    ui.Shot("settings-dsi-sd");
+    app.show_settings_ = false;
+
+    // Without the console's files a session can still stand in: only its card matters here.
+    runtime::BootConfig config;
+    config.nds_rom_path = nds;
+    config.dsi_mode = true;
+    config.dsi_sd_image = image.u8string();
+    config.dsi_sd_write_back = true;
+    std::string error;
+    const auto start = [&] {
+        ui.session = Session::Start(config, error);
+        Expect(ui.session && ui.session->config().dsi_sd_write_back, "a DSi session takes the card: " + error);
+        return ui.session != nullptr;
+    };
+    const auto write = [&](uint8_t value) {
+        emugbds::inds::DsiSdCard::Sector sector;
+        sector.fill(value);
+        const_cast<emugbds::inds::MemoryBus&>(ui.session->ds().core().memory()).dsi_sd()->WriteSectors(5000u, 1u, sector.data());
+    };
+    const auto on_disk = [&] {
+        std::ifstream input(image, std::ios::binary);
+        input.seekg(5000 * 512);
+        return input.get();
+    };
+    if (start()) {
+        write(0x5Au);
+        Expect(on_disk() == 0, "the image does not change while the game runs");
+        app.CloseGame();
+        Expect(!ui.session && on_disk() == 0x5A, "closing the game writes the card");
+    }
+    if (start()) {
+        const auto all_write = fs::perms::owner_write | fs::perms::group_write | fs::perms::others_write; // Windows knows only all or none
+        write(0x77u);
+        fs::permissions(image, all_write, fs::perm_options::remove);
+        app.CloseGame();
+        ui.Frames(2);
+        Expect(ui.session && app.error_.find("SD image") != std::string::npos, "a card that cannot be written keeps the game open and says so");
+        ui.Click("Error", "OK");
+        app.CloseGame();
+        Expect(!ui.session && on_disk() == 0x5A, "a second try closes it, without the changes");
+        fs::permissions(image, all_write, fs::perm_options::add);
+    }
+    fs::remove(image, gone);
+    app.settings_.dsi_sd_image.clear();
+    app.settings_.dsi_sd_write_back = false;
 }
 
 void SettingsPages(const fs::path& gba) {
@@ -2585,6 +2749,7 @@ int main(int argc, char** argv) {
         const std::vector<std::pair<const char*, std::function<void()>>> tests = {
             {"start_page_and_migration", [&] { StartPageAndMigration(roms / "ui.gba"); }},
             {"start_page_look", [&] { StartPageLook(roms / "ui.gba"); }},
+            {"start_page_filter", [&] { StartPageFilter(roms / "ui.gba"); }},
             {"save_states", [&] { SaveStates(roms / "ui.gba", roms / "other.gba"); }},
             {"per_game_settings", [&] { PerGameSettings(roms / "ui.gba", roms / "other.gba"); }},
             {"video_filters", [&] { VideoFilters(roms / "ui.gba"); }},
@@ -2595,6 +2760,8 @@ int main(int argc, char** argv) {
             {"memory_viewer", [&] { MemoryViewer(roms / "ui.gba", roms / "ds.nds"); }},
             {"properties_and_report", [&] { PropertiesAndReport(roms / "ui.gba", roms / "ds.nds"); }},
             {"settings_pages", [&] { SettingsPages(roms / "ui.gba"); }},
+            {"controller_profiles", [&] { ControllerProfiles(); }},
+            {"dsi_sd_card_image", [&] { DsiSdCardImage(roms / "ds.nds"); }},
             {"texture_packs", [&] { TexturePacks(roms / "ds.nds"); }},
             {"gb_workflow", [&] { GbWorkflow(roms / "test.gb"); }},
             {"ds_and_menus", [&] { DsAndMenus(roms / "ds.nds"); }},

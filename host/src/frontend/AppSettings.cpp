@@ -368,6 +368,7 @@ void App::DrawControlsPage() {
     }
     const GameOverrides game = Overrides();
     NoteOverride(game.keys || game.pad);
+    DrawProfiles();
     DrawBindings(settings_.keys, settings_.pad, false);
     if (ImGui::Button("Restore defaults")) {
         settings_.keys = Settings{}.keys;
@@ -380,6 +381,74 @@ void App::DrawControlsPage() {
     ImGui::TextWrapped("For the Boktai games, whose cartridge has a light sensor. Leave it at Dark until the game has set up its sensor. "
                        "It is in the Game menu too while one of them runs.");
     DrawHotkeys();
+}
+
+
+// The table below edits the controls in use; a profile only changes when it is saved again.
+void App::DrawProfiles() {
+    const auto active = settings_.profiles.find(settings_.profile);
+    const bool named = active != settings_.profiles.end();
+    const Settings defaults;
+    const auto apply = [this](const std::string& name, const Bindings& keys, const Bindings& pad) {
+        StopCapturing();
+        settings_.profile = name;
+        settings_.keys = keys;
+        settings_.pad = pad;
+        RebuildBindings();
+        SaveSettings();
+    };
+    const bool changed = settings_.keys != (named ? active->second.keys : defaults.keys) ||
+        settings_.pad != (named ? active->second.pad : defaults.pad);
+    const std::string shown = (named ? active->first : std::string("Default")) + (changed ? " (changed)" : "");
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted("Profile");
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(Px(200.0f));
+    if (ImGui::BeginCombo("##profile", shown.c_str())) {
+        if (ImGui::Selectable("Default", !named)) {
+            apply({}, defaults.keys, defaults.pad);
+        }
+        for (const auto& [name, saved] : settings_.profiles) {
+            if (ImGui::Selectable(name.c_str(), name == settings_.profile)) {
+                apply(name, saved.keys, saved.pad);
+            }
+        }
+        ImGui::EndCombo();
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Save as...")) {
+        StopCapturing();
+        CopyToBuffer(settings_.profile, profile_name_.data(), profile_name_.size());
+        ImGui::OpenPopup("##save_profile");
+    }
+    ImGui::SameLine();
+    ImGui::BeginDisabled(!named);
+    if (ImGui::Button("Delete##profile")) { // the controls in use stay as they are
+        settings_.profiles.erase(settings_.profile);
+        settings_.profile.clear();
+        SaveSettings();
+    }
+    ImGui::EndDisabled();
+    if (ImGui::BeginPopup("##save_profile")) {
+        if (ImGui::IsWindowAppearing()) {
+            ImGui::SetKeyboardFocusHere();
+        }
+        ImGui::SetNextItemWidth(Px(200.0f));
+        bool confirmed = ImGui::InputTextWithHint("##profile_name", "Profile name", profile_name_.data(), profile_name_.size(),
+            ImGuiInputTextFlags_EnterReturnsTrue);
+        const std::string name = CleanProfileName(profile_name_.data());
+        ImGui::SameLine();
+        ImGui::BeginDisabled(name.empty());
+        confirmed |= ImGui::Button(settings_.profiles.count(name) != 0u ? "Replace###save_profile" : "Save###save_profile");
+        ImGui::EndDisabled();
+        if (confirmed && !name.empty()) {
+            settings_.profiles[name] = {settings_.keys, settings_.pad};
+            settings_.profile = name;
+            SaveSettings();
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndPopup();
+    }
 }
 
 
@@ -491,7 +560,7 @@ void App::DrawDsPage() {
     if (!sd_path_editing_) CopyToBuffer(settings_.dsi_sd_image, sd_path_edit_.data(), sd_path_edit_.size());
     ImGui::SetNextItemWidth(-Px(90.0f));
     ImGui::InputTextWithHint("##dsi_sd_image", "Optional SD image (.img / .bin)", sd_path_edit_.data(), sd_path_edit_.size());
-    HintTooltip("Leave empty for a temporary 64 MiB FAT32 card. SD writes stay in memory and save states; the image file is never changed. Changes apply on restart.");
+    HintTooltip("Leave empty for a temporary 64 MiB FAT32 card. SD writes stay in memory and save states; the image file only changes with the option below. Changes apply on restart.");
     sd_path_editing_ = ImGui::IsItemActive();
     if (ImGui::IsItemDeactivatedAfterEdit()) {
         settings_.dsi_sd_image = sd_path_edit_.data(); SaveSettings();
@@ -501,6 +570,18 @@ void App::DrawDsPage() {
         OpenFilePicker(Browse::DsiSd, "DSi SD card image", std::filesystem::u8path(settings_.dsi_sd_image).parent_path(),
             {{"SD card images", "*.img;*.bin"}, {"All files", "*.*"}}, {".img", ".bin"});
     }
+    ImGui::BeginDisabled(settings_.dsi_sd_image.empty());
+    if (ImGui::Checkbox("Save writes back to SD image", &settings_.dsi_sd_write_back)) {
+        SaveSettings();
+        ShowStatus("Takes effect when the game is restarted");
+    }
+    ImGui::EndDisabled();
+    HintTooltip("Off by default. Changes the image file above when the game is closed or restarted. "
+        "Keep a copy of a card you care about: save states made before its contents changed can no longer be loaded. The NAND is never written.");
+    if (ImGui::Button("Create blank 64 MiB SD image...")) {
+        CreateSdImage();
+    }
+    HintTooltip("Makes a new FAT32 card in the dsi-sd folder next to emugbds.exe and selects it.");
     ImGui::EndDisabled();
     ImGui::SeparatorText("Save chip");
     const std::optional<std::filesystem::path> save = DsSavePath();
@@ -538,6 +619,21 @@ void App::DrawDsPage() {
         confirm_save_chip_ = true;
         confirm_save_path_ = *save;
     }
+}
+
+
+void App::CreateSdImage() {
+    inds::DsiSdCard card; // blank and formatted
+    std::vector<uint8_t> bytes(size_t{card.sector_count()} * 512u);
+    const std::filesystem::path path = NewOutputFile("dsi-sd", "card", ".img");
+    std::string error;
+    if (!card.ReadSectors(0u, card.sector_count(), bytes.data()) || !core::WriteFileReplacing(path, bytes, error)) {
+        ShowError("Could not create the SD image. " + error);
+        return;
+    }
+    settings_.dsi_sd_image = path.u8string();
+    SaveSettings();
+    ShowStatus("Created " + ShortPath(path) + (settings_.dsi_sd_write_back ? "" : "; tick the option above it to keep what games write"));
 }
 
 

@@ -60,6 +60,15 @@ HotkeyNames DefaultHotkeys();
 constexpr size_t kButtonCount = 13u;
 using Bindings = std::array<std::string, kButtonCount>; // one per game button
 
+// A saved set of controls. "Default" stands for the ones the program comes with.
+struct ControllerProfile {
+    Bindings keys;
+    Bindings pad;
+};
+constexpr size_t kMaxProfileName = 32u; // bytes
+// `name` without what the settings file cannot hold in a key; empty if nothing usable is left.
+std::string CleanProfileName(const std::string& name);
+
 // What one game does differently. An empty field follows the settings for all games.
 struct GameOverrides {
     std::optional<VideoFilter> video_filter;
@@ -104,6 +113,7 @@ struct Settings {
     std::string dsi_nand;
     bool dsi_sd_card = true;
     std::string dsi_sd_image;
+    bool dsi_sd_write_back = false; // opt-in: games change dsi_sd_image itself
     std::string last_directory;
     std::string last_bios_directory;
     std::vector<std::string> recent_roms; // most recent first
@@ -163,6 +173,8 @@ struct Settings {
     Bindings pad = {
         "b", "a", "back", "start", "dpright", "dpleft", "dpup", "dpdown", "rightshoulder", "leftshoulder", "y", "x",
         "leftstick"};
+    std::map<std::string, ControllerProfile> profiles;
+    std::string profile; // of profiles, the one picked last; empty: Default
 
     void AddRecentRom(const std::string& path);
     void RemoveRecentRom(const std::string& path);

@@ -7,6 +7,7 @@
 #include "emugbds/inds/DsiNand.h"
 #include "emugbds/inds/DsiNandFs.h"
 #include "emugbds/inds/DsiWarmboot.h"
+#include "emugbds/frontend/Session.h"
 #include "emugbds/inds/DefaultFirmware.h"
 #include "emugbds/runtime/RuntimeKernel.h"
 
@@ -470,6 +471,65 @@ void TestSdImage(TestContext& t) {
     t.Expect(!mismatch.ok(), "state refuses a different base image even with matching size and first sector");
     sd.Close(); WriteFile(path, {1, 2, 3});
     t.Expect(!sd.Open(path, error) && !error.empty() && sd.sector_count() == 0, "SD rejects image sizes not representable by SDHC CSD");
+}
+
+void TestSdWriteBack(TestContext& t) {
+    const auto path = MakeTempRoot() / "dsi" / "sd-write-back.img";
+    const auto on_disk = [&] {
+        std::ifstream in(path, std::ios::binary);
+        return std::vector<uint8_t>{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+    };
+    std::filesystem::remove(path);
+    const std::vector<uint8_t> image(1024 * 1024, 0x37);
+    WriteFile(path, image);
+    std::string error;
+    DsiSdCard::Sector b{};
+    const auto filled = [](uint8_t value) { DsiSdCard::Sector s; s.fill(value); return s; };
+    {
+        DsiSdCard off;
+        t.Expect(off.Open(path, error) && off.WriteSectors(3, 1, filled(0x95).data()) && off.dirty_sectors() == 0 && off.Flush(error) &&
+            off.ReadSectors(3, 1, b.data()) && b == filled(0x95), "without write-back a write is seen by the game only");
+    }
+    t.Expect(on_disk() == image, "and the image is untouched");
+
+    DsiSdCard sd;
+    t.Expect(sd.Open(path, error, true) && sd.WriteSectors(3, 1, filled(0x11).data()) && sd.WriteSectors(2047, 1, filled(0x22).data()) &&
+        sd.WriteSectors(9, 1, filled(0x37).data()) && sd.dirty_sectors() == 3, "write-back notes the changed sectors");
+    t.Expect(on_disk() == image, "nothing is written before the flush");
+    auto early = core::StateStream::Writer(); sd.SyncState(early); // 3 and 2047 changed, 5 not yet
+    sd.WriteSectors(5, 1, filled(0x33).data());
+    t.Expect(sd.Flush(error) && sd.dirty_sectors() == 0, "the flush succeeds: " + error);
+    auto expected = image;
+    std::fill_n(expected.begin() + 3 * 512, 512, uint8_t{0x11});
+    std::fill_n(expected.begin() + 5 * 512, 512, uint8_t{0x33});
+    std::fill_n(expected.begin() + 2047 * 512, 512, uint8_t{0x22});
+    t.Expect(on_disk() == expected, "the image has exactly the changed sectors, and its size");
+    {
+        DsiSdCard fresh;
+        t.Expect(fresh.Open(path, error) && fresh.ReadSectors(3, 1, b.data()) && b == filled(0x11) &&
+            fresh.ReadSectors(2047, 1, b.data()) && b == filled(0x22), "a new card reads them back");
+    }
+    // A state from before the flush brings the old contents back, first to the game and then to the image.
+    auto reader = core::StateStream::Reader(early.data()); sd.SyncState(reader);
+    t.Expect(reader.ok() && sd.ReadSectors(5, 1, b.data()) && b == filled(0x37) && sd.ReadSectors(3, 1, b.data()) && b == filled(0x11),
+        "a state made before the flush still loads as it was");
+    std::fill_n(expected.begin() + 5 * 512, 512, uint8_t{0x37});
+    t.Expect(sd.Flush(error) && on_disk() == expected, "and the next flush follows it");
+
+    using std::filesystem::perms;
+    const auto all_write = perms::owner_write | perms::group_write | perms::others_write; // on Windows only all three make a file read-only
+    sd.WriteSectors(7, 1, filled(0x44).data());
+    std::filesystem::permissions(path, all_write, std::filesystem::perm_options::remove);
+    t.Expect(!sd.Flush(error) && !error.empty() && sd.dirty_sectors() == 1, "a read-only image is an error and keeps the changes");
+    std::filesystem::permissions(path, all_write, std::filesystem::perm_options::add);
+    error.clear();
+    t.Expect(sd.Flush(error) && on_disk()[7 * 512] == 0x44, "which the next try writes");
+    sd.WriteSectors(8, 1, filled(0x55).data());
+    WriteFile(path, {1, 2, 3});
+    t.Expect(!sd.Flush(error) && on_disk().size() == 3, "a file that is no longer the card is left alone");
+    sd.Close();
+    std::filesystem::remove(path);
+    t.Expect(sd.Flush(error), "a closed card has nothing to write");
 }
 
 void TestSdMmc(TestContext& t) {
@@ -1430,6 +1490,44 @@ void TestNandFat16Title(TestContext& t) {
             tick.output.video.has_value() && tick.output.video->width == 256u && tick.output.video->height == 384u,
             "RuntimeKernel boots DSi menu directly via InHouseDsCoreAdapter and outputs dual-screen frames");
         kernel.Shutdown();
+
+        // The same through a session, with an SD card that may be written.
+        using frontend::Session;
+        const auto read = [](const std::filesystem::path& file) {
+            std::ifstream in(file, std::ios::binary);
+            return std::vector<uint8_t>{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+        };
+        const auto card = path.parent_path() / "session-card.img";
+        std::vector<uint8_t> image(1024 * 1024);
+        image[510] = 0x55; image[511] = 0xAA;
+        WriteFile(card, image);
+        const auto write = [&](Session& session) {
+            const DsiSdCard::Sector bytes{0x5A};
+            return const_cast<MemoryBus&>(session.ds().core().memory()).dsi_sd()->WriteSectors(20, 1, bytes.data()) && session.ds().FlushDsiSd(error);
+        };
+        cfg.dsi_sd_image = card.u8string();
+        auto session = Session::Start(cfg, error);
+        t.Expect(session && !session->config().dsi_sd_write_back && write(*session) && read(card) == image, "a session leaves the SD image alone by default");
+        session.reset();
+        cfg.dsi_sd_write_back = true;
+        session = Session::Start(cfg, error);
+        t.Expect(session && session->config().dsi_sd_write_back && write(*session) && read(card)[20 * 512] == 0x5A, "and writes it when asked to: " + error);
+#ifdef _WIN32
+        const auto second = Session::Start(cfg, error);
+        t.Expect(second && !second->config().dsi_sd_write_back, "one window at a time");
+#endif
+        session.reset();
+        // A NAND dump picked as the SD card, and a copy of one, stay read-only.
+        const auto nand_before = read(path);
+        const auto copy = path.parent_path() / "session-nand-copy.bin";
+        std::filesystem::copy_file(path, copy, std::filesystem::copy_options::overwrite_existing);
+        for (const auto& dump : {path, copy}) {
+            cfg.dsi_sd_image = dump.u8string();
+            session = Session::Start(cfg, error); // may refuse the odd size of a dump altogether
+            t.Expect(!session || !session->config().dsi_sd_write_back, "a NAND dump is never opened for writing");
+            session.reset();
+            t.Expect(read(dump) == nand_before, "and keeps every byte");
+        }
     }
     // Corrupt encrypted sectors only in the disposable image's in-memory overlay.
     const auto overlay = [&](uint32_t sector) {
@@ -1539,6 +1637,7 @@ std::vector<NamedTest> DsiTests() {
         {"DSi camera capture FIFO, RGB565/YUV422 and IRQ 25", TestDsiCameraCapture},
         {"DSi external SD version17 state compatibility", TestOldSdState},
         {"DSi custom SD image safety and state identity", TestSdImage},
+        {"DSi SD image write-back", TestSdWriteBack},
         {"DSi AES known answers and byte ordering", TestAes},
         {"DSi AES hardware FIFO, CCM, keyslots and NDMA", TestAesHardware},
         {"DSi I2C BPTWL and camera probes", TestI2c},

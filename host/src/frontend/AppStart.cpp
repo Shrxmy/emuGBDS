@@ -64,7 +64,7 @@ void App::DrawStartPage() {
     const int count = static_cast<int>(recents_.size());
     const float row = RecentRowHeight() + spacing.y;
     const int rows = width >= 26.0f * em ? (count + 1) / 2 : count;
-    const float list = count > 0 ? 2.0f * em + static_cast<float>(rows) * row : 0.0f;
+    const float list = count > 0 ? 0.6f * em + ImGui::GetFrameHeight() + spacing.y + static_cast<float>(rows) * row : 0.0f;
     const bool show_lineup = area.x >= 20.0f * em && area.y >= 19.0f * em;
     const float lineup_h = show_lineup ? 3.2f * em + spacing.y : 0.0f;
     const float rest = 4.0f * em + 3.0f * spacing.y; // Open ROM button and drop hint
@@ -188,20 +188,54 @@ void App::DrawRecentGames(float width) {
     const float row = RecentRowHeight();
     std::string pick;
     ImGui::Dummy(ImVec2(0.0f, 0.2f * em));
-    ImGui::TextUnformatted("Recent games");
     const int columns = width >= 26.0f * em ? 2 : 1;
     const float bar = ImGui::GetScrollMaxY() > 0.0f ? ImGui::GetStyle().ScrollbarSize : 0.0f;
+    // One row for heading, systems and search. The heading gives way first, then the search.
+    if (width >= 34.0f * em) {
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted("Recent games");
+        ImGui::SameLine(0.0f, em);
+    }
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(0.5f * em, ImGui::GetStyle().FramePadding.y));
+    const auto pill = [this, em](const char* label, std::optional<CartridgeKind> system) {
+        const bool active = start_system_ == system;
+        ImGui::PushStyleColor(ImGuiCol_Button, active ? ImGui::GetStyleColorVec4(ImGuiCol_Header) : ImVec4());
+        ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(active ? ImGuiCol_Text : ImGuiCol_TextDisabled));
+        if (ImGui::Button(label)) {
+            start_system_ = system;
+        }
+        ImGui::PopStyleColor(2);
+        ImGui::SameLine(0.0f, 0.2f * em);
+    };
+    pill("All", std::nullopt);
+    for (const CartridgeKind kind : {CartridgeKind::Ds, CartridgeKind::Gba, CartridgeKind::Gbc, CartridgeKind::Gb}) {
+        pill(CartridgeLabel(kind), kind);
+    }
+    ImGui::PopStyleVar();
+    std::string wanted;
+    if (ImGui::GetMainViewport()->Size.x >= Px(420.0f)) {
+        const float search = std::min(12.0f * em, width - bar - ImGui::GetCursorPosX() - gap);
+        ImGui::SetCursorPosX(width - bar - search);
+        ImGui::SetNextItemWidth(search);
+        ImGui::InputTextWithHint("##filter", "Filter games...", start_filter_.data(), start_filter_.size());
+        wanted = Lower(start_filter_.data()); // out of sight, it does not filter
+    } else {
+        ImGui::NewLine();
+    }
     const float cell = (width - bar - gap * static_cast<float>(columns - 1)) / static_cast<float>(columns);
     int index = 0;
     for (const RecentGame& game : recents_) {
+        const std::filesystem::path path = std::filesystem::u8path(game.rom);
+        const CartridgeKind kind = CartridgeKindForExtension(path.extension().u8string());
+        const std::string name = path.stem().u8string();
+        if ((start_system_ && kind != *start_system_) || Lower(name).find(wanted) == std::string::npos) {
+            continue;
+        }
         if (index++ % columns != 0) {
             ImGui::SameLine();
         }
-        const std::filesystem::path path = std::filesystem::u8path(game.rom);
-        const CartridgeKind kind = CartridgeKindForExtension(path.extension().u8string());
         const bool pinned = settings_.pinned_roms.count(game.rom) != 0u;
         const ImVec2 corner = ImGui::GetCursorScreenPos();
-        const std::string name = path.stem().u8string();
         ImGui::PushID(game.rom.c_str());
         ImGui::PushStyleColor(ImGuiCol_Text, ImVec4()); // a button cannot keep its text clear of the pictures: drawn below
         if (ImGui::Button(name.c_str(), ImVec2(cell, row))) {
@@ -239,6 +273,9 @@ void App::DrawRecentGames(float width) {
         const ImVec4 clip(corner.x, corner.y, tag_x - 0.5f * em, corner.y + row);
         draw->AddText(nullptr, 0.0f, ImVec2(corner.x + 2.6f * em, text_y),
             ImGui::GetColorU32(game.missing ? ImGuiCol_TextDisabled : ImGuiCol_Text), name.c_str(), nullptr, 0.0f, &clip);
+    }
+    if (index == 0) {
+        ImGui::TextDisabled("No games match.");
     }
     if (!pick.empty()) {
         OpenRom(std::filesystem::u8path(pick)); // changes the list, so only after the loop

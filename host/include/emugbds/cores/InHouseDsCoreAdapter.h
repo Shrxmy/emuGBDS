@@ -20,6 +20,8 @@ public:
     bool SaveState(std::vector<uint8_t>& out, std::string& error) override;
     bool LoadState(const std::vector<uint8_t>& data, std::string& error) override;
     bool FlushSave(std::string& error) override { return !core_ || core_->FlushSave(error); }
+    // Apart from FlushSave: an SD image is too big to rescue elsewhere, and is only written when the game ends.
+    bool FlushDsiSd(std::string& error) { return !core_ || core_->FlushDsiSd(error); }
     std::vector<core::UnsavedFile> UnsavedSaves() const override;
     bool IsRunning() const noexcept override;
     void Shutdown() noexcept override;
@@ -91,6 +93,7 @@ private:
     bool dsi_mode_ = false;
     bool dsi_sd_card_ = true;
     std::string dsi_sd_image_;
+    bool dsi_sd_write_back_ = false;
     bool dsi_menu_ = false;
     bool local_wireless_ = false;
     bool save_in_memory_ = false;

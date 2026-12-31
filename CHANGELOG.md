@@ -16,6 +16,13 @@ Nintendo DS
 - Added **custom 3D texture packs** (PNG or BMP, any size) and a switch that dumps a game's own textures to start from, both under
   **Settings > Video** and off by default. See [docs/TEXTURE_PACKS.md](docs/TEXTURE_PACKS.md).
 - The start page shows the DS games' own icons.
+- Added an opt-in switch that **keeps DSi SD card writes** in the chosen image file when a game closes, and a button that makes a blank 64 MiB
+  card, both under **Settings > Nintendo DS**. Off by default; the NAND is still never written. See [docs/DSI_SD_CARD.md](docs/DSI_SD_CARD.md).
+- A changed SD card setting now takes effect on **Restart**, not only after closing the game.
+
+App
+- Added named **controller profiles** under **Settings > Controls**.
+- The start page can show the recent games of one system, or search them by name.
 
 ## 0.7.0
 

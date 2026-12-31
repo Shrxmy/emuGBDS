@@ -500,6 +500,8 @@ void TestFrontendSettings(TestContext& t) {
     t.Expect(Settings{}.dsi_sd_card && Settings{}.dsi_sd_image.empty(), "DSi SD defaults to an in-memory card");
     settings.dsi_sd_card = false;
     settings.dsi_sd_image = "D:/dsi/my card.img";
+    t.Expect(!Settings{}.dsi_sd_write_back, "and never writes an image unless told to");
+    settings.dsi_sd_write_back = true;
     t.Expect(!Settings{}.prefer_dsi_mode, "DSi mode defaults to off so DS stays the default");
     settings.prefer_dsi_mode = true;
     settings.last_directory = "D:/roms";
@@ -553,7 +555,7 @@ void TestFrontendSettings(TestContext& t) {
     t.Expect(reloaded.gba_bios == settings.gba_bios && reloaded.nds_firmware == "fw.bin" &&
         reloaded.dsi_bios7 == settings.dsi_bios7 && reloaded.dsi_bios9 == settings.dsi_bios9 &&
         reloaded.dsi_firmware == settings.dsi_firmware && reloaded.dsi_nand == settings.dsi_nand &&
-        !reloaded.dsi_sd_card && reloaded.dsi_sd_image == settings.dsi_sd_image &&
+        !reloaded.dsi_sd_card && reloaded.dsi_sd_write_back && reloaded.dsi_sd_image == settings.dsi_sd_image &&
         reloaded.prefer_dsi_mode &&
         reloaded.nds_bios7.empty() && reloaded.last_directory == "D:/roms" &&
         reloaded.recent_roms == settings.recent_roms && reloaded.ds_scale == 4 &&
@@ -647,6 +649,45 @@ void TestFrontendSettings(TestContext& t) {
 // Built-in DS firmware: valid header/wifi/AP/user-settings CRCs per GBATEK, direct boot
 // copies user settings to 27FFC80h, touch calibration maps pixels 1:1, channel table loads,
 // MAC delta recomputes CRC, and writes never touch disk.
+void TestControllerProfiles(TestContext& t) {
+    using namespace emugbds::frontend;
+    const auto dir = FreshFolder("controller-profiles");
+    const auto path = dir / "emugbds.ini";
+    std::string error;
+    t.Expect(CleanProfileName("  Arcade.stick=2|#\n ") == "Arcadestick2" && CleanProfileName("T\xC3\xA9st - 1_b") == "T\xC3\xA9st - 1_b",
+        "a name keeps what the settings file can hold");
+    t.Expect(CleanProfileName(" .=") .empty() && CleanProfileName("DEFAULT").empty(), "an empty or reserved name is none");
+    t.Expect(CleanProfileName(std::string(31u, 'a') + "\xC3\xA9") == std::string(31u, 'a'), "a long name is not cut inside a character");
+
+    Settings settings;
+    settings.keys[0] = "Q";
+    settings.keys[1] = "=";
+    settings.pad[2] = "guide";
+    settings.profiles["Arcade stick"] = {settings.keys, settings.pad};
+    settings.profiles["key"] = {Settings{}.keys, settings.pad};
+    settings.profile = "Arcade stick";
+    settings.keys[0] = "W"; // changed since
+    t.Expect(settings.Save(path, error), "profiles save");
+    Settings loaded;
+    t.Expect(loaded.Load(path, error) && loaded.profiles.size() == 2u && loaded.profile == "Arcade stick" && loaded.keys == settings.keys &&
+        loaded.profiles["Arcade stick"].keys == settings.profiles["Arcade stick"].keys && loaded.profiles["Arcade stick"].pad == settings.pad &&
+        loaded.profiles["key"].keys == Settings{}.keys && loaded.profiles["key"].pad == settings.pad, "and come back, apart from the controls in use");
+
+    std::ofstream(path, std::ios::trunc) << "volume=40\nkey.A=Q\npad.B=y\ngame.key.A=x.gba|K\n"; // before 0.8.0
+    Settings old;
+    t.Expect(old.Load(path, error) && old.profiles.empty() && old.profile.empty() && old.volume == 40 && old.keys[0] == "Q" && old.pad[1] == "y" &&
+        old.games.at("x.gba").keys, "a file without profiles loads as before");
+    t.Expect(old.Save(path, error), "it saves");
+    Settings again;
+    t.Expect(again.Load(path, error) && again.profiles.empty() && again.keys == old.keys && again.pad == old.pad, "and its controls stay");
+
+    std::ofstream(path, std::ios::trunc) << "profile=Gone\nprofile..key.A=Q\nprofile.x\nprofile.x.nope.A=Q\nprofile.Default.key.A=Q\nprofile.Half.key.A=Q\n";
+    Settings odd;
+    t.Expect(odd.Load(path, error) && odd.profile.empty() && odd.profiles.size() == 1u && odd.profiles["Half"].keys[0] == "Q" &&
+        odd.profiles["Half"].keys[1] == Settings{}.keys[1] && odd.profiles["Half"].pad == Settings{}.pad, "odd lines are ignored and gaps have the defaults");
+    std::filesystem::remove_all(dir);
+}
+
 void TestSaveSlots(TestContext& t) {
     using namespace emugbds::frontend;
     const auto dir = MakeTempRoot() / "save-slots";
@@ -918,6 +959,7 @@ std::vector<NamedTest> FrontendTests() {
         {"gb_session", &TestGbSession},
         {"rewind_and_cheats", &TestRewindAndCheats},
         {"frontend_settings", &TestFrontendSettings},
+        {"controller_profiles", &TestControllerProfiles},
         {"save_slots", &TestSaveSlots},
         {"save_ownership", &TestSaveOwnership},
         {"save_vault", &TestSaveVault},

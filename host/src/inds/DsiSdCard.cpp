@@ -6,6 +6,7 @@
 namespace emugbds::inds {
 void DsiSdCard::Close() {
     base_.close(); base_.clear(); sectors_ = 0; identity_ = 0; overlay_.clear();
+    path_.clear(); dirty_.clear(); original_.clear();
 }
 void DsiSdCard::Create() {
     Close();
@@ -40,7 +41,7 @@ void DsiSdCard::Create() {
     overlay_[start + 32] = overlay_[start + 32 + fat] = table;
     // Cluster 2 is an empty root directory; all unspecified sectors read as zero.
 }
-bool DsiSdCard::Open(const std::filesystem::path& path, std::string& error) {
+bool DsiSdCard::Open(const std::filesystem::path& path, std::string& error, bool write_back) {
     Close(); error.clear();
     base_.open(path, std::ios::binary | std::ios::in);
     if (!base_) { error = "Cannot open DSi SD image for reading"; return false; }
@@ -61,7 +62,36 @@ bool DsiSdCard::Open(const std::filesystem::path& path, std::string& error) {
         }
     }
     if (!base_.eof()) { Close(); error = "Cannot read DSi SD image"; return false; }
-    base_.clear(); return true;
+    base_.clear();
+    if (write_back) path_ = path;
+    return true;
+}
+// shortcut: sectors are written in place, so a power cut in the middle can leave a half-updated card; a journal file
+// beside the image would close that gap.
+bool DsiSdCard::Flush(std::string& error) {
+    if (path_.empty() || dirty_.empty()) return true;
+    std::fstream file(path_, std::ios::binary | std::ios::in | std::ios::out);
+    file.seekg(0, std::ios::end);
+    if (!file || static_cast<uint64_t>(file.tellg()) != uint64_t{sectors_} * 512) {
+        error = "The SD image " + path_.u8string() + " cannot be written, or is not the file that was opened";
+        return false;
+    }
+    for (const uint32_t sector : dirty_) {
+        const auto changed = overlay_.find(sector);
+        const Sector& wanted = changed != overlay_.end() ? changed->second : original_.at(sector);
+        const auto at = static_cast<std::streamoff>(uint64_t{sector} * 512);
+        Sector now;
+        file.seekg(at);
+        if (!file.read(reinterpret_cast<char*>(now.data()), now.size())) break;
+        if (now == wanted) continue;
+        original_.emplace(sector, now);
+        file.seekp(at);
+        if (!file.write(reinterpret_cast<const char*>(wanted.data()), wanted.size())) break;
+    }
+    file.close(); // sets failbit too when the last bytes do not fit
+    if (!file) { error = "Could not write the SD image " + path_.u8string(); return false; }
+    dirty_.clear();
+    return true;
 }
 bool DsiSdCard::InRange(uint32_t sector, uint32_t count) const {
     return sectors_ && sector <= sectors_ && count <= sectors_ - sector;
@@ -70,7 +100,9 @@ bool DsiSdCard::ReadSectors(uint32_t sector, uint32_t count, uint8_t* out) {
     if (!InRange(sector, count) || (count && !out)) return false;
     for (uint32_t i = 0; i < count; ++i, out += 512) {
         const auto found = overlay_.find(sector + i);
+        const auto original = original_.find(sector + i);
         if (found != overlay_.end()) std::copy(found->second.begin(), found->second.end(), out);
+        else if (original != original_.end()) std::copy(original->second.begin(), original->second.end(), out);
         else if (base_.is_open()) {
             base_.clear(); base_.seekg(static_cast<std::streamoff>(uint64_t{sector + i} * 512));
             if (!base_.read(reinterpret_cast<char*>(out), 512)) return false;
@@ -80,7 +112,10 @@ bool DsiSdCard::ReadSectors(uint32_t sector, uint32_t count, uint8_t* out) {
 }
 bool DsiSdCard::WriteSectors(uint32_t sector, uint32_t count, const uint8_t* in) {
     if (!InRange(sector, count) || (count && !in)) return false;
-    for (uint32_t i = 0; i < count; ++i, in += 512) std::copy_n(in, 512, overlay_[sector + i].begin());
+    for (uint32_t i = 0; i < count; ++i, in += 512) {
+        std::copy_n(in, 512, overlay_[sector + i].begin());
+        if (!path_.empty()) dirty_.insert(sector + i);
+    }
     return true;
 }
 void DsiSdCard::SyncState(core::StateStream& s) {
@@ -94,10 +129,14 @@ void DsiSdCard::SyncState(core::StateStream& s) {
     s.Require(indices.size() <= sectors_ && std::is_sorted(indices.begin(), indices.end()) &&
         std::adjacent_find(indices.begin(), indices.end()) == indices.end());
     if (!s.ok()) return;
-    if (s.loading()) overlay_.clear();
+    if (s.loading()) { overlay_.clear(); dirty_.clear(); }
     for (uint32_t index : indices) {
         s.Require(index < sectors_); if (!s.ok()) return;
         s.Value(overlay_[index]);
+    }
+    if (s.loading() && !path_.empty()) { // the image has to follow the state, also where it takes a write back
+        for (const auto& e : overlay_) dirty_.insert(e.first);
+        for (const auto& e : original_) dirty_.insert(e.first);
     }
 }
 }

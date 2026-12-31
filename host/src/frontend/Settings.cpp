@@ -1,8 +1,10 @@
 #include "emugbds/frontend/Settings.h"
 
 #include "emugbds/core/SaveFile.h"
+#include "emugbds/frontend/Text.h"
 
 #include <algorithm>
+#include <cctype>
 #include <charconv>
 #include <fstream>
 #include <iterator>
@@ -24,7 +26,7 @@ constexpr std::array<const char*, 4> kLayoutNames = {"vertical", "horizontal", "
 constexpr std::array<const char*, 7> kSlot2Names = {"auto", "none", "rumble", "ram", "guitar", "paddle", "motion"};
 constexpr std::array<const char*, 3> kVsyncNames = {"off", "on", "adaptive"};
 
-constexpr std::array<std::pair<const char*, bool Settings::*>, 23> kFlags = {{
+constexpr std::array<std::pair<const char*, bool Settings::*>, 24> kFlags = {{
     {"ds_swap", &Settings::ds_swap},
     {"ds_3d_texture_filter", &Settings::ds_3d_texture_filter},
     {"ds_widescreen", &Settings::ds_widescreen},
@@ -38,6 +40,7 @@ constexpr std::array<std::pair<const char*, bool Settings::*>, 23> kFlags = {{
     {"rewind_enabled", &Settings::rewind_enabled},
     {"gba_via_ds_firmware", &Settings::gba_via_ds_firmware},
     {"dsi_sd_card", &Settings::dsi_sd_card},
+    {"dsi_sd_write_back", &Settings::dsi_sd_write_back},
     {"prefer_dsi_mode", &Settings::prefer_dsi_mode},
     {"muted", &Settings::muted},
     {"pause_on_focus_loss", &Settings::pause_on_focus_loss},
@@ -76,6 +79,21 @@ void ReadBinding(const std::string& name, const std::string& value, Bindings& ou
             out[i] = value;
         }
     }
+}
+
+// What follows "profile.": <name>.key.<button> or <name>.pad.<button>.
+void ReadProfile(const std::string& key, const std::string& value, Settings& settings) {
+    const size_t dot = key.find('.'); // cannot appear in a name
+    const std::string name = key.substr(0, dot);
+    if (dot == std::string::npos || name.empty() || CleanProfileName(name) != name) {
+        return;
+    }
+    const std::string kind = key.substr(dot + 1u, 4u);
+    if (kind != "key." && kind != "pad.") {
+        return;
+    }
+    ControllerProfile& profile = settings.profiles.try_emplace(name, ControllerProfile{Settings{}.keys, Settings{}.pad}).first->second;
+    ReadBinding(key.substr(dot + 5u), value, kind == "key." ? profile.keys : profile.pad);
 }
 
 // One "game.<name>=<ROM path>|<value>" line.
@@ -165,6 +183,28 @@ void WriteGame(std::ostream& output, const std::string& rom, const GameOverrides
 }
 
 } // namespace
+
+std::string CleanProfileName(const std::string& name) {
+    std::string clean;
+    for (const char c : name) {
+        const auto byte = static_cast<unsigned char>(c);
+        if (byte >= 0x80u || std::isalnum(byte) || c == '-' || c == '_' || (c == ' ' && !clean.empty())) {
+            clean += c;
+        }
+    }
+    if (clean.size() > kMaxProfileName) {
+        size_t end = kMaxProfileName;
+        while (end > 0u && (static_cast<unsigned char>(clean[end]) & 0xC0u) == 0x80u) {
+            --end; // not in the middle of a UTF-8 character
+        }
+        clean.resize(end);
+    }
+    while (!clean.empty() && clean.back() == ' ') {
+        clean.pop_back();
+    }
+    return Lower(clean) == "default" ? std::string() : clean;
+}
+
 
 HotkeyNames DefaultHotkeys() {
     HotkeyNames names;
@@ -341,6 +381,10 @@ bool Settings::Load(const std::filesystem::path& path, std::string& error, bool*
             ReadBinding(key.substr(4), value, keys);
         } else if (key.rfind("pad.", 0) == 0) {
             ReadBinding(key.substr(4), value, pad);
+        } else if (key.rfind("profile.", 0) == 0) {
+            ReadProfile(key.substr(8), value, *this);
+        } else if (key == "profile") {
+            profile = value;
         } else if (key.rfind("game.", 0) == 0) {
             ReadGameSetting(key.substr(5), value, *this);
         }
@@ -351,6 +395,9 @@ bool Settings::Load(const std::filesystem::path& path, std::string& error, bool*
     }
     if (!recent.empty()) {
         recent_roms = recent;
+    }
+    if (profiles.count(profile) == 0u) {
+        profile.clear();
     }
     if (damaged != nullptr) {
         *damaged = content && !any;
@@ -422,6 +469,13 @@ bool Settings::Save(const std::filesystem::path& path, std::string& error) const
     }
     for (size_t i = 0; i < kButtonCount; ++i) {
         output << "pad." << kButtonNames[i] << "=" << pad[i] << "\n";
+    }
+    output << "profile=" << profile << "\n";
+    for (const auto& [name, saved] : profiles) {
+        for (size_t i = 0; i < kButtonCount; ++i) {
+            output << "profile." << name << ".key." << kButtonNames[i] << "=" << saved.keys[i] << "\n"
+                   << "profile." << name << ".pad." << kButtonNames[i] << "=" << saved.pad[i] << "\n";
+        }
     }
     for (const auto& [rom, game] : games) {
         WriteGame(output, rom, game);

@@ -393,12 +393,12 @@ void MemoryBus::RefreshWramPages() {
     ++arm7_fast_.revision;
 }
 
-bool MemoryBus::ConfigureDsiSd(bool enabled, const std::filesystem::path& path, std::string& error) {
+bool MemoryBus::ConfigureDsiSd(bool enabled, const std::filesystem::path& path, std::string& error, bool write_back) {
     error.clear();
     if (!dsi_) { error = "SD card requires DSi mode"; return false; }
     if (!enabled) { dsi_->sd.Close(); return true; }
     if (path.empty()) { dsi_->sd.Create(); return true; }
-    return dsi_->sd.Open(path, error);
+    return dsi_->sd.Open(path, error, write_back);
 }
 
 bool MemoryBus::LoadDsiNand(const std::filesystem::path& path, std::string& error) {

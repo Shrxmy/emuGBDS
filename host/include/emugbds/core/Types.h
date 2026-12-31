@@ -48,6 +48,7 @@ struct BootRequest {
     std::optional<std::filesystem::path> dsi_nand_path;
     bool dsi_sd_card = true;
     std::string dsi_sd_image;
+    bool dsi_sd_write_back = false; // guest writes go into dsi_sd_image when the game is closed
     DsBootMode ds_boot_mode = DsBootMode::Auto;
     // Start the DS menu even with a Slot-1 card; the firmware then boots whichever cartridge is picked.
     bool ds_menu = false;

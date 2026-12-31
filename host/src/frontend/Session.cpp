@@ -2,9 +2,30 @@
 
 #include "emugbds/boot/BootPolicy.h"
 
+#include <array>
 #include <exception>
+#include <fstream>
 
 namespace emugbds::frontend {
+namespace {
+
+// Whether games may write into the chosen SD image. A console dump picked by mistake must never change: not the ones
+// in use, nor a copy, whose first sector is encrypted and so lacks the 55 AA that ends an MBR or a FAT boot sector.
+bool SdImageMayChange(const runtime::BootConfig& config) {
+    const std::filesystem::path image = std::filesystem::u8path(config.dsi_sd_image);
+    for (const auto* dump : {&config.dsi_nand_path, &config.dsi_firmware_path, &config.dsi_bios7_path, &config.dsi_bios9_path}) {
+        std::error_code error;
+        if (*dump && std::filesystem::equivalent(**dump, image, error)) {
+            return false;
+        }
+    }
+    std::fstream file(image, std::ios::binary | std::ios::in | std::ios::out); // read-only files fail here, before any play is lost
+    std::array<char, 512> sector{};
+    return file.read(sector.data(), sector.size()) && sector[510] == '\x55' && sector[511] == '\xAA';
+}
+
+} // namespace
+
 
 Session::Session(std::unique_ptr<cores::InHouseDsCoreAdapter> ds, std::unique_ptr<cores::InHouseGbaCoreAdapter> gba,
                  std::unique_ptr<cores::InHouseGbCoreAdapter> gb, const runtime::BootConfig& config)
@@ -40,6 +61,11 @@ std::unique_ptr<Session> Session::Start(runtime::BootConfig config, std::string&
     config.save_in_memory = protected_save(config.gb_rom_path ? config.gb_rom_path : ds ? config.nds_rom_path : config.gba_rom_path);
     config.slot2_save_in_memory = (ds || !config.gba_rom_path.has_value()) && protected_save(config.slot2_rom_path);
     config.firmware_save_in_memory = config.dsi_mode || (ds && config.nds_firmware_path && !locks.Claim(*config.nds_firmware_path, keep));
+    if (config.dsi_sd_write_back) {
+        // The lock is named after the whole file name: card.img must not take the save of a card.nds beside it.
+        config.dsi_sd_write_back = config.dsi_mode && config.dsi_sd_card && !config.dsi_sd_image.empty() && SdImageMayChange(config) &&
+            locks.Claim(std::filesystem::u8path(config.dsi_sd_image + ".sd"), keep);
+    }
     std::unique_ptr<Session> session(new Session(
         std::make_unique<cores::InHouseDsCoreAdapter>(), std::make_unique<cores::InHouseGbaCoreAdapter>(), std::make_unique<cores::InHouseGbCoreAdapter>(), config));
     session->locks_ = std::move(locks);

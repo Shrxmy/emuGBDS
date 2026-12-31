@@ -149,6 +149,23 @@ void App::StartDsiMenu() {
 
 
 bool App::KeepSaves() {
+    const bool saved = KeepBatterySaves(); // both are tried, so that one try to close reports all that is wrong
+    std::string error;
+    if (!session_ || session_->ds().FlushDsiSd(error)) {
+        sd_warned_ = false;
+        return saved;
+    }
+    if (std::exchange(sd_warned_, true)) {
+        return saved;
+    }
+    save_trouble_ = true;
+    ShowError((error_popup_ ? error_ + "\n\n" : std::string()) + error + ".\n\nThe game stays open so that nothing on the SD card is lost. "
+        "Free some disk space or check write access, then close it again. What still cannot be written then is dropped.");
+    return false;
+}
+
+
+bool App::KeepBatterySaves() {
     core::IEmuCore* core = session_ ? session_->kernel().active_core() : nullptr;
     std::string error;
     if (core == nullptr || core->FlushSave(error)) {
@@ -281,6 +298,7 @@ void App::Boot(const runtime::BootConfig& config, const std::vector<std::string>
     previous_touch_ = false;
     became_gba_ = false;
     quit_warned_ = false;
+    sd_warned_ = false;
     rewind_noted_ = false;
     notices_.clear();
     frame_stats_ = {};
@@ -299,8 +317,11 @@ void App::Boot(const runtime::BootConfig& config, const std::vector<std::string>
     boot.slot2_accessory = settings_.slot2_accessory;
     boot.local_wireless = settings_.local_wireless;
     boot.super_game_boy = settings_.super_game_boy;
-    boot.dsi_sd_card = boot.dsi_sd_card && (!options_.boot.dsi_sd_image.empty() || settings_.dsi_sd_card);
-    if (boot.dsi_sd_image.empty()) boot.dsi_sd_image = settings_.dsi_sd_image;
+    // From the options, not `config`: on a restart that has the card of the session before.
+    const bool own_card = options_.boot.dsi_sd_image.empty();
+    boot.dsi_sd_card = options_.boot.dsi_sd_card && (!own_card || settings_.dsi_sd_card);
+    boot.dsi_sd_image = own_card ? settings_.dsi_sd_image : options_.boot.dsi_sd_image;
+    boot.dsi_sd_write_back = own_card && settings_.dsi_sd_write_back && boot.dsi_mode && boot.dsi_sd_card && !boot.dsi_sd_image.empty();
     session_ = Session::Start(boot, error, keep);
     keep = {};
     const auto& rom = config.gb_rom_path ? config.gb_rom_path : config.nds_rom_path ? config.nds_rom_path : config.gba_rom_path ? config.gba_rom_path : config.slot2_rom_path;
@@ -337,6 +358,9 @@ void App::Boot(const runtime::BootConfig& config, const std::vector<std::string>
     }
     if (started.firmware_save_in_memory && !started.dsi_mode) {
         unkept.push_back("the DS firmware's settings");
+    }
+    if (boot.dsi_sd_write_back && !started.dsi_sd_write_back) {
+        notices.push_back("Changes to the SD card will NOT be kept: its image is read-only, open in another window, or not a formatted SD card image.");
     }
     if (!unkept.empty()) {
         std::string names;

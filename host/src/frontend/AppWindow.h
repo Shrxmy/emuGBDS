@@ -247,6 +247,7 @@ private:
     void Boot(const runtime::BootConfig& config, const std::vector<std::string>& problems = {}, core::SaveLocks keep = {});
     // Writes the running game's saves, or if that fails, copies of them to rescued-saves. False: neither worked.
     bool KeepSaves();
+    bool KeepBatterySaves(); // its part without the DSi SD card
     bool MayQuit();
     void EndSession(); // the game's own part of closing: settings, playtime, slots
     void CommitPlaytime();
@@ -404,6 +405,8 @@ private:
     void DrawVideoPage();
     void DrawSoundPage();
     void DrawControlsPage();
+    void DrawProfiles();
+    void CreateSdImage();
     void DrawHotkeys();
     void DrawSavesPage();
     void DrawDsPage();
@@ -463,6 +466,7 @@ private:
     FileBrowser browser_;
     std::array<char, 1024> sd_path_edit_{};
     bool sd_path_editing_ = false;
+    std::array<char, kMaxProfileName + 1u> profile_name_{};
     Browse browse_ = Browse::Rom;
     std::array<std::optional<std::filesystem::path>, 2> carts_{}; // Slot-1 (DS) and Slot-2 (GBA), for the next start
     std::array<CartView, 2> cart_views_{};
@@ -499,6 +503,8 @@ private:
     bool logo_hovered_ = false;
     std::vector<RecentGame> recents_;
     bool recents_stale_ = true;
+    std::optional<CartridgeKind> start_system_; // the recent games shown; empty: of every system
+    std::array<char, 64> start_filter_{};
     Clock::time_point awake_until_{};
     SDL_AudioStream* audio_stream_ = nullptr;
     bool audio_failed_ = false; // opening it failed: tried again after the next pause
@@ -551,6 +557,7 @@ private:
     bool quit_warned_ = false;  // said that a save cannot be written: the next try to leave succeeds
     bool rewind_noted_ = false; // told once per game that a state brought back an older in-game save
     bool save_trouble_ = false; // KeepSaves had to rescue something
+    bool sd_warned_ = false;    // said that the SD image cannot be written: the next try to close drops its changes
     bool ask_quit_ = false;
     bool resume_after_ask_ = false;
     bool paused_ = false;

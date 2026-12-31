@@ -82,7 +82,7 @@ public:
 
     bool LoadBios7(const std::filesystem::path& bios_path, std::string& error);
     bool LoadBios9(const std::filesystem::path& bios_path, std::string& error);
-    bool ConfigureDsiSd(bool enabled, const std::filesystem::path& path, std::string& error);
+    bool ConfigureDsiSd(bool enabled, const std::filesystem::path& path, std::string& error, bool write_back = false);
     DsiSdCard* dsi_sd() noexcept { return dsi_ ? &dsi_->sd : nullptr; }
     bool LoadDsiNand(const std::filesystem::path& path, std::string& error);
     DsiNand* dsi_nand() noexcept { return dsi_ ? &dsi_->nand : nullptr; }
