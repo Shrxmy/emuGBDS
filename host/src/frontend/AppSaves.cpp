@@ -103,20 +103,13 @@ void App::RefreshSlots() {
         SlotView& slot = slots_[static_cast<size_t>(i)];
         slot.info = ReadSlotInfo(SlotPath(first, i + 1));
         if (slot.info.pixels.empty()) {
-            glDeleteTextures(1, &slot.texture); // ignores the ones never made
+            DeleteUiTexture(slot.texture); // ignores the ones never made
             slot.texture = 0u;
             continue;
         }
-        if (slot.texture == 0u) {
-            slot.texture = NewTexture();
-        }
-        glBindTexture(GL_TEXTURE_2D, slot.texture);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-        glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, static_cast<GLsizei>(slot.info.width), static_cast<GLsizei>(slot.info.height),
-            0, GL_RGBA, GL_UNSIGNED_BYTE, slot.info.pixels.data());
+        DeleteUiTexture(slot.texture);
+        slot.texture = CreateUiTexture(slot.info.width, slot.info.height, slot.info.pixels.data());
         slot.info.pixels = {}; // the texture has them now
-        glBindTexture(GL_TEXTURE_2D, 0);
     }
 }
 
@@ -126,7 +119,7 @@ void App::DrawSlotsWindow() {
         show_slots_ = false;
         for (SlotView& slot : slots_) { // twelve pictures nobody is looking at
             slots_stale_ = slots_stale_ || slot.texture != 0u;
-            glDeleteTextures(1, &slot.texture);
+            DeleteUiTexture(slot.texture);
             slot.texture = 0u;
         }
         return;

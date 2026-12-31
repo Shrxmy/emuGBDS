@@ -21,6 +21,9 @@ namespace emugbds::frontend {
 
 enum class DsLayout { Vertical, Horizontal };
 enum class Theme { System, Dark, Light }; // System: what Windows' apps use
+enum class GraphicsBackend { OpenGL, Vulkan };
+enum class VideoFilter { Nearest, Bilinear, SharpBilinear, LcdGrid, SubpixelLcd, CrtScanlines, EdgeSmooth };
+enum class VsyncMode { Off, On, Adaptive };
 
 // What the keyboard shortcuts do. "Fast-forward" is held or pressed, see Settings::fast_forward_toggles.
 enum class Hotkey { OpenRom, Settings, Restart, Pause, Step, FastForward, Mute, SaveState, LoadState, States, SwapScreens,
@@ -101,6 +104,12 @@ struct Settings {
     int ds_gap = 0;               // between the DS screens, in DS pixels
     bool ds_swap = false;         // the touch screen first
     bool integer_scaling = false; // whole multiples only: even pixels, with a border around them
+    GraphicsBackend graphics_backend = GraphicsBackend::OpenGL;
+    VideoFilter video_filter = VideoFilter::Nearest;
+    int filter_strength = 50;     // percent, 0..100 for LCD Grid / Subpixel LCD / CRT Scanlines
+    bool color_correction = false; // authentic handheld LCD gamut
+    bool lcd_ghosting = false;     // subtle interframe blend for handheld motion / 60Hz flicker
+    VsyncMode vsync = VsyncMode::Off;
     int fast_forward_speed = 4; // emulated frames per shown frame; 0 = unlimited
     bool fast_forward_toggles = false; // its key switches it on and off instead of being held
     bool gba_via_ds_firmware = false;

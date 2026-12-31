@@ -156,14 +156,10 @@ void App::DrawPropertiesWindow() {
 std::string App::Diagnostics(bool name_game) {
     std::string text = std::string(kTitle) + " diagnostic report\n";
     const auto line = [&text](const std::string& name, const std::string& value) { text += name + ": " + value + "\n"; };
-    const auto gl = [](GLenum name) {
-        const GLubyte* value = glGetString(name);
-        return std::string(value != nullptr ? reinterpret_cast<const char*>(value) : "unknown");
-    };
     const auto on = [](bool flag) { return std::string(flag ? "on" : "off"); };
     line("Written", LocalTime(static_cast<int64_t>(std::time(nullptr)), kTimeFormat));
     line("System", std::string(SDL_GetPlatform()) + ", " + std::to_string(SDL_GetNumLogicalCPUCores()) + " threads, " + std::to_string(SDL_GetSystemRAM()) + " MB");
-    line("Graphics", gl(GL_RENDERER) + ", OpenGL " + gl(GL_VERSION));
+    line("Graphics", std::string(using_vulkan_ ? "Vulkan, " : "OpenGL, ") + gpu_name_);
     int width = 0;
     int height = 0;
     SDL_GetWindowSize(window_, &width, &height);

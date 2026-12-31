@@ -516,6 +516,13 @@ void TestFrontendSettings(TestContext& t) {
     settings.ds_gap = 90;
     settings.ds_swap = true;
     settings.integer_scaling = true;
+    using namespace emugbds::frontend;
+    settings.graphics_backend = GraphicsBackend::Vulkan;
+    settings.video_filter = VideoFilter::SubpixelLcd;
+    settings.filter_strength = 73;
+    settings.color_correction = true;
+    settings.lcd_ghosting = true;
+    settings.vsync = VsyncMode::Adaptive;
     settings.vault_size = 12;
     settings.hotkeys[0] = "Ctrl+Shift+Keypad +";
     settings.hotkeys[1].clear();
@@ -552,6 +559,23 @@ void TestFrontendSettings(TestContext& t) {
         reloaded.ds_swap && reloaded.integer_scaling && reloaded.vault_size == 12 && reloaded.hotkeys == settings.hotkeys && !reloaded.show_status_bar &&
         reloaded.show_frame_times && !reloaded.show_fps && reloaded.show_console && reloaded.last_bios_directory == "D:/firmware",
         "every setting survives a save and load");
+    t.Expect(reloaded.graphics_backend == GraphicsBackend::Vulkan && reloaded.video_filter == VideoFilter::SubpixelLcd &&
+        reloaded.filter_strength == 73 && reloaded.color_correction && reloaded.lcd_ghosting && reloaded.vsync == VsyncMode::Adaptive,
+        "all video settings survive a save and load");
+    for (int filter = 0; filter < 7; ++filter) {
+        for (int sync = 0; sync < 3; ++sync) {
+            Settings video;
+            video.video_filter = static_cast<VideoFilter>(filter);
+            video.vsync = static_cast<VsyncMode>(sync);
+            video.graphics_backend = filter % 2 ? GraphicsBackend::Vulkan : GraphicsBackend::OpenGL;
+            video.filter_strength = filter == 0 ? 0 : 100;
+            t.Expect(video.Save(path, error), "video settings save");
+            Settings loaded;
+            t.Expect(loaded.Load(path, error) && loaded.video_filter == video.video_filter && loaded.vsync == video.vsync &&
+                loaded.graphics_backend == video.graphics_backend && loaded.filter_strength == video.filter_strength &&
+                !loaded.color_correction && !loaded.lcd_ghosting, "every filter, VSync mode, backend and intensity limit round trips");
+        }
+    }
     t.Expect(reloaded.games.size() == 2u, "only games with their own settings are kept");
     const auto& game = reloaded.games["D:/roms/dp.nds"];
     t.Expect(game.volume == 0 && game.muted == false && game.ds_layout == DsLayout::Vertical && !game.scale && !game.keys &&
@@ -563,6 +587,7 @@ void TestFrontendSettings(TestContext& t) {
     {
         std::ofstream edited(path, std::ios::trunc);
         edited << "gba_scale=99\nsunlight=101\nds_scale=x\nds_layout=diagonal\nfast_forward_speed=-1\nkey.A=\n"
+               << "graphics_backend=unknown\nvideo_filter=unknown\nfilter_strength=101\nvsync=unknown\ncolor_correction=x\nlcd_ghosting=x\n"
                << "not a setting\n# key.B=W\nkey.B=Q\r\nkey.Nope=Z\n"
                << "game.scale=x.gba|9\ngame.volume=x.gba|loud\ngame.muted=|1\ngame.scale=x.gba\ngame.nope=x.gba|1\n"
                << "game.ds_layout=x.gba|diagonal\n";
@@ -572,6 +597,9 @@ void TestFrontendSettings(TestContext& t) {
     t.Expect(hand_edited.gba_scale == 3 && hand_edited.ds_scale == 2 && hand_edited.ds_layout == DsLayout::Vertical &&
         hand_edited.fast_forward_speed == 4 && hand_edited.sunlight == 0 && hand_edited.keys[0] == "Z",
         "out-of-range, malformed, and empty values keep the defaults");
+    t.Expect(hand_edited.graphics_backend == GraphicsBackend::OpenGL && hand_edited.video_filter == VideoFilter::Nearest &&
+        hand_edited.vsync == VsyncMode::Off && hand_edited.filter_strength == 50 && !hand_edited.color_correction && !hand_edited.lcd_ghosting,
+        "invalid video settings keep safe defaults");
     t.Expect(hand_edited.keys[1] == "Q", "a CRLF line still sets its key");
     t.Expect(hand_edited.games.empty(), "malformed settings of one game are ignored");
 

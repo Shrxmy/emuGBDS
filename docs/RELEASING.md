@@ -14,11 +14,12 @@ emuGBDS never looks for new versions and does not install them. Players download
 3. Build, test and package:
 
    ```powershell
+   .\tools\setup-sdl3.ps1
    .\tools\build-release.ps1
    ```
 
    It needs PowerShell 7.4 or later, and games in `roms\` to train the profile with. It only starts from a clean checkout, with no changed
-   and no new files, and with the `SDL2.dll` and `SDL2.lib` of the archive that CI uses. It stops if the checkout is at another commit
+   and no new files, and with static SDL3 3.4.22 built from the source archive pinned in `tools/release.psm1`. It stops if the checkout is at another commit
    when it is done. The zip and its `.sha256` are then in `build\pgo`. Write down the commit it prints.
 
    Running `cpack` by hand also makes a zip with a release's name. That is **not a release**: it may come from changed files,
@@ -42,14 +43,14 @@ version with a higher number. No copy learns of either by itself.
 ## What check-package.ps1 Checks
 
 - The file's name, and that its version is the one of the checkout and of the program inside.
-- The exact files: `emugbds.exe`, `SDL2.dll`, `README.md`, `PRIVACY.md`, `LICENSE`, `CHANGELOG.md`, `THIRD_PARTY_NOTICES.md` and the two
-  licenses in `licenses/`. Anything else, missing, empty, twice or outside the package's folder is refused. A new file needs a line in the script.
-- Every text and license against the checkout, and `SDL2.dll` against the pinned hash.
+- The exact five files: `emugbds.exe`, `LICENSE`, `THIRD_PARTY_NOTICES.md`, `licenses/imgui-LICENSE.txt`, and
+  `licenses/SDL3-LICENSE.txt`. SDL3 and the C/C++ runtime are linked statically; runtime DLLs and shader files are excluded. Anything else, missing, empty, twice or outside the package's folder is refused. A new file needs a line in the script.
+- Every text and license against the checkout.
 - At most 64 MB for the zip and for each file, and 256 MB unpacked.
 - The `.sha256`: one line, `<hash>  <file name>`, as `sha256sum -c` reads it.
 
 It cannot tell what `emugbds.exe` was built from: for that, trust the PC that built it. The checksum finds damaged downloads. It is no
 proof of who made them, because whoever can replace the zip on GitHub can replace the checksum too. Keep two-factor login on for the GitHub account.
 
-For another SDL2, change the archive in `.github/workflows/ci.yml` and the hashes in `tools/release.psm1` together.
+For another SDL3, update its source version and archive hash in `tools/release.psm1`, rebuild with `tools/setup-sdl3.ps1`, and update the checked-in SDL3 headers and license.
 `tool_package` (`tests/PackageTest.ps1`) tries all of this on made-up packages and in a repository of its own.

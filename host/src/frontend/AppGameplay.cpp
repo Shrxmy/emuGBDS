@@ -228,17 +228,62 @@ bool App::UpdatePicture() {
 }
 
 
-void App::UploadPicture() {
-    const GLsizei width = static_cast<GLsizei>(texture_width_);
-    const GLsizei height = static_cast<GLsizei>(texture_height_);
-    glBindTexture(GL_TEXTURE_2D, texture_);
+FilterUniforms App::FilterParams() const {
+    return {settings_.video_filter, settings_.filter_strength / 100.0f, settings_.color_correction,
+        settings_.lcd_ghosting, ShowingDs() ? 2 : ShowingGb() ? 0 : 1};
+}
+
+ImTextureID App::CreateUiTexture(uint32_t width, uint32_t height, const void* pixels) {
+    if (using_vulkan_) return vulkan_.CreateTexture(width, height, pixels);
+    const GLuint texture = NewTexture();
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
-    if (std::exchange(new_shape_, false)) {
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, picture_.data());
-    } else {
-        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, picture_.data());
-    }
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
     glBindTexture(GL_TEXTURE_2D, 0);
+    return static_cast<ImTextureID>(texture);
+}
+
+void App::DeleteUiTexture(ImTextureID& texture) {
+    if (!texture) return;
+    if (using_vulkan_) vulkan_.DeleteTexture(texture);
+    else { const GLuint id = static_cast<GLuint>(texture); glDeleteTextures(1, &id); }
+    texture = 0;
+}
+
+void App::UploadPicture() {
+    const bool reset = new_shape_ || uploaded_picture_.size() != picture_.size();
+    has_prev_ = !reset && uploaded_picture_ != picture_;
+    if (using_vulkan_) {
+        vulkan_.Upload(texture_width_, texture_height_, picture_.data(), reset);
+    } else {
+        const GLsizei width = static_cast<GLsizei>(texture_width_);
+        const GLsizei height = static_cast<GLsizei>(texture_height_);
+        glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+        glBindTexture(GL_TEXTURE_2D, prev_texture_);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE,
+            has_prev_ ? uploaded_picture_.data() : picture_.data());
+        glBindTexture(GL_TEXTURE_2D, texture_);
+        if (reset) glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, picture_.data());
+        else glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, picture_.data());
+        glBindTexture(GL_TEXTURE_2D, 0);
+    }
+    uploaded_picture_ = picture_;
+    new_shape_ = false;
+}
+
+void App::DrawFilteredScreens() {
+    const ImGuiIO& io = ImGui::GetIO();
+    auto quads = filter_quads_;
+    for (auto& quad : quads) {
+        quad.dst.x = static_cast<int>(quad.dst.x * io.DisplayFramebufferScale.x);
+        quad.dst.y = static_cast<int>(quad.dst.y * io.DisplayFramebufferScale.y);
+        quad.dst.w = static_cast<int>(quad.dst.w * io.DisplayFramebufferScale.x);
+        quad.dst.h = static_cast<int>(quad.dst.h * io.DisplayFramebufferScale.y);
+    }
+    filter_gl_.Draw(texture_, prev_texture_, has_prev_, texture_width_, texture_height_,
+        static_cast<int>(io.DisplaySize.x * io.DisplayFramebufferScale.x),
+        static_cast<int>(io.DisplaySize.y * io.DisplayFramebufferScale.y), quads, filter_count_, FilterParams());
 }
 
 
@@ -249,6 +294,13 @@ bool App::InterfaceChanged() {
         const auto* first = static_cast<const unsigned char*>(bytes);
         interface_now_.insert(interface_now_.end(), first, first + size);
     };
+    add(&settings_.video_filter, sizeof(settings_.video_filter));
+    add(&settings_.filter_strength, sizeof(settings_.filter_strength));
+    add(&settings_.color_correction, sizeof(settings_.color_correction));
+    add(&settings_.lcd_ghosting, sizeof(settings_.lcd_ghosting));
+    add(&settings_.vsync, sizeof(settings_.vsync));
+    add(filter_quads_.data(), sizeof(filter_quads_));
+    add(&filter_count_, sizeof(filter_count_));
     add(&data.DisplaySize, sizeof(data.DisplaySize));
     add(&data.FramebufferScale, sizeof(data.FramebufferScale));
     for (const ImDrawList* list : data.CmdLists) {
@@ -281,28 +333,23 @@ bool App::DriverBusy() {
 
 
 void App::Render(bool new_picture) {
+    filter_count_ = 0;
     if (session_ && have_frame_) {
-        std::array<SDL_Rect, 2> src{};
-        std::array<SDL_Rect, 2> dst{};
-        const int count = Screens(src, dst);
-        ImGuiViewport* viewport = ImGui::GetMainViewport();
-        ImDrawList* draw_list = ImGui::GetBackgroundDrawList(viewport);
-        const ImTextureID tex_id = static_cast<ImTextureID>(static_cast<intptr_t>(texture_));
-        const float inv_w = 1.0f / static_cast<float>(texture_width_);
-        const float inv_h = 1.0f / static_cast<float>(texture_height_);
-        for (int i = 0; i < count; ++i) {
-            const SDL_Rect& s = src[static_cast<size_t>(i)];
-            const SDL_Rect& d = dst[static_cast<size_t>(i)];
-            const ImVec2 p_min(viewport->Pos.x + static_cast<float>(d.x),
-                               viewport->Pos.y + static_cast<float>(d.y));
-            const ImVec2 p_max(p_min.x + static_cast<float>(d.w),
-                               p_min.y + static_cast<float>(d.h));
-            const ImVec2 uv0(static_cast<float>(s.x) * inv_w,
-                             static_cast<float>(s.y) * inv_h);
-            const ImVec2 uv1(static_cast<float>(s.x + s.w) * inv_w,
-                             static_cast<float>(s.y + s.h) * inv_h);
-            draw_list->AddImage(tex_id, p_min, p_max, uv0, uv1);
+        std::array<SDL_Rect, 2> src{}, dst{};
+        filter_count_ = Screens(src, dst);
+        for (int i = 0; i < filter_count_; ++i) filter_quads_[i] = {src[i], dst[i]};
+        if (!using_vulkan_) {
+            ImDrawList* list = ImGui::GetBackgroundDrawList(ImGui::GetMainViewport());
+            list->AddCallback([](const ImDrawList*, const ImDrawCmd* cmd) {
+                static_cast<App*>(cmd->UserCallbackData)->DrawFilteredScreens();
+            }, this);
+            list->AddCallback(ImDrawCallback_ResetRenderState, nullptr);
         }
+    }
+    if (!using_vulkan_ && applied_vsync_ != settings_.vsync) {
+        const int interval = settings_.vsync == VsyncMode::Off ? 0 : settings_.vsync == VsyncMode::On ? 1 : -1;
+        if (!SDL_GL_SetSwapInterval(interval) && interval == -1) SDL_GL_SetSwapInterval(1);
+        applied_vsync_ = settings_.vsync;
     }
     DrawFps();
     ImGui::Render();
@@ -317,15 +364,27 @@ void App::Render(bool new_picture) {
         return;
     }
     new_picture = std::exchange(owed_, false) || new_picture;
-    if (!InterfaceChanged() && !new_picture && behind_ && !show_slots_ && now - presented_ < std::chrono::seconds(1) &&
+    const bool settle_ghost = settings_.lcd_ghosting && has_prev_;
+    if (!InterfaceChanged() && !new_picture && !settle_ghost && behind_ && !show_slots_ && now - presented_ < std::chrono::seconds(1) &&
         ImGui::GetPlatformIO().Viewports.Size <= 1) {
         shown_ = now; // as good as drawn
         return;
     }
     presented_ = now;
     const Away away(*this); // any of the calls below may wait for the driver
-    if (new_picture) {
-        UploadPicture();
+    if ((new_picture || settle_ghost) && have_frame_) UploadPicture();
+    if (using_vulkan_) {
+        std::string error;
+        if (!vulkan_.Render(ImGui::GetDrawData(), settings_.vsync, filter_quads_, filter_count_, FilterParams(), error)) {
+            std::cerr << "[video] " << error << "\n";
+            ShowError(error);
+            quit_ = true;
+        }
+        const Clock::time_point end = Clock::now();
+        if (shown_ != Clock::time_point{} && frame_stats_skip_ == 0u)
+            frame_stats_.AddPicture(std::chrono::duration<double, std::milli>(end - shown_).count());
+        shown_ = end;
+        return;
     }
     const ImGuiIO& io = ImGui::GetIO();
     glViewport(0, 0, static_cast<GLsizei>(io.DisplaySize.x * io.DisplayFramebufferScale.x),

@@ -1,6 +1,6 @@
 #requires -Version 7.4
 # Whether a zip is a release package of this checkout, and nothing else: its name, version, size and exact files, with
-# the texts, licenses and SDL2.dll compared. See docs/RELEASING.md.
+# the texts and licenses compared. See docs/RELEASING.md.
 #
 #   .\tools\check-package.ps1 -Package <zip>          the zip and the .sha256 beside it, for example downloaded again
 #   .\tools\check-package.ps1 -Package <zip> -Write   checks the zip, then writes the .sha256 (build-release.ps1 does this)
@@ -35,9 +35,9 @@ if (-not $Write) {
 }
 
 # Everything but the program can be compared with the checkout. A new file in the package needs a line here.
-$Texts = @{ "licenses/imgui-LICENSE.txt" = "host/third_party/imgui/LICENSE.txt"; "licenses/SDL2-LICENSE.txt" = "sdl/LICENSE.txt" }
-foreach ($Text in "README.md", "PRIVACY.md", "LICENSE", "CHANGELOG.md", "THIRD_PARTY_NOTICES.md") { $Texts[$Text] = $Text }
-$Expected = @("emugbds.exe", "SDL2.dll") + $Texts.Keys
+$Texts = @{ "licenses/imgui-LICENSE.txt" = "host/third_party/imgui/LICENSE.txt"; "licenses/SDL3-LICENSE.txt" = "sdl3/LICENSE.txt" }
+foreach ($Text in "LICENSE", "THIRD_PARTY_NOTICES.md") { $Texts[$Text] = $Text }
+$Expected = @("emugbds.exe") + $Texts.Keys
 
 Add-Type -AssemblyName System.IO.Compression
 $Contents = [ordered]@{} # does not tell upper from lower case, just as Windows
@@ -66,13 +66,11 @@ foreach ($Path in $Expected) { if (-not $Contents.Contains($Path)) { throw "The 
 $Program = [Text.Encoding]::Latin1.GetString($Contents["emugbds.exe"])
 if (-not $Program.StartsWith("MZ", [StringComparison]::Ordinal)) { throw "emugbds.exe is no Windows program." }
 if (-not $Program.Contains("emuGBDS $Version`0", [StringComparison]::Ordinal)) { throw "emugbds.exe is not version $Version." }
-if ((Get-Sha256 $Contents["SDL2.dll"]) -cne $SdlHashes["SDL2.dll"]) { throw "SDL2.dll in the package is not the SDL project's own build." }
 foreach ($Path in $Texts.Keys) {
     # Git may have checked out other line ends here than on the build PC.
     $Ours, $Theirs = foreach ($Bytes in [IO.File]::ReadAllBytes((Join-Path $Repo $Texts[$Path])), $Contents[$Path]) { [Text.Encoding]::Latin1.GetString($Bytes).Replace("`r`n", "`n") }
     if ($Ours -cne $Theirs) { throw "$Path in the package is not the one of this checkout." }
 }
-if ([Text.Encoding]::UTF8.GetString($Contents["CHANGELOG.md"]) -cnotmatch "(?m)^## $([regex]::Escape($Version))\r?$") { throw "CHANGELOG.md has no section '## $Version'." }
 
 if ($Write) { [IO.File]::WriteAllText($Sidecar, $Line) }
 Write-Host "$($Write ? 'written' : 'verified'): $Sidecar"

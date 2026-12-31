@@ -16,18 +16,9 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Set up SDL2
+      - name: Build static SDL3
         shell: pwsh
-        run: |
-          Invoke-WebRequest -Uri "https://github.com/libsdl-org/SDL/releases/download/release-2.32.10/SDL2-devel-2.32.10-VC.zip" -OutFile "sdl2.zip"
-          $expected = 'af347939395a58b365846aaea27391e69f9ec9d4dd650d6ac40802159b418a6e'
-          if ((Get-FileHash -Algorithm SHA256 -LiteralPath 'sdl2.zip').Hash -ne $expected) {
-            throw 'Unexpected SDL2 archive checksum'
-          }
-          Expand-Archive -Path "sdl2.zip" -DestinationPath "sdl_extracted"
-          New-Item -ItemType Directory -Force -Path "sdl/lib/x64"
-          Copy-Item -Path "sdl_extracted/SDL2-2.32.10/lib/x64/*" -Destination "sdl/lib/x64" -Recurse
-          Copy-Item -Path "sdl_extracted/SDL2-2.32.10/lib/x64/SDL2.dll" -Destination "sdl/SDL2.dll"
+        run: ./tools/setup-sdl3.ps1
 
       - name: Configure CMake
         run: cmake --preset msvc-release
@@ -37,3 +28,7 @@ jobs:
 
       - name: Run tests
         run: ctest --test-dir build -C Release --output-on-failure
+
+      - name: Verify minimal ZIP
+        working-directory: build
+        run: cpack -G ZIP -C Release

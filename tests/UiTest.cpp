@@ -498,6 +498,129 @@ std::array<uint8_t, 3> PixelAt(Ui& ui, int x, int y) {
     return {pixel[0], pixel[1], pixel[2]};
 }
 
+void VideoFilters(const fs::path& gba) {
+    Ui ui;
+    ui.Drop(gba);
+    ui.Settings("Video");
+    for (const char* label : {"Graphics backend", "Video filter", "Filter intensity", "Handheld color correction", "LCD ghosting (frame blend)", "VSync"})
+        Expect(ui.Find("/##page", label) != nullptr, std::string("Video page offers ") + label);
+    ui.Click("/##page", "Handheld color correction");
+    Expect(ui.app.settings_.color_correction, "color correction is enabled from the Video page");
+    ui.Click("/##page", "LCD ghosting (frame blend)");
+    Expect(ui.app.settings_.lcd_ghosting, "ghosting is enabled from the Video page");
+    ui.app.show_settings_ = false;
+    auto& app = ui.app;
+    app.paused_ = true;
+    app.status_.clear();
+    app.settings_.integer_scaling = true;
+    app.settings_.color_correction = false;
+    app.settings_.lcd_ghosting = false;
+    SDL_SetWindowSize(app.window_, 960, 640 + app.menu_height_ + app.StatusBarHeight());
+    ui.Frames(2);
+    std::array<SDL_Rect, 2> src{}, dst{};
+    app.Screens(src, dst);
+    const int x = dst[0].x + 4 * 30 + 1, y = dst[0].y + 4 * 30;
+    app.picture_.assign(240 * 160, 0xFFFFFFFFu);
+    app.UploadPicture();
+    const auto plain = PixelAt(ui, x, y);
+    Expect(plain[0] == 255, "nearest filter renders source pixels through the callback");
+    app.InterfaceChanged();
+    for (int filter = 1; filter < 7; ++filter) {
+        app.settings_.video_filter = static_cast<VideoFilter>(filter);
+        app.settings_.filter_strength = 100;
+        app.behind_ = true;
+        Expect(app.InterfaceChanged(), "changing a filter invalidates frame-skipping with an unchanged game frame");
+        const auto pixel = PixelAt(ui, x, y);
+        if (filter >= 3 && filter <= 5) Expect(*std::min_element(pixel.begin(), pixel.end()) < 250, "LCD and CRT masks change rendered pixels");
+        else Expect(pixel[0] == plain[0], "interpolation preserves a solid white frame");
+    }
+    // A checkerboard distinguishes interpolation from nearest, and sharp interpolation preserves integer pixels.
+    for (int row = 0; row < 160; ++row) for (int col = 0; col < 240; ++col)
+        app.picture_[row * 240 + col] = col % 2 ? 0xFFFFFFFFu : 0xFF000000u;
+    app.UploadPicture();
+    const int sample_x = dst[0].x + 4 * 30 + 3;
+    app.settings_.video_filter = VideoFilter::Nearest;
+    const auto nearest = PixelAt(ui, sample_x, y);
+    app.settings_.video_filter = VideoFilter::Bilinear;
+    const auto bilinear = PixelAt(ui, sample_x, y);
+    Expect(nearest[0] == 0 && bilinear[0] > 50 && bilinear[0] < 150, "bilinear blends neighboring source pixels");
+    app.settings_.video_filter = VideoFilter::SharpBilinear;
+    Expect(PixelAt(ui, sample_x, y)[0] < 5, "sharp bilinear preserves source pixels at an integer scale");
+    for (int row = 0; row < 160; ++row) for (int col = 0; col < 240; ++col)
+        app.picture_[row * 240 + col] = col >= row ? 0xFFFFFFFFu : 0xFF000000u;
+    app.UploadPicture();
+    app.settings_.video_filter = VideoFilter::EdgeSmooth;
+    const auto diagonal = PixelAt(ui, dst[0].x + 4 * 30, dst[0].y + 4 * 30 + 3);
+    Expect(diagonal[0] > 30 && diagonal[0] < 200, "edge smoothing rounds diagonal pixel corners");
+    app.settings_.video_filter = VideoFilter::Nearest;
+    app.picture_.assign(240 * 160, 0xFF0000FFu);
+    app.UploadPicture();
+    app.settings_.color_correction = true;
+    const auto corrected = PixelAt(ui, x, y);
+    Expect(corrected[1] > 0 && corrected[2] > 0, "handheld color correction compresses the source gamut");
+    app.settings_.color_correction = false;
+    app.settings_.lcd_ghosting = true;
+    app.picture_.assign(240 * 160, 0xFF000000u);
+    app.UploadPicture();
+    // Draw directly before the next frame settles a repeated picture.
+    const auto blended = PixelAt(ui, x, y);
+    Expect(blended[0] > 90 && blended[0] < 140, "LCD ghosting blends the previous frame");
+    app.UploadPicture();
+    Expect(PixelAt(ui, x, y)[0] == 0, "a repeated frame settles without retaining a stale ghost");
+    for (VsyncMode mode : {VsyncMode::On, VsyncMode::Adaptive, VsyncMode::Off}) {
+        app.settings_.vsync = mode; ui.Frames(1);
+        Expect(app.applied_vsync_ == mode, "VSync applies during the session");
+    }
+    app.settings_.video_filter = VideoFilter::Nearest;
+    app.settings_.lcd_ghosting = false;
+}
+
+void VulkanWorkflow(const fs::path& gba) {
+#if EMUGBDS_HAS_VULKAN
+    Settings original;
+    std::string error;
+    original.Load(g_home / "emugbds.ini", error);
+    Settings selected = original;
+    selected.graphics_backend = GraphicsBackend::Vulkan;
+    selected.Save(g_home / "emugbds.ini", error);
+    {
+        Ui ui;
+        Expect(ui.ready, "Vulkan selection initializes or falls back cleanly");
+        if (ui.ready && ui.app.using_vulkan_) {
+            SDL_ShowWindow(ui.app.window_);
+            ui.Frames(2);
+            Expect(!ui.app.gpu_name_.empty() && ui.app.gl_context_ == nullptr, "Vulkan identifies its GPU without an OpenGL context");
+            Expect(ui.app.logo_ != 0, "Vulkan uploads the application logo");
+            ui.Drop(gba);
+            ui.app.settings_.lcd_ghosting = true;
+            ui.app.settings_.color_correction = true;
+            for (int filter = 0; filter < 7; ++filter) {
+                ui.app.settings_.video_filter = static_cast<VideoFilter>(filter);
+                ui.app.settings_.vsync = static_cast<VsyncMode>(filter % 3);
+                SDL_SetWindowSize(ui.app.window_, 720 + 10 * filter, 560 + 10 * filter);
+                ui.Frames(3);
+                Expect(!ui.app.quit_ && ui.app.have_frame_, "Vulkan presents filtered game frames after resizing and changing VSync");
+            }
+            ui.app.SaveGameState(1);
+            ui.app.RefreshSlots();
+            Expect(ui.app.slots_[0].texture != 0, "Vulkan uploads the save-state thumbnail");
+            ui.Settings("Video");
+            ui.Frames(2);
+            Expect(ui.app.Diagnostics(false).find("Vulkan") != std::string::npos, "diagnostics report the active Vulkan backend");
+            std::cout << "[Vulkan] presented all seven filters on " << ui.app.gpu_name_ << "\n";
+        } else std::cout << "[Vulkan] unavailable on this machine; verified OpenGL fallback\n";
+    }
+    selected.Save(g_home / "emugbds.ini", error);
+    SDL_SetHint(SDL_HINT_VULKAN_LIBRARY, "emugbds-missing-vulkan-test.dll");
+    {
+        Ui fallback;
+        Expect(fallback.ready && !fallback.app.using_vulkan_, "a missing Vulkan loader falls back to OpenGL cleanly");
+    }
+    SDL_ResetHint(SDL_HINT_VULKAN_LIBRARY);
+    original.Save(g_home / "emugbds.ini", error);
+#endif
+}
+
 void Overlay(const fs::path& gba) {
     {
         Ui ui;
@@ -2140,6 +2263,8 @@ int main(int argc, char** argv) {
             {"start_page_look", [&] { StartPageLook(roms / "ui.gba"); }},
             {"save_states", [&] { SaveStates(roms / "ui.gba", roms / "other.gba"); }},
             {"per_game_settings", [&] { PerGameSettings(roms / "ui.gba", roms / "other.gba"); }},
+            {"video_filters", [&] { VideoFilters(roms / "ui.gba"); }},
+            {"vulkan_workflow", [&] { VulkanWorkflow(roms / "ui.gba"); }},
             {"overlay", [&] { Overlay(roms / "ui.gba"); }},
             {"performance_monitor", [&] { PerformanceMonitor(roms / "ui.gba"); }},
             {"memory_viewer", [&] { MemoryViewer(roms / "ui.gba", roms / "ds.nds"); }},

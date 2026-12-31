@@ -73,6 +73,10 @@ if(NOT SDL3_FOUND)
     endif()
 endif()
 
+if(WIN32 AND SDL3_FOUND AND NOT EMUGBDS_SDL3_STATIC)
+    message(FATAL_ERROR "Windows builds require static SDL3. Run tools/setup-sdl3.ps1.")
+endif()
+
 if(SDL3_FOUND)
     set(EMUGBDS_HAS_SDL2_DEFAULT ON)
 else()
@@ -154,6 +158,8 @@ set(EMUGBDS_INHOUSE_DS_SOURCES
 # The window (needs SDL2 and OpenGL).
 set(EMUGBDS_WINDOW_SOURCES
     host/src/frontend/App.cpp
+    host/src/frontend/VideoFilterGl.cpp
+    host/src/frontend/VideoVulkan.cpp
     host/src/frontend/AppGameplay.cpp
     host/src/frontend/AppInput.cpp
     host/src/frontend/AppSaves.cpp
@@ -221,6 +227,14 @@ if(MSVC)
     # is linked to come from its own folder or System32, never from the current one.
     target_link_options(emugbds PRIVATE /guard:cf /CETCOMPAT /DEPENDENTLOADFLAG:0xA00)
 endif()
+find_path(EMUGBDS_VULKAN_INCLUDE vulkan/vulkan.h HINTS "$ENV{VULKAN_SDK}/Include")
+if(NOT EMUGBDS_VULKAN_INCLUDE)
+    find_package(Vulkan QUIET)
+    if(Vulkan_FOUND)
+        set(EMUGBDS_VULKAN_INCLUDE ${Vulkan_INCLUDE_DIRS})
+    endif()
+endif()
+
 if(SDL3_FOUND)
     # Dear ImGui (vendored, MIT) draws the menus and panels inside the SDL window.
     set(EMUGBDS_IMGUI_DIR "${CMAKE_CURRENT_SOURCE_DIR}/host/third_party/imgui")
@@ -234,6 +248,14 @@ if(SDL3_FOUND)
     )
     target_include_directories(emugbds_imgui PUBLIC "${EMUGBDS_IMGUI_DIR}" "${EMUGBDS_IMGUI_DIR}/backends")
     target_link_libraries(emugbds_imgui PUBLIC ${EMUGBDS_SDL3_TARGET})
+    if(EMUGBDS_LOCAL_SDL3_INCLUDE)
+        target_include_directories(emugbds_imgui BEFORE PUBLIC "${EMUGBDS_LOCAL_SDL3_INCLUDE}")
+    endif()
+    if(EMUGBDS_VULKAN_INCLUDE)
+        target_sources(emugbds_imgui PRIVATE ${EMUGBDS_IMGUI_DIR}/backends/imgui_impl_vulkan.cpp)
+        target_include_directories(emugbds_imgui PUBLIC ${EMUGBDS_VULKAN_INCLUDE})
+        target_compile_definitions(emugbds_imgui PUBLIC EMUGBDS_HAS_VULKAN=1 IMGUI_IMPL_VULKAN_NO_PROTOTYPES)
+    endif()
 
     target_sources(emugbds PRIVATE ${EMUGBDS_WINDOW_SOURCES})
     target_compile_definitions(emugbds PRIVATE EMUGBDS_HAS_SDL2=1)
@@ -245,12 +267,12 @@ if(SDL3_FOUND)
     if(WIN32)
         target_link_libraries(emugbds PRIVATE dwmapi opengl32 ole32 shell32)
     endif()
-    if(WIN32 AND NOT EMUGBDS_SDL3_STATIC AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/sdl3/SDL3.dll")
-        add_custom_command(TARGET emugbds POST_BUILD
-            COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                "${CMAKE_CURRENT_SOURCE_DIR}/sdl3/SDL3.dll"
-                "$<TARGET_FILE_DIR:emugbds>/SDL3.dll")
+    if(WIN32 AND EMUGBDS_SDL3_STATIC)
+        # Remove obsolete runtime copies left by a previous dynamic SDL build.
+        add_custom_command(TARGET emugbds POST_BUILD COMMAND ${CMAKE_COMMAND} -E rm -f
+            "$<TARGET_FILE_DIR:emugbds>/SDL2.dll" "$<TARGET_FILE_DIR:emugbds>/SDL3.dll")
     endif()
+
 else()
     target_compile_definitions(emugbds PRIVATE EMUGBDS_HAS_SDL2=0)
 endif()
@@ -297,20 +319,20 @@ if(BUILD_TESTING)
             ${EMUGBDS_IMGUI_DIR}/backends/imgui_impl_sdl3.cpp
             ${EMUGBDS_IMGUI_DIR}/backends/imgui_impl_opengl3.cpp
         )
+        target_include_directories(emugbds_ui_tests BEFORE PRIVATE "${EMUGBDS_LOCAL_SDL3_INCLUDE}")
         target_include_directories(emugbds_ui_tests PRIVATE host/src/frontend
             "${EMUGBDS_IMGUI_DIR}" "${EMUGBDS_IMGUI_DIR}/backends")
         target_compile_definitions(emugbds_ui_tests PRIVATE IMGUI_ENABLE_TEST_ENGINE EMUGBDS_UI_TESTS
             EMUGBDS_VERSION="${EMUGBDS_FULL_VERSION}")
         target_link_libraries(emugbds_ui_tests PRIVATE emugbds_core ${EMUGBDS_SDL3_TARGET})
+        if(EMUGBDS_VULKAN_INCLUDE)
+            target_sources(emugbds_ui_tests PRIVATE ${EMUGBDS_IMGUI_DIR}/backends/imgui_impl_vulkan.cpp)
+            target_include_directories(emugbds_ui_tests PRIVATE ${EMUGBDS_VULKAN_INCLUDE})
+            target_compile_definitions(emugbds_ui_tests PRIVATE EMUGBDS_HAS_VULKAN=1 IMGUI_IMPL_VULKAN_NO_PROTOTYPES)
+        endif()
         if(WIN32)
             target_sources(emugbds_ui_tests PRIVATE host/src/app.rc) # the start page shows the icon
             target_link_libraries(emugbds_ui_tests PRIVATE dwmapi opengl32 ole32 shell32)
-        endif()
-        if(WIN32 AND NOT EMUGBDS_SDL3_STATIC AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/sdl3/SDL3.dll")
-            add_custom_command(TARGET emugbds_ui_tests POST_BUILD
-                COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                    "${CMAKE_CURRENT_SOURCE_DIR}/sdl3/SDL3.dll"
-                    "$<TARGET_FILE_DIR:emugbds_ui_tests>/SDL3.dll")
         endif()
     endif()
 
@@ -402,9 +424,6 @@ install(FILES LICENSE THIRD_PARTY_NOTICES.md DESTINATION .)
 install(FILES host/third_party/imgui/LICENSE.txt DESTINATION licenses RENAME imgui-LICENSE.txt)
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/sdl3/LICENSE.txt")
     install(FILES sdl3/LICENSE.txt DESTINATION licenses RENAME SDL3-LICENSE.txt)
-endif()
-if(WIN32 AND NOT EMUGBDS_SDL3_STATIC AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/sdl3/SDL3.dll")
-    install(FILES sdl3/SDL3.dll DESTINATION .)
 endif()
 set(CPACK_PACKAGE_FILE_NAME "emuGBDS-${EMUGBDS_FULL_VERSION}-windows-x64")
 set(CPACK_GENERATOR ZIP)

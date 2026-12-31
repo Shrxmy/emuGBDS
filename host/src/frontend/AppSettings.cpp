@@ -177,6 +177,37 @@ bool App::LayoutCombo(const char* label, DsLayout& current) {
 
 
 void App::DrawVideoPage() {
+    int backend = static_cast<int>(settings_.graphics_backend);
+    ImGui::SetNextItemWidth(Px(220.0f));
+#if !EMUGBDS_HAS_VULKAN
+    ImGui::BeginDisabled();
+#endif
+    if (ImGui::Combo("Graphics backend", &backend, "OpenGL\0Vulkan\0")) {
+        settings_.graphics_backend = static_cast<GraphicsBackend>(backend);
+        SaveSettings();
+    }
+#if !EMUGBDS_HAS_VULKAN
+    ImGui::EndDisabled();
+    ImGui::TextDisabled("Vulkan support is unavailable in this build.");
+#endif
+    ImGui::TextDisabled("Graphics backend changes take effect on next restart.");
+    int filter = static_cast<int>(settings_.video_filter);
+    ImGui::SetNextItemWidth(Px(220.0f));
+    bool video_changed = ImGui::Combo("Video filter", &filter,
+        "Nearest\0Bilinear\0Sharp Bilinear\0LCD Grid\0Subpixel LCD\0CRT Scanlines\0Edge Smooth (xBR)\0");
+    settings_.video_filter = static_cast<VideoFilter>(filter);
+    ImGui::BeginDisabled(filter < 3 || filter > 5);
+    ImGui::SetNextItemWidth(Px(220.0f));
+    video_changed |= ImGui::SliderInt("Filter intensity", &settings_.filter_strength, 0, 100, "%d%%", ImGuiSliderFlags_AlwaysClamp);
+    ImGui::EndDisabled();
+    video_changed |= ImGui::Checkbox("Handheld color correction", &settings_.color_correction);
+    video_changed |= ImGui::Checkbox("LCD ghosting (frame blend)", &settings_.lcd_ghosting);
+    int vsync = static_cast<int>(settings_.vsync);
+    ImGui::SetNextItemWidth(Px(220.0f));
+    video_changed |= ImGui::Combo("VSync", &vsync, "Off\0On\0Adaptive\0");
+    settings_.vsync = static_cast<VsyncMode>(vsync);
+    if (video_changed) SaveSettings();
+    ImGui::Separator();
     bool changed = ScaleCombo("GB / GBC window size", settings_.gb_scale);
     changed |= ScaleCombo("GBA window size", settings_.gba_scale);
     changed |= ScaleCombo("DS window size", settings_.ds_scale);

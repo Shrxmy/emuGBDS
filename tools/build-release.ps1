@@ -40,13 +40,11 @@ function Configure([string]$Mode) {
     Run "cmake" @("--build", $Build, "--config", "Release", "--target", "emugbds")
 }
 
-# Now, and not after half an hour of building: a commit and the official SDL2.
+# Verify the checkout and static SDL3 before building.
 Import-Module (Join-Path $PSScriptRoot "release.psm1") -Force
 $Commit = Get-CleanCommit $Repo
 Write-Host "commit: $Commit"
-foreach ($File in "sdl\SDL2.dll", "sdl\lib\x64\SDL2.lib") {
-    if ((Get-FileHash -LiteralPath (Join-Path $Repo $File)).Hash -ne $SdlHashes[(Split-Path -Leaf $File)]) { throw "$File is not from the SDL2 archive that CI uses." }
-}
+Assert-StaticSdl $Repo
 
 if (Test-Path $Build) { Remove-Item (Join-Path $Build "emuGBDS-*-windows-x64.zip.sha256") } # if this build fails, an earlier package must not pass for it
 if (Test-Path (Split-Path -Parent $Exe)) { Remove-Item (Join-Path (Split-Path -Parent $Exe) "emugbds!*.pgc") } # from earlier runs

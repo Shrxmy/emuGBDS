@@ -17,10 +17,16 @@ namespace {
 constexpr size_t kMaxListed = 64u; // recent games read back: eight, and any number of pinned ones
 constexpr int kFarAway = 100000;   // no screen reaches here
 constexpr std::array<const char*, 3> kThemeNames = {"system", "dark", "light"};
+constexpr std::array<const char*, 2> kBackendNames = {"opengl", "vulkan"};
+constexpr std::array<const char*, 7> kFilterNames = {
+    "nearest", "bilinear", "sharp_bilinear", "lcd_grid", "subpixel_lcd", "crt_scanlines", "edge_smooth"};
+constexpr std::array<const char*, 3> kVsyncNames = {"off", "on", "adaptive"};
 
-constexpr std::array<std::pair<const char*, bool Settings::*>, 13> kFlags = {{
+constexpr std::array<std::pair<const char*, bool Settings::*>, 15> kFlags = {{
     {"ds_swap", &Settings::ds_swap},
     {"integer_scaling", &Settings::integer_scaling},
+    {"color_correction", &Settings::color_correction},
+    {"lcd_ghosting", &Settings::lcd_ghosting},
     {"fast_forward_toggles", &Settings::fast_forward_toggles},
     {"gba_via_ds_firmware", &Settings::gba_via_ds_firmware},
     {"prefer_dsi_mode", &Settings::prefer_dsi_mode},
@@ -270,6 +276,23 @@ bool Settings::Load(const std::filesystem::path& path, std::string& error, bool*
             if (name != kThemeNames.end()) {
                 theme = static_cast<Theme>(name - kThemeNames.begin());
             }
+        } else if (key == "graphics_backend") {
+            const auto name = std::find(kBackendNames.begin(), kBackendNames.end(), value);
+            if (name != kBackendNames.end()) {
+                graphics_backend = static_cast<GraphicsBackend>(name - kBackendNames.begin());
+            }
+        } else if (key == "video_filter") {
+            const auto name = std::find(kFilterNames.begin(), kFilterNames.end(), value);
+            if (name != kFilterNames.end()) {
+                video_filter = static_cast<VideoFilter>(name - kFilterNames.begin());
+            }
+        } else if (key == "filter_strength") {
+            ReadNumber(value, 0, 100, filter_strength);
+        } else if (key == "vsync") {
+            const auto name = std::find(kVsyncNames.begin(), kVsyncNames.end(), value);
+            if (name != kVsyncNames.end()) {
+                vsync = static_cast<VsyncMode>(name - kVsyncNames.begin());
+            }
         } else if (key.rfind("key.", 0) == 0) {
             ReadBinding(key.substr(4), value, keys);
         } else if (key.rfind("pad.", 0) == 0) {
@@ -330,7 +353,11 @@ bool Settings::Save(const std::filesystem::path& path, std::string& error) const
            << "volume=" << volume << "\n"
            << "sunlight=" << sunlight << "\n"
            << "vault_size=" << vault_size << "\n"
-           << "theme=" << kThemeNames[static_cast<size_t>(theme)] << "\n";
+           << "theme=" << kThemeNames[static_cast<size_t>(theme)] << "\n"
+           << "graphics_backend=" << kBackendNames[static_cast<size_t>(graphics_backend)] << "\n"
+           << "video_filter=" << kFilterNames[static_cast<size_t>(video_filter)] << "\n"
+           << "filter_strength=" << filter_strength << "\n"
+           << "vsync=" << kVsyncNames[static_cast<size_t>(vsync)] << "\n";
     if (window_position) {
         output << "window_position=" << window_position->first << "," << window_position->second << "\n";
     }

@@ -37,19 +37,17 @@ try {
     $env:GIT_CONFIG_GLOBAL = $env:GIT_CONFIG_SYSTEM = "NUL"
     $Repo = "$Work\repo"
     function InRepo { $Said = & git.exe -C $Repo -c user.name=Test -c user.email=test@example.invalid @args 2>&1; if ($LASTEXITCODE -ne 0) { throw "git ${args}: $Said" }; $Said }
-    New-Item -ItemType Directory "$Repo\tools", "$Repo\host\third_party\imgui", "$Repo\sdl\lib\x64" | Out-Null
+    New-Item -ItemType Directory "$Repo\tools", "$Repo\host\third_party\imgui", "$Repo\sdl3\lib\x64", "$Repo\sdl3\include\SDL3" | Out-Null
     Copy-Item "$Tools\check-package.ps1", "$Tools\build-release.ps1" "$Repo\tools"
     $Module = Get-Content -Raw "$Tools\release.psm1"
-    $Pins = [regex]::Matches($Module, '"(SDL2\.\w+)" = "([0-9a-f]{64})"')
-    $DllHash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::ASCII.GetBytes("dll"))).ToLowerInvariant()
-    Set-Content "$Repo\tools\release.psm1" $Module.Replace($Pins[0].Groups[2].Value, $DllHash) -NoNewline
+    Set-Content "$Repo\tools\release.psm1" $Module -NoNewline
     Set-Content "$Repo\CMakeLists.txt" "project(emuGBDS VERSION 0.6.1 LANGUAGES C CXX)"
     Set-Content "$Repo\.gitignore" "*.dll", "*.lib", "/build/"
-    $Inside = @{ "README.md" = "Read`nme`n"; "PRIVACY.md" = "Private`n"; "LICENSE" = "MIT`n"; "THIRD_PARTY_NOTICES.md" = "Thanks`n"; "CHANGELOG.md" = "# Changelog`n`n## 0.6.1`n- New`n" }
+    $Inside = @{ "LICENSE" = "MIT`n"; "THIRD_PARTY_NOTICES.md" = "Thanks`n" }
     foreach ($Text in $Inside.Keys) { [IO.File]::WriteAllText("$Repo\$Text", $Inside[$Text].Replace("`n", "`r`n")) } # the package has other line ends
-    $Inside += @{ "licenses/imgui-LICENSE.txt" = "imgui`n"; "licenses/SDL2-LICENSE.txt" = "zlib`n"; "emugbds.exe" = "MZ emuGBDS 0.6.1`0"; "SDL2.dll" = "dll" }
+    $Inside += @{ "licenses/imgui-LICENSE.txt" = "imgui`n"; "licenses/SDL3-LICENSE.txt" = "zlib`n"; "emugbds.exe" = "MZ emuGBDS 0.6.1`0" }
     [IO.File]::WriteAllText("$Repo\host\third_party\imgui\LICENSE.txt", "imgui`n")
-    [IO.File]::WriteAllText("$Repo\sdl\LICENSE.txt", "zlib`n")
+    [IO.File]::WriteAllText("$Repo\sdl3\LICENSE.txt", "zlib`n")
     InRepo init -q; InRepo add -A; InRepo commit -q -m "Release"
 
     $Check = "$Repo\tools\check-package.ps1"
@@ -77,6 +75,8 @@ try {
     # ---- packages that are not a release of this checkout ----
     $Number = 0
     foreach ($Bad in @(
+        @("Does not belong in the package: SDL3.dll", @{ "SDL3.dll" = "x" }),
+        @("Does not belong in the package: README.md", @{ "README.md" = "x" }),
         @("Does not belong in the package: extra.dll", @{ "extra.dll" = "x" }),
         @("Does not belong in the package: Game.sav", @{ "Game.sav" = "x" }),
         @("Does not belong in the package: emugbds-update.txt", @{ "emugbds-update.txt" = "x" }),
@@ -85,14 +85,14 @@ try {
         @("Outside the package's folder: ../evil.exe", @{}, "../evil.exe"),
         @("Does not belong in the package: ../evil.exe", @{}, "$Folder/../evil.exe"),
         @("Does not belong in the package: sub/", @{}, "$Folder/sub/"),
-        @("Twice in the package", @{}, "$Folder/sdl2.DLL"),
-        @("The package has no PRIVACY.md", @{ "PRIVACY.md" = $null }),
-        @("The package has no licenses/SDL2-LICENSE.txt", @{ "licenses/SDL2-LICENSE.txt" = $null }),
+        @("Twice in the package", @{}, "$Folder/license"),
+        @("The package has no THIRD_PARTY_NOTICES.md", @{ "THIRD_PARTY_NOTICES.md" = $null }),
+        @("The package has no licenses/SDL3-LICENSE.txt", @{ "licenses/SDL3-LICENSE.txt" = $null }),
         @("The package has no emugbds.exe", @{ "emugbds.exe" = $null }),
         @("Empty: LICENSE", @{ "LICENSE" = "" }),
-        @("README.md in the package is not", @{ "README.md" = "evil" }),
-        @("SDL2-LICENSE.txt in the package is not", @{ "licenses/SDL2-LICENSE.txt" = "evil" }),
-        @("SDL project's own", @{ "SDL2.dll" = "evil" }),
+        @("LICENSE in the package is not", @{ "LICENSE" = "evil" }),
+        @("SDL3-LICENSE.txt in the package is not", @{ "licenses/SDL3-LICENSE.txt" = "evil" }),
+        @("Does not belong in the package: SDL2.dll", @{ "SDL2.dll" = "evil" }),
         @("no Windows program", @{ "emugbds.exe" = "emuGBDS 0.6.1`0" }),
         @("is not version 0.6.1", @{ "emugbds.exe" = "MZ emuGBDS 0.6.0`0" }),
         @("is not version 0.6.1", @{ "emugbds.exe" = "MZ emuGBDS 0.6.1-beta.1`0" }))) {
@@ -108,7 +108,7 @@ try {
     $Zip = NewPackage "$Work\name\emuGBDS-0.6.2-windows-x64.zip" @{ "emugbds.exe" = "MZ emuGBDS 0.6.2`0" }
     Refused "this checkout is 0.6.1" "a package of another version" { & $Check -Package $Zip -Write }
     $Zip = NewPackage "$Work\name\emuGBDS-0.6.1-beta.1-windows-x64.zip" @{ "emugbds.exe" = "MZ emuGBDS 0.6.1-beta.1`0" }
-    Refused "no section '## 0.6.1-beta.1'" "a prerelease without its changelog" { & $Check -Package $Zip -Write }
+    Expect ((& $Check -Package $Zip -Write 6>$null).Length -eq 64) "minimal prereleases do not need a bundled changelog"
 
     # ---- limits. The sizes are what the zip's directory says, so that nothing big has to be made here ----
     New-Item -ItemType Directory "$Work\limit-zip" | Out-Null
@@ -125,35 +125,31 @@ try {
 
     # ---- a checkout that is not the commit ----
     $Zip = NewPackage "$Work\again\$Leaf"
-    foreach ($Bad in "README.md", "new.txt") {
+    foreach ($Bad in "LICENSE", "new.txt") {
         Add-Content "$Repo\$Bad" "x"
         Refused $Bad "a checkout with a changed or new $Bad checks nothing" { & $Check -Package $Zip -Write }
         Refused "clean checkout" "and builds nothing" { & "$Repo\tools\build-release.ps1" }
-        if ($Bad -eq "README.md") {
+        if ($Bad -eq "LICENSE") {
             foreach ($Flag in "assume-unchanged", "skip-worktree") {
-                InRepo update-index "--$Flag" README.md
-                Refused "README.md" "nor when git was told to look away ($Flag)" { & "$Repo\tools\build-release.ps1" }
-                InRepo update-index "--no-$Flag" README.md
+                InRepo update-index "--$Flag" LICENSE
+                Refused "LICENSE" "nor when git was told to look away ($Flag)" { & "$Repo\tools\build-release.ps1" }
+                InRepo update-index "--no-$Flag" LICENSE
             }
-            InRepo checkout -q -- README.md
+            InRepo checkout -q -- LICENSE
         } else { Remove-Item "$Repo\$Bad" }
     }
-    foreach ($File in "sdl\SDL2.dll", "sdl\lib\x64\SDL2.lib") {
-        Set-Content "$Repo\sdl\SDL2.dll" "dll" -NoNewline
-        Set-Content "$Repo\$File" "evil"
-        Refused "$File is not from the SDL2 archive" "a build with another $File does not start" { & "$Repo\tools\build-release.ps1" }
-    }
+    Refused "Missing static SDL3 library" "a release requires the static SDL3 library" { & "$Repo\tools\build-release.ps1" }
+    Set-Content "$Repo\sdl3\lib\x64\SDL3-static.lib" "invalid"
+    Refused "Invalid static SDL3 archive" "a DLL or invalid static library is refused" { & "$Repo\tools\build-release.ps1" }
     New-Item -ItemType Directory "$Repo\build" | Out-Null
     Copy-Item "$Repo\tools" "$Repo\build" -Recurse
     Refused "not a checkout of its own" "a copy inside a checkout has no commit" { & "$Repo\build\tools\check-package.ps1" -Package $Zip -Write }
 
-    # The hashes of SDL2's files belong to the archive that CI downloads.
     $Ci = Get-Content -Raw "$Tools\..\.github\workflows\ci.yml"
-    Expect ($Pins.Count -eq 2 -and $Ci.Contains("SDL2-devel-2.32.10-VC.zip") -and $Ci.Contains("af347939395a58b365846aaea27391e69f9ec9d4dd650d6ac40802159b418a6e")) "CI uses the SDL2 archive that the hashes are from"
-    foreach ($Pin in $Pins) {
-        $File = Get-Item "$Tools\..\sdl\$($Pin.Groups[1].Value)", "$Tools\..\sdl\lib\x64\$($Pin.Groups[1].Value)" -ErrorAction Ignore | Select-Object -First 1
-        if ($File) { Expect ((Get-FileHash $File).Hash -eq $Pin.Groups[2].Value) "$($File.Name) here is from that archive" }
-    }
+    $Setup = Get-Content -Raw "$Tools\setup-sdl3.ps1"
+    Expect ($Ci.Contains("setup-sdl3.ps1") -and $Setup.Contains("SDL_SHARED=OFF") -and $Setup.Contains("SDL_STATIC=ON")) "CI builds static SDL3 with the shared library disabled"
+    Expect ($Module.Contains("a1835e60125cce9a84ebc6f8cc45895b548d6d4303ff6a35567440b21d3d0fe8")) "SDL3 source archive is pinned"
+
 } finally {
     $env:GIT_CONFIG_GLOBAL = $Git.GIT_CONFIG_GLOBAL; $env:GIT_CONFIG_SYSTEM = $Git.GIT_CONFIG_SYSTEM
     Remove-Item $Work -Recurse -Force -ErrorAction Ignore

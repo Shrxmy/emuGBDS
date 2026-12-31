@@ -262,6 +262,8 @@ void App::Boot(const runtime::BootConfig& config, const std::vector<std::string>
     vault_stale_ = true;
     recents_stale_ = true;
     have_frame_ = false;
+    uploaded_picture_.clear();
+    has_prev_ = false;
     previous_mask_ = 0u;
     previous_touch_ = false;
     became_gba_ = false;
@@ -393,6 +395,8 @@ void App::CloseGame() {
     recents_stale_ = true;
     RebuildBindings();
     have_frame_ = false;
+    uploaded_picture_.clear();
+    has_prev_ = false;
     SDL_SetWindowTitle(window_, kTitle);
 }
 

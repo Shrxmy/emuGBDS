@@ -1,11 +1,18 @@
 #requires -Version 7.4
 # What build-release.ps1 and check-package.ps1 share.
 $ErrorActionPreference = "Stop"
-# From lib/x64 of SDL2-devel-2.32.10-VC.zip, the archive whose SHA-256 .github/workflows/ci.yml pins. Git ignores both files,
-# so a clean checkout says nothing about them. Change all three hashes together.
-$SdlHashes = @{
-    "SDL2.dll" = "b37740a72a7a9706216df9f0134894bb7a850b356fd149398c67d874cbcfacb4"
-    "SDL2.lib" = "361cceac30f75ee01e1aeeff5ce31a66b38eca037d03305d1202dd5b1d9355f0"
+# CI builds static SDL3 from this pinned source archive with the static MSVC runtime.
+$SdlVersion = "3.4.22"
+$SdlSourceHash = "a1835e60125cce9a84ebc6f8cc45895b548d6d4303ff6a35567440b21d3d0fe8"
+
+function Assert-StaticSdl([string]$Folder) {
+    $Library = Join-Path $Folder "sdl3/lib/x64/SDL3-static.lib"
+    if (-not (Test-Path -LiteralPath $Library)) { throw "Missing static SDL3 library: $Library. Run tools/setup-sdl3.ps1." }
+    $Bytes = [IO.File]::ReadAllBytes($Library)
+    if ($Bytes.Length -lt 8 -or [Text.Encoding]::ASCII.GetString($Bytes, 0, 8) -cne "!<arch>`n") { throw "Invalid static SDL3 archive: $Library" }
+    $Header = [IO.File]::ReadAllText((Join-Path $Folder "sdl3/include/SDL3/SDL_version.h"))
+    $Parts = foreach ($Part in "MAJOR", "MINOR", "MICRO") { [regex]::Match($Header, "#define SDL_$($Part)_VERSION\s+(\d+)").Groups[1].Value }
+    if (($Parts -join '.') -ne $SdlVersion) { throw "Expected SDL3 $SdlVersion headers." }
 }
 
 function Get-Sha256([byte[]]$Bytes) { [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($Bytes)).ToLowerInvariant() }
@@ -25,4 +32,4 @@ function Get-CleanCommit([string]$Folder) {
     return Git rev-parse --verify HEAD
 }
 
-Export-ModuleMember -Function * -Variable SdlHashes
+Export-ModuleMember -Function * -Variable SdlVersion,SdlSourceHash

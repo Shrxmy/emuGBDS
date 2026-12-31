@@ -19,6 +19,8 @@
 
 #include "FileBrowser.h"
 #include "Theme.h"
+#include "VideoFilterGl.h"
+#include "VideoVulkan.h"
 #include "WindowsShell.h"
 #include "emugbds/core/SaveFile.h"
 #include "emugbds/core/SaveVault.h"
@@ -174,7 +176,7 @@ private:
     };
     struct SlotView {
         SlotInfo info;
-        GLuint texture = 0u;
+        ImTextureID texture = 0u;
     };
 
     // The window's thread owns everything here and holds game_mutex_, except while one of these exists: around calls
@@ -443,7 +445,22 @@ private:
     SDL_Window* window_ = nullptr;
     SDL_GLContext gl_context_ = nullptr;
     GLuint texture_ = 0u;
-    GLuint logo_ = 0u;    // the program's icon, for the start page; 0 where it could not be read
+    GLuint prev_texture_ = 0u;
+    bool has_prev_ = false;
+    std::vector<uint32_t> uploaded_picture_;
+    VideoFilterGl filter_gl_;
+    VideoVulkan vulkan_;
+    bool using_vulkan_ = false;
+    bool vulkan_failed_ = false;
+    VsyncMode applied_vsync_ = static_cast<VsyncMode>(-1);
+    std::string gpu_name_;
+    std::array<ScreenQuad, 2> filter_quads_{};
+    int filter_count_ = 0;
+    FilterUniforms FilterParams() const;
+    void DrawFilteredScreens();
+    ImTextureID CreateUiTexture(uint32_t width, uint32_t height, const void* pixels);
+    void DeleteUiTexture(ImTextureID& texture);
+    ImTextureID logo_ = 0u;    // the program's icon, for the start page; 0 where it could not be read
     Clock::time_point sparkle_time_{}; // when the pointer reached the logo
     bool logo_hovered_ = false;
     std::vector<RecentGame> recents_;
