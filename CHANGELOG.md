@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.7.0
+
+Graphics, filters, and performance
+- Migrated the frontend from SDL2 to **static SDL3 3.4.22**, producing a single standalone `emugbds.exe` with zero adjacent DLLs and a minimal release ZIP.
+- Added **OpenGL 3.3**, dynamically loaded **Vulkan** (with automatic dedicated-GPU selection and adapter picker), and **Software** rendering backends under **Settings > Video**.
+- Added seven real-time video filters (**Nearest**, **Bilinear**, **Sharp Bilinear**, **LCD Grid**, **Subpixel LCD**, **CRT Scanlines**, and **Edge Smooth / xBR**) with adjustable filter intensity, handheld color correction, LCD ghosting (frame blend), and live **VSync** (`Off`, `On`, `Adaptive`).
+- Added **HD 3D internal resolution scaling** (`1x`–`4x`), **3D texture smoothing**, **16:9 widescreen 3D** (experimental, preserving orthographic 2D-on-3D UI, screen-wide backdrops, and touch-screen alignment), **Hybrid** & **Single** DS layouts, **0° / 90° / 180° / 270°** Book Mode rotation, and per-game overrides for all video options.
+- Added masked ARM9 BIOS code-page caching (~30% faster DSi launch burst), 32-bit AES T-tables with cached key schedules, 64 KiB NAND read-ahead, and mild-dip audio smoothing.
+
+Gameplay features & peripherals
+- Added lossless XOR-RLE **Rewind** (hold `Backspace` by default; configurable 5–60s buffer under **Settings > General**).
+- Added a built-in **Cheat Engine** (**Game > Cheats...**) supporting Action Replay DS, GBA CodeBreaker/raw RAM, and GB/GBC GameShark/raw RAM codes with per-game persistence.
+- Added DS **Slot-2 accessories** under **Settings > Nintendo DS**: **Rumble Pak** (gamepad haptics), **8 MiB Memory Expansion Pak**, **Guitar Grip** (keys 1–4), **Taito Paddle Controller** (mouse), and **DS Motion Pak**.
+
+Nintendo DSi (experimental)
+- Added read-only Nintendo DSi system support using user-supplied DSi BIOS, firmware, and NAND dumps (never modifies original NAND files), including **DSi Home Menu** boot (**File > Start DSi menu**), **TSC2117** paged touchscreen, **Atheros SDIO Wi-Fi** initialization, warmboot title launching (`BPTWL` + `TLNC`), `EXMEMCNT.15` main-RAM arbitration, progressive HLE `CpuFastSet`, **virtual DSi SD card** (sparse 64 MiB FAT32 or optional `.img`), and **DSi Camera** capture (built-in color-bar test pattern + opt-in PC webcam feed via SDL3).
+- Verified 18/21 DSi Home Menu system apps booting cleanly (System Settings, Camera, Sound, Download Play, Paper Airplane Chase, etc.); DSi Shop and PictoChat remain known limitations (see [docs/DSI_M3C_NOTES.md](docs/DSI_M3C_NOTES.md)).
+
+UI & licensing
+- Enabled multi-viewport pop-out OS windows for both **Vulkan** and **OpenGL**, polished the dark/light theme with rounded controls, oversampled Segoe UI text, and decluttered Settings pages with hover tooltips.
+- Fixed dialog collapse-strip glitches, multi-viewport focus/Esc/file-picker ownership, Vulkan minimize and lost-device safety, and Game Boy memory viewer HRAM display.
+- Switched project license from MIT to **GNU GPLv3**.
+
 ## 0.6.1
 
 Game Boy and Game Boy Color

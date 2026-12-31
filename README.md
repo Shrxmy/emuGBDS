@@ -6,7 +6,7 @@
 
 *Generations in one.*
 
-A lightweight Game Boy, Game Boy Color, Game Boy Advance and Nintendo DS emulator for Windows x64, built from scratch in C++17.
+A lightweight Game Boy, Game Boy Color, Game Boy Advance, Nintendo DS and experimental Nintendo DSi emulator for Windows x64, built from scratch in C++17.
 
 **[Download for Windows](https://github.com/Shrxmy/emuGBDS/releases/latest)** · [Changelog](CHANGELOG.md) · [Docs](docs/README.md)
 
@@ -23,14 +23,14 @@ A lightweight Game Boy, Game Boy Color, Game Boy Advance and Nintendo DS emulato
 
 ## Getting started
 
-1. Unzip the Windows release into a folder you can write to (keep `SDL2.dll` next to `emugbds.exe`).
+1. Unzip the Windows release into a folder you can write to (`emugbds.exe` is a single standalone executable with no external DLLs).
 2. Open `emugbds.exe` and drag a `.gb`, `.gbc`, `.gba` or `.nds` file onto the window, or hit `Ctrl+O`.
 
-Most games boot right away without extra files. If you want authentic boot animations or the real DS menu, point **Settings → BIOS files** at your own dumps (no games or BIOS files are bundled).
+Most games boot right away without extra files. If you want authentic boot animations, the original DS menu, or experimental Nintendo DSi mode, point **Settings → BIOS files** at your own dumps (no games or BIOS files are bundled; DSi NAND images are always opened read-only).
 
-emuGBDS never connects to the internet. To update, close the app, unzip the new release and drop its files over your old ones: your settings, saves and save states stay put. Every release ships with a `.sha256` file so you can check your download with `Get-FileHash emuGBDS-0.6.1-windows-x64.zip`.
+emuGBDS never connects to the internet. To update, close the app, unzip the new release and drop its files over your old ones: your settings, saves and save states stay put. Every release ships with a `.sha256` file so you can check your download with `Get-FileHash emuGBDS-0.7.0-windows-x64.zip`.
 
-Hit `Ctrl+,` anytime for **Settings**, or pick **This game** to give an individual game its own controls, volume, scale or DS screen layout.
+Hit `Ctrl+,` anytime for **Settings** (graphics backend, GPU selection, filters, HD 3D, rewind, Slot-2 peripherals, and more), or pick **This game** to give an individual game its own controls, volume, video filter, HD 3D, layout, or rotation.
 
 ## Quick reference
 
@@ -102,7 +102,7 @@ Hit a bug? **Tools → Diagnostic report** generates a clean report with no file
 
 ## Building from source
 
-Needs Visual Studio 2022 (C++ desktop workload), CMake and x64 SDL2 (see [ci.yml](.github/workflows/ci.yml) for the exact SDL2 setup).
+Needs Visual Studio 2022 (C++ desktop workload), CMake and x64 SDL3 (static `SDL3-static.lib` under `sdl3/`; see [ci.yml](.github/workflows/ci.yml)).
 
 ```powershell
 cmake --preset msvc-release
