@@ -60,7 +60,8 @@ public:
     bool fifo_overfull() const noexcept { return fifo_size_ > kFifoEntries + kPipeEntries; }
 
     // Line 192: a pending SWAP_BUFFERS hands the new polygon list to the renderer.
-    void StartVBlank();
+    // `on_touch_screen`: POWCNT1 shows this engine's picture on the bottom screen.
+    void StartVBlank(bool on_touch_screen = false);
     // Line 214: the next frame's picture is rendered (`disp3dcnt` is DISP3DCNT, 4000060h). Without a
     // new list, the same polygons are drawn again (or kept, when nothing they are drawn from changed:
     // a game that runs at 30 frames per second hands over a list every other frame).
@@ -122,6 +123,7 @@ private:
     void ApplyToCurrent(const Matrix& m, bool multiply, bool vector_too) noexcept;
     void UpdateClipMatrix() noexcept;
     void SubmitVertex(int32_t x, int32_t y, int32_t z) noexcept;
+    static bool Backdrop(const std::array<Vertex, 4>& corners, uint32_t count) noexcept;
     // Clips, culls and stores a polygon. In a strip, one stored whole shares two vertices with the next.
     void FinishPolygon(const std::array<Vertex, 4>& corners, uint32_t count) noexcept;
     bool HiddenDot(const std::array<Vertex, 10>& polygon, uint32_t count) const noexcept;
@@ -217,6 +219,7 @@ private:
     uint32_t scale_ = 1;
     bool texture_filter_ = false;
     bool widescreen_ = false;
+    bool on_touch_screen_ = false; // where the polygons being defined now will show
     std::vector<uint16_t> hd_color_;
     std::vector<uint8_t> hd_alpha_;
     const VideoMemory& video_;

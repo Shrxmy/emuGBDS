@@ -1572,6 +1572,34 @@ void ShortcutsAndLayout(const fs::path& gba, const fs::path& nds) {
         ui.Frames(1);
         Expect(ui.app.previous_touch_ && ui.app.previous_touch_x_ == 50u && ui.app.previous_touch_y_ == 30u, "touch follows the swapped screen");
         ui.app.mouse_down_ = false;
+        // A quarter across and halfway down the drawn touch screen is (64, 96), whatever its place and shape.
+        for (const bool widescreen : {false, true}) {
+            for (const DsLayout layout : {DsLayout::Vertical, DsLayout::Horizontal, DsLayout::Hybrid, DsLayout::Single}) {
+                for (const bool integer : {false, true}) {
+                    ui.app.settings_.ds_widescreen = widescreen;
+                    ui.app.settings_.ds_layout = layout;
+                    ui.app.settings_.integer_scaling = integer;
+                    ui.app.ApplyDsVideo();
+                    ui.app.ResizeWindow();
+                    ui.Frames(2);
+                    const int count = ui.app.Screens(src, dst);
+                    const SDL_Rect pen = dst[count == 1 ? 0 : 1]; // swapped, so a single screen is the touch screen
+                    const std::string name = std::string(widescreen ? "16:9" : "4:3") + ", layout " + std::to_string(static_cast<int>(layout)) + (integer ? ", whole multiples" : "");
+                    Expect(std::abs(pen.w * 192 - pen.h * (widescreen ? 341 : 256)) <= 400, "the touch screen has its shape: " + name);
+                    ui.MoveTo(pen.x + pen.w / 4 + 1, pen.y + pen.h / 2 + 1);
+                    ui.app.mouse_down_ = true;
+                    ui.Frames(1);
+                    Expect(ui.app.previous_touch_ && std::abs(static_cast<int>(ui.app.previous_touch_x_) - 64) <= 1 &&
+                        std::abs(static_cast<int>(ui.app.previous_touch_y_) - 96) <= 1, "the pen lands where it points: " + name);
+                    ui.app.mouse_down_ = false;
+                    ui.Frames(1);
+                }
+            }
+        }
+        ui.app.settings_.ds_widescreen = false;
+        ui.app.settings_.ds_layout = DsLayout::Vertical;
+        ui.app.ApplyDsVideo();
+        ui.app.ResizeWindow();
         ui.Shot("ds-gap-swap");
         ui.app.fullscreen_ = true;
         ui.app.settings_.show_fps = true;

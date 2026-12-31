@@ -780,6 +780,60 @@ void TestIndsGpu3dHdScale(TestContext& t) {
     gpu.SetVideoOptions(1, false, false);
 }
 
+void TestIndsGpu3dWidescreen(TestContext& t) {
+    emugbds::inds::MemoryBus bus;
+    auto& arm9 = bus.arm9();
+    auto& gpu = bus.gpu3d();
+    arm9.Write16(0x04000304u, 0x800Fu);
+    arm9.Write32(0x04000000u, 0x00010109u); // BG0 = 3D
+    arm9.Write16(0x04000354u, 0x7FFFu);
+    gpu.SetVideoOptions(1, false, true);
+    const auto send = [&](uint32_t command, uint32_t value) {
+        gpu.WriteWord(0x04000400u + command * 4u, value, 0xFFFFFFFFu);
+        gpu.Advance(1u << 12);
+    };
+    using Matrix = std::array<int32_t, 16>;
+    // Draws a red quad from -x to x at depth z; first and last red pixel of line 96.
+    const auto span = [&](const Matrix& projection, int32_t x, int32_t z, bool touch_screen) {
+        gpu.StartVBlank(touch_screen);
+        gpu.Advance(1u << 12);
+        send(0x10u, 0u);
+        for (const int32_t value : projection) send(0x16u, static_cast<uint32_t>(value));
+        send(0x10u, 1u);
+        send(0x15u, 0u);
+        send(0x60u, (191u << 24u) | (255u << 16u));
+        send(0x29u, 0x001F00C0u);
+        send(0x40u, 1u);
+        send(0x20u, 0x001Fu);
+        for (const auto& [sx, sy] : {std::pair{-1, -1}, {1, -1}, {1, 1}, {-1, 1}}) {
+            send(0x23u, (static_cast<uint32_t>(sy * 0x1000) << 16u) | (static_cast<uint32_t>(sx * x) & 0xFFFFu));
+            send(0x23u, static_cast<uint32_t>(z) & 0xFFFFu);
+        }
+        send(0x50u, 0u);
+        gpu.StartVBlank(touch_screen);
+        gpu.Advance(1u << 12);
+        gpu.RenderFrame(0u);
+        std::array<uint32_t, 256> line{};
+        bus.engine(0).RenderLine(96u, true, line.data());
+        const auto red = [](uint32_t pixel) { return (pixel & 0xFFu) > 0xD0u && (pixel & 0xFFFF00u) == 0u; };
+        const auto first = std::find_if(line.begin(), line.end(), red);
+        const auto last = std::find_if(line.rbegin(), line.rend(), red);
+        return std::pair{static_cast<int>(first - line.begin()), 255 - static_cast<int>(last - line.rbegin())};
+    };
+    const auto near_to = [](const std::pair<int, int>& got, int first, int last) {
+        return std::abs(got.first - first) <= 1 && std::abs(got.second - last) <= 1;
+    };
+    const Matrix flat = {0x1000, 0, 0, 0, 0, 0x1000, 0, 0, 0, 0, 0x1000, 0, 0, 0, 0, 0x1000};
+    const Matrix perspective = {0x1000, 0, 0, 0, 0, 0x1000, 0, 0, 0, 0, 0, -0x1000, 0, 0, 0, 0}; // w = -z
+    Matrix with_camera = perspective; // the camera moved back by half a unit, within the projection matrix
+    with_camera[15] = 0x800;
+    t.Expect(near_to(span(flat, 0x800, 0, false), 64, 191), "16:9 leaves orthographic polygons alone");
+    t.Expect(near_to(span(perspective, 0x800, -0x1000, false), 80, 175), "16:9 widens the view of perspective ones");
+    t.Expect(near_to(span(with_camera, 0x800, -0x800, false), 80, 175), "also with the camera in the projection matrix");
+    t.Expect(near_to(span(perspective, 0x1030, -0x1000, false), 0, 255), "a flat backdrop still fills the screen");
+    t.Expect(near_to(span(perspective, 0x800, -0x1000, true), 64, 191), "3D on the touch screen stays where the game expects the pen");
+}
+
 } // namespace
 
 std::vector<NamedTest> DsVideoTests() {
@@ -789,6 +843,7 @@ std::vector<NamedTest> DsVideoTests() {
         {"inds_display_capture", &TestIndsDisplayCapture},
         {"inds_gpu3d", &TestIndsGpu3d},
         {"inds_gpu3d_hd_scale", &TestIndsGpu3dHdScale},
+        {"inds_gpu3d_widescreen", &TestIndsGpu3dWidescreen},
         {"inds_gpu3d_effects", &TestIndsGpu3dEffects},
         {"inds_gpu3d_memory", &TestIndsGpu3dMemory},
         {"inds_engine2d_mosaic", &TestIndsEngine2dMosaic},

@@ -303,7 +303,10 @@ void Gpu3d::ProcessFifo() noexcept {
 }
 
 
-void Gpu3d::StartVBlank() {
+void Gpu3d::StartVBlank(bool on_touch_screen) {
+    // What is defined from here on shows two frames after the one that just ended. A game with 3D on both screens
+    // swaps them every frame, so that is the same screen again.
+    on_touch_screen_ = on_touch_screen;
     FinishRender(); // the worker may still be reading the list being replaced
     if (swap_pending_) {
         // The list defined so far goes to the renderer with the flags of the previous swap.
@@ -728,6 +731,21 @@ bool Gpu3d::HiddenDot(const std::array<Vertex, 10>& polygon, uint32_t count) con
 }
 
 
+// A flat picture behind the scene, as wide as the screen (the title of Strange Journey): narrower it would leave bars.
+bool Gpu3d::Backdrop(const std::array<Vertex, 4>& corners, uint32_t count) noexcept {
+    const int32_t w = corners[0].w;
+    int32_t left = corners[0].x;
+    int32_t right = left;
+    for (uint32_t i = 1u; i < count; ++i) {
+        if (corners[i].w != w) return false;
+        left = std::min(left, corners[i].x);
+        right = std::max(right, corners[i].x);
+    }
+    const int32_t margin = w / 32; // 4 pixels; a wall right in front of the camera usually reaches farther
+    return w > 0 && left <= -w && left >= -w - margin && right >= w && right <= w + margin;
+}
+
+
 void Gpu3d::FinishPolygon(const std::array<Vertex, 4>& corners, uint32_t count) noexcept {
     const uint32_t attr = active_attr_;
     const bool shares = primitive_ >= 2u && (polygon_index_in_strip_ & kStripShared) != 0u;
@@ -747,10 +765,9 @@ void Gpu3d::FinishPolygon(const std::array<Vertex, 4>& corners, uint32_t count) 
     uint32_t size = count;
     bool clipped = false;
     std::copy(corners.begin(), corners.begin() + count, polygon.begin());
-    const bool perspective = projection_[11] != 0 && projection_[15] == 0;
-    if (widescreen_ && perspective) {
-        // Widen horizontal 3D FOV from 4:3 to 16:9 for perspective 3D geometry only;
-        // leave orthographic 2D-on-3D UI/HUD/dialogue quads untouched so they don't pillarbox or misalign touch hitboxes.
+    if (widescreen_ && !on_touch_screen_ && (projection_[3] | projection_[7] | projection_[11]) != 0 && !Backdrop(corners, count)) {
+        // Widen the 3D view from 4:3 to 16:9. Without perspective (w does not depend on the position) it is a 2D
+        // picture made of polygons. On the touch screen the game works out what the pen hit from its own 4:3 view.
         for (uint32_t i = 0u; i < size; ++i) {
             polygon[i].x = static_cast<int32_t>((static_cast<int64_t>(polygon[i].x) * 3) / 4);
         }

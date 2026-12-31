@@ -968,7 +968,7 @@ void Io::StartLine(uint16_t vcount) {
     }
     Gpu3d& gpu3d = memory_.gpu3d();
     if (vcount == kVisibleLines) {
-        gpu3d.StartVBlank(); // a pending SWAP_BUFFERS takes effect
+        gpu3d.StartVBlank((cpus_[0].powcnt & 0x8000u) == 0u); // a pending SWAP_BUFFERS takes effect
         PumpGeometryDma();
         AssertGeometryIrq();
     } else if (vcount == kRenderStartLine) {
