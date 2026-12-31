@@ -483,6 +483,7 @@ private:
     std::vector<VideoVulkan::Device> gpu_devices_;
     std::vector<uint32_t> software_previous_;
     bool using_vulkan_ = false;
+    int vulkan_viewports_ = 1;
     bool vulkan_failed_ = false;
     VsyncMode applied_vsync_ = static_cast<VsyncMode>(-1);
     std::string gpu_name_;

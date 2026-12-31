@@ -5,6 +5,16 @@ namespace {
 
 constexpr std::array<int, 5> kFastForwardSpeeds = {2, 3, 4, 8, 0};
 
+void HintTooltip(const char* text) {
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
+        ImGui::BeginTooltip();
+        ImGui::PushTextWrapPos(Px(320.0f));
+        ImGui::TextUnformatted(text);
+        ImGui::PopTextWrapPos();
+        ImGui::EndTooltip();
+    }
+}
+
 } // namespace
 
 void App::OpenSettings(Page page) {
@@ -22,20 +32,22 @@ void App::DrawSettingsWindow() {
         StopCapturing(); // nothing left on screen asks for a key
         return;
     }
-    if (BeginDialog("Settings", &show_settings_, ImVec2(680.0f, 500.0f))) {
+    if (BeginDialog("Settings", &show_settings_, ImVec2(720.0f, 580.0f))) {
         static constexpr std::array<std::pair<Page, const char*>, 8> kPages = {{
             {Page::General, "General"}, {Page::Video, "Video"}, {Page::Sound, "Sound"}, {Page::Controls, "Controls"},
             {Page::Saves, "Saves"}, {Page::Ds, "Nintendo DS"}, {Page::Bios, "BIOS files"}, {Page::Game, "This game"}}};
         if (game_key_.empty() && settings_page_ == Page::Game) {
             settings_page_ = Page::General;
         }
-        ImGui::BeginChild("##pages", ImVec2(Px(130.0f), 0.0f));
+        ImGui::BeginChild("##pages", ImVec2(Px(140.0f), 0.0f));
         for (const auto& [page, name] : kPages) {
             if (page == Page::Game) {
+                ImGui::Spacing();
                 ImGui::Separator();
+                ImGui::Spacing();
                 ImGui::BeginDisabled(game_key_.empty());
             }
-            if (ImGui::Selectable(name, settings_page_ == page)) {
+            if (ImGui::Selectable(name, settings_page_ == page, 0, ImVec2(0.0f, Px(24.0f)))) {
                 settings_page_ = page;
                 bios_stale_ = true;
                 StopCapturing();
@@ -46,6 +58,7 @@ void App::DrawSettingsWindow() {
         }
         ImGui::EndChild();
         ImGui::SameLine();
+        ImGui::PushStyleColor(ImGuiCol_ChildBg, Rgb(light_ ? 0xFFFFFFu : 0x1E2024u));
         ImGui::BeginChild("##page", ImVec2(0.0f, 0.0f), ImGuiChildFlags_Borders);
         switch (settings_page_) {
         case Page::General: DrawGeneralPage(); break;
@@ -58,6 +71,7 @@ void App::DrawSettingsWindow() {
         case Page::Game: DrawGamePage(); break;
         }
         ImGui::EndChild();
+        ImGui::PopStyleColor();
     }
     ImGui::End();
 }
@@ -106,11 +120,12 @@ void App::DrawGeneralPage() {
         fast_forward_toggle_ = false;
         SaveSettings();
     }
-    ImGui::TextDisabled("Otherwise it runs fast while the key is held. The right trigger is always held.");
+    HintTooltip("Otherwise it runs fast while the key is held. The right trigger is always held.");
     if (ImGui::Checkbox("Enable rewind", &settings_.rewind_enabled)) {
         ConfigureRewind();
         SaveSettings();
     }
+    HintTooltip("Hold the Rewind shortcut (default Backspace) to step backwards in time.");
     ImGui::BeginDisabled(!settings_.rewind_enabled);
     ImGui::SetNextItemWidth(Px(220.0f));
     ImGui::SliderInt("Rewind buffer", &settings_.rewind_seconds, 5, 60, "%d seconds", ImGuiSliderFlags_AlwaysClamp);
@@ -119,7 +134,6 @@ void App::DrawGeneralPage() {
         SaveSettings();
     }
     ImGui::EndDisabled();
-    ImGui::TextDisabled("Hold the Rewind shortcut (default Backspace) to step backwards in time.");
     ImGui::SeparatorText("Debugging");
     if (ImGui::Checkbox("Show debug console", &settings_.show_console)) {
         if (!options_.hidden) {
@@ -127,7 +141,7 @@ void App::DrawGeneralPage() {
         }
         SaveSettings();
     }
-    ImGui::TextDisabled("Opens a Windows console for live log output. Off by default unless debugging.");
+    HintTooltip("Opens a Windows console for live log output. Off by default unless debugging.");
 }
 
 
@@ -190,18 +204,19 @@ bool App::LayoutCombo(const char* label, DsLayout& current) {
 
 
 void App::DrawVideoPage() {
+    ImGui::SeparatorText("Renderer");
     int backend = static_cast<int>(settings_.graphics_backend);
     ImGui::SetNextItemWidth(Px(220.0f));
     if (ImGui::Combo("Graphics backend", &backend, "OpenGL\0Vulkan\0Software\0")) {
         settings_.graphics_backend = static_cast<GraphicsBackend>(backend);
         SaveSettings();
     }
+    HintTooltip("Graphics backend changes take effect on next restart.");
 #if !EMUGBDS_HAS_VULKAN
     ImGui::TextDisabled("Vulkan support is unavailable in this build.");
 #endif
-    ImGui::TextDisabled("Graphics backend changes take effect on next restart.");
     constexpr const char* automatic = "Auto (prefer dedicated GPU)";
-    ImGui::SetNextItemWidth(Px(300.0f));
+    ImGui::SetNextItemWidth(Px(280.0f));
     if (ImGui::BeginCombo("Graphics device (GPU)", settings_.gpu_device.empty() ? automatic : settings_.gpu_device.c_str())) {
         if (ImGui::Selectable(automatic, settings_.gpu_device.empty())) { settings_.gpu_device.clear(); SaveSettings(); }
         for (const auto& device : gpu_devices_) {
@@ -211,11 +226,17 @@ void App::DrawVideoPage() {
         }
         ImGui::EndCombo();
     }
-    ImGui::TextDisabled("Device selection applies to Vulkan on next restart.");
-    ImGui::TextDisabled("Active renderer: %s", gpu_name_.c_str());
+    HintTooltip("Device selection applies to Vulkan on next restart.");
+    ImGui::TextDisabled("Active: %s (backend/GPU changes apply on restart)", gpu_name_.c_str());
+    int vsync = static_cast<int>(settings_.vsync);
+    ImGui::SetNextItemWidth(Px(220.0f));
+    bool video_changed = ImGui::Combo("VSync", &vsync, "Off\0On\0Adaptive\0");
+    settings_.vsync = static_cast<VsyncMode>(vsync);
+
+    ImGui::SeparatorText("Filters & 3D Enhancements");
     int filter = static_cast<int>(settings_.video_filter);
     ImGui::SetNextItemWidth(Px(220.0f));
-    bool video_changed = ImGui::Combo("Video filter", &filter,
+    video_changed |= ImGui::Combo("Video filter", &filter,
         "Nearest\0Bilinear\0Sharp Bilinear\0LCD Grid\0Subpixel LCD\0CRT Scanlines\0Edge Smooth (xBR)\0");
     settings_.video_filter = static_cast<VideoFilter>(filter);
     ImGui::BeginDisabled(filter < 3 || filter > 5);
@@ -224,10 +245,6 @@ void App::DrawVideoPage() {
     ImGui::EndDisabled();
     video_changed |= ImGui::Checkbox("Handheld color correction", &settings_.color_correction);
     video_changed |= ImGui::Checkbox("LCD ghosting (frame blend)", &settings_.lcd_ghosting);
-    int vsync = static_cast<int>(settings_.vsync);
-    ImGui::SetNextItemWidth(Px(220.0f));
-    video_changed |= ImGui::Combo("VSync", &vsync, "Off\0On\0Adaptive\0");
-    settings_.vsync = static_cast<VsyncMode>(vsync);
     int hd = settings_.ds_3d_scale - 1;
     ImGui::SetNextItemWidth(Px(220.0f));
     if (ImGui::Combo("HD 3D resolution", &hd, "1x (native)\0" "2x\0" "3x\0" "4x\0")) {
@@ -239,19 +256,20 @@ void App::DrawVideoPage() {
         ResizeWindow();
         video_changed = true;
     }
-    int rotation = settings_.ds_rotation / 90;
-    ImGui::SetNextItemWidth(Px(220.0f));
-    if (ImGui::Combo("DS rotation", &rotation, "0 degrees\0" "90 degrees clockwise\0" "180 degrees\0" "270 degrees clockwise\0")) {
-        settings_.ds_rotation = rotation * 90;
-        ResizeWindow();
-        video_changed = true;
-    }
     if (video_changed) { ApplyDsVideo(); SaveSettings(); }
-    ImGui::Separator();
+
+    ImGui::SeparatorText("Window & DS Layout");
     bool changed = ScaleCombo("GB / GBC window size", settings_.gb_scale);
     changed |= ScaleCombo("GBA window size", settings_.gba_scale);
     changed |= ScaleCombo("DS window size", settings_.ds_scale);
     changed |= LayoutCombo("DS screens", settings_.ds_layout);
+    int rotation = settings_.ds_rotation / 90;
+    ImGui::SetNextItemWidth(Px(220.0f));
+    if (ImGui::Combo("DS rotation", &rotation, "0 degrees\0" "90 degrees clockwise\0" "180 degrees\0" "270 degrees clockwise\0")) {
+        settings_.ds_rotation = rotation * 90;
+        changed = true;
+        ApplyDsVideo();
+    }
     if (changed) {
         ResizeWindow();
         SaveSettings();
@@ -263,31 +281,32 @@ void App::DrawVideoPage() {
     }
     ImGui::SetNextItemWidth(Px(220.0f));
     ImGui::SliderInt("Gap between the DS screens", &settings_.ds_gap, 0, Settings::kMaxDsGap, "%d pixels", ImGuiSliderFlags_AlwaysClamp);
+    HintTooltip("Some games draw across the hinge; about 90 pixels lines them up.");
     if (ImGui::IsItemDeactivatedAfterEdit()) {
         ResizeWindow();
         SaveSettings();
     }
-    ImGui::TextDisabled("Some games draw across the hinge; about 90 pixels lines them up.");
     if (ImGui::Checkbox("Whole-number scaling", &settings_.integer_scaling)) {
         SaveSettings();
     }
-    ImGui::TextDisabled("Every pixel the same size, with a border where the window does not fit.");
-    ImGui::Separator();
-    if (ImGui::Checkbox("Show the speed over the picture", &settings_.show_fps)) {
-        SaveSettings();
-    }
-    ImGui::TextDisabled("In fullscreen, or without the status bar.");
-    ImGui::BeginDisabled(!settings_.show_fps);
-    if (ImGui::Checkbox("With frame times and sound gaps", &settings_.show_frame_times)) {
-        SaveSettings();
-    }
-    ImGui::EndDisabled();
-    ImGui::TextDisabled("Also with the status bar. Long frames look like stutter; sound gaps are heard as crackle.");
+    HintTooltip("Every pixel the same size, with a border where the window does not fit.");
+
+    ImGui::SeparatorText("Display & Overlay");
     bool fullscreen = fullscreen_;
     if (ImGui::Checkbox("Fullscreen", &fullscreen)) {
         ToggleFullscreen();
     }
-    ImGui::TextDisabled("In fullscreen the menu appears at the top edge.");
+    HintTooltip("In fullscreen the menu appears when the pointer reaches the top edge.");
+    if (ImGui::Checkbox("Show the speed over the picture", &settings_.show_fps)) {
+        SaveSettings();
+    }
+    HintTooltip("Shown in fullscreen or when the status bar is hidden.");
+    ImGui::BeginDisabled(!settings_.show_fps);
+    if (ImGui::Checkbox("With frame times and sound gaps", &settings_.show_frame_times)) {
+        SaveSettings();
+    }
+    HintTooltip("Long frames look like stutter; sound gaps are heard as crackle.");
+    ImGui::EndDisabled();
 }
 
 
@@ -401,20 +420,21 @@ void App::DrawBindings(Bindings& keys, Bindings& pad, bool for_game) {
 
 
 void App::DrawDsPage() {
+    ImGui::SeparatorText("Hardware & Peripherals");
     int accessory = static_cast<int>(settings_.slot2_accessory);
-    ImGui::SetNextItemWidth(Px(240.0f));
+    ImGui::SetNextItemWidth(Px(260.0f));
     if (ImGui::Combo("Slot-2 accessory", &accessory,
             "Auto\0None\0Rumble Pak\0Memory Expansion Pak (8 MiB)\0Guitar Grip (keys 1-4)\0Taito Paddle Controller (mouse)\0DS Motion Pak\0")) {
         settings_.slot2_accessory = static_cast<Slot2Accessory>(accessory);
         SaveSettings();
         ShowStatus("Takes effect when the game is restarted");
     }
-    ImGui::TextWrapped("Auto keeps an inserted GBA cartridge, otherwise offers a Rumble Pak. Explicit accessories replace the GBA cartridge. DSi has no Slot-2.");
+    HintTooltip("Auto keeps an inserted GBA cartridge, otherwise offers a Rumble Pak. Explicit accessories replace the GBA cartridge. DSi has no Slot-2.");
     if (ImGui::Checkbox("Use PC webcam for DSi Camera", &settings_.use_webcam)) {
         webcam_failed_ = false;
         SaveSettings();
     }
-    ImGui::TextDisabled("Off by default (uses a built-in color-bar test pattern). Only active in DSi mode.");
+    HintTooltip("Off by default (uses a built-in color-bar test pattern). Only active in DSi mode.");
     if (ImGui::Checkbox("Local wireless between windows on this PC", &settings_.local_wireless)) {
         SaveSettings();
         ShowStatus("Takes effect when the game is restarted");
@@ -426,13 +446,12 @@ void App::DrawDsPage() {
     if (ImGui::Checkbox("Start .gba files from the DS menu (Slot-2)", &settings_.gba_via_ds_firmware)) {
         SaveSettings();
     }
-    ImGui::TextDisabled("Needs the DS BIOS and firmware; pick \"Start GBA game\" there.");
+    HintTooltip("Needs the DS BIOS and firmware; pick \"Start GBA game\" there.");
     ImGui::SeparatorText("Nintendo DSi (experimental)");
     if (ImGui::Checkbox("Run DS games in Nintendo DSi mode", &settings_.prefer_dsi_mode)) {
         SaveSettings();
     }
-    ImGui::TextWrapped("Uses your DSi BIOS, firmware and NAND from Settings > BIOS files when available. "
-                       "Your original NAND image is opened read-only and never modified.");
+    HintTooltip("Uses your DSi BIOS, firmware and NAND from Settings > BIOS files when available. Your original NAND image is opened read-only and never modified.");
     ImGui::SeparatorText("DSi SD card");
     if (ImGui::Checkbox("Enable virtual DSi SD card", &settings_.dsi_sd_card)) {
         SaveSettings();
@@ -442,6 +461,7 @@ void App::DrawDsPage() {
     if (!sd_path_editing_) CopyToBuffer(settings_.dsi_sd_image, sd_path_edit_.data(), sd_path_edit_.size());
     ImGui::SetNextItemWidth(-Px(90.0f));
     ImGui::InputTextWithHint("##dsi_sd_image", "Optional SD image (.img / .bin)", sd_path_edit_.data(), sd_path_edit_.size());
+    HintTooltip("Leave empty for a temporary 64 MiB FAT32 card. SD writes stay in memory and save states; the image file is never changed. Changes apply on restart.");
     sd_path_editing_ = ImGui::IsItemActive();
     if (ImGui::IsItemDeactivatedAfterEdit()) {
         settings_.dsi_sd_image = sd_path_edit_.data(); SaveSettings();
@@ -451,7 +471,6 @@ void App::DrawDsPage() {
         OpenFilePicker(Browse::DsiSd, "DSi SD card image", std::filesystem::u8path(settings_.dsi_sd_image).parent_path(),
             {{"SD card images", "*.img;*.bin"}, {"All files", "*.*"}}, {".img", ".bin"});
     }
-    ImGui::TextWrapped("Leave empty for a temporary 64 MiB FAT32 card. SD writes stay in memory and save states; the image file is never changed. Changes apply on restart.");
     ImGui::EndDisabled();
     ImGui::SeparatorText("Save chip");
     const std::optional<std::filesystem::path> save = DsSavePath();

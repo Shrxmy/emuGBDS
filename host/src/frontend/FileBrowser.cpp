@@ -59,12 +59,12 @@ void FileBrowser::ChangeDirectory(const std::filesystem::path& directory) {
 
 void PrepareDialogWindow(const ImVec2& default_size) {
     const ImGuiViewport* viewport = ImGui::GetMainViewport();
+    const bool viewports = (ImGui::GetIO().ConfigFlags & ImGuiConfigFlags_ViewportsEnable) != 0;
     ImGui::SetNextWindowPos(viewport->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
     if (default_size.x > 0.0f || default_size.y > 0.0f) {
         // Never larger than the screen, whatever its scale. With one viewport the dialog lives inside the window.
         ImVec2 room = viewport->WorkSize;
-        if (ImGuiPlatformIO& platform = ImGui::GetPlatformIO(); platform.Monitors.Size > 0 &&
-            (ImGui::GetIO().ConfigFlags & ImGuiConfigFlags_ViewportsEnable) != 0) {
+        if (ImGuiPlatformIO& platform = ImGui::GetPlatformIO(); platform.Monitors.Size > 0 && viewports) {
             room = platform.Monitors[0].WorkSize;
         }
         ImGui::SetNextWindowSize(ImVec2(std::min(Px(default_size.x), room.x), std::min(Px(default_size.y), room.y)), ImGuiCond_Appearing);

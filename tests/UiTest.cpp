@@ -609,6 +609,13 @@ void VulkanWorkflow(const fs::path& gba) {
             Expect(ui.app.slots_[0].texture != 0, "Vulkan uploads the save-state thumbnail");
             ui.Settings("Video");
             ui.Frames(2);
+            // Verify Vulkan multi-viewport pop-out dialogs render and tear down cleanly.
+            ImGui::GetIO().ConfigFlags |= ImGuiConfigFlags_ViewportsEnable;
+            ui.Frames(3);
+            Expect(!ui.app.quit_ && ImGui::GetPlatformIO().Viewports.Size >= 2, "Vulkan pops Settings out into its own OS viewport");
+            ui.app.show_settings_ = false;
+            ui.Frames(2);
+            ImGui::GetIO().ConfigFlags &= ~ImGuiConfigFlags_ViewportsEnable;
             Expect(ui.app.Diagnostics(false).find("Vulkan") != std::string::npos, "diagnostics report the active Vulkan backend");
             std::cout << "[Vulkan] presented all seven filters on " << ui.app.gpu_name_ << "\n";
         } else std::cout << "[Vulkan] unavailable on this machine; verified OpenGL fallback\n";

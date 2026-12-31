@@ -388,7 +388,10 @@ bool App::InitSdl(std::string& error) {
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
     ImGuiIO& io = ImGui::GetIO();
-    if (!using_vulkan_ && !using_software_) io.ConfigFlags |= ImGuiConfigFlags_ViewportsEnable;
+    if (!using_software_) {
+        io.ConfigFlags |= ImGuiConfigFlags_ViewportsEnable;
+        io.ConfigViewportsNoAutoMerge = true;
+    }
     io.IniFilename = nullptr; // window positions are not worth a second file
     io.ConfigNavCaptureKeyboard = false; // the shortcuts work on the start page too
     LoadFonts();
@@ -458,8 +461,12 @@ void App::LoadFonts() {
     }
     std::error_code error;
     if (!file.empty() && std::filesystem::is_regular_file(file, error)) {
-        ImGui::GetIO().FontDefault = atlas.AddFontFromFileTTF(file.u8string().c_str(), std::round(17.0f * ui_scale_), nullptr, kRanges);
-        title_font_ = atlas.AddFontFromFileTTF(file.u8string().c_str(), std::round(32.0f * ui_scale_), nullptr, kTitleRange);
+        ImFontConfig cfg;
+        cfg.OversampleH = 3;
+        cfg.OversampleV = 2;
+        cfg.PixelSnapH = true;
+        ImGui::GetIO().FontDefault = atlas.AddFontFromFileTTF(file.u8string().c_str(), std::round(17.0f * ui_scale_), &cfg, kRanges);
+        title_font_ = atlas.AddFontFromFileTTF(file.u8string().c_str(), std::round(32.0f * ui_scale_), &cfg, kTitleRange);
     }
     ImFontConfig mono;
     mono.SizePixels = std::round(13.0f * ui_scale_);

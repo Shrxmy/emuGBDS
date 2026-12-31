@@ -565,6 +565,9 @@ void VideoVulkan::RebuildFonts() {
     ImGui_ImplVulkan_DestroyFontsTexture();
     ImGui_ImplVulkan_CreateFontsTexture();
 }
+void VideoVulkan::MarkRebuild() {
+    impl_->rebuild = true;
+}
 ImTextureID VideoVulkan::CreateTexture(uint32_t w, uint32_t h, const void* pixels) {
     Impl::Image image;
     try {
@@ -691,7 +694,8 @@ bool VideoVulkan::Render(ImDrawData* data, VsyncMode vsync, const std::array<Scr
         } else {
             Check(result);
         }
-        Check(v.QueueWaitIdle(v.queue)); // bounds memory/descriptor lifetimes across uploads and UI texture deletion
+        // Wait on the submit fence (not QueueWaitIdle) to bound descriptor lifetimes without stalling on WDDM present.
+        Check(v.WaitForFences(v.device, 1, &frame.Fence, VK_TRUE, UINT64_MAX));
         v.swap.SemaphoreIndex = (v.swap.SemaphoreIndex + 1) % v.swap.SemaphoreCount;
         return true;
     } catch (const std::exception& e) {
@@ -763,6 +767,7 @@ bool VideoVulkan::InitGui(std::string&) {
 void VideoVulkan::Shutdown() {}
 void VideoVulkan::NewFrame() {}
 void VideoVulkan::RebuildFonts() {}
+void VideoVulkan::MarkRebuild() {}
 bool VideoVulkan::Render(ImDrawData*, VsyncMode, const std::array<ScreenQuad, 2>&, int, const FilterUniforms&,
                          std::string&) {
     return false;

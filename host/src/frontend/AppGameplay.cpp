@@ -472,6 +472,15 @@ void App::Render(bool new_picture) {
             ShowError(error);
             quit_ = true;
         }
+        if (!quit_ && (ImGui::GetIO().ConfigFlags & ImGuiConfigFlags_ViewportsEnable) != 0) {
+            ImGui::UpdatePlatformWindows();
+            ImGui::RenderPlatformWindowsDefault();
+            const int cur_vp = ImGui::GetPlatformIO().Viewports.Size;
+            if (cur_vp < vulkan_viewports_) {
+                vulkan_.MarkRebuild();
+            }
+            vulkan_viewports_ = cur_vp;
+        }
         const Clock::time_point end = Clock::now();
         if (shown_ != Clock::time_point{} && frame_stats_skip_ == 0u)
             frame_stats_.AddPicture(std::chrono::duration<double, std::milli>(end - shown_).count());
