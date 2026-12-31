@@ -256,6 +256,11 @@ bool Settings::Load(const std::filesystem::path& path, std::string& error, bool*
         if (line.empty() || line[0] == '#' || equals == std::string::npos) {
             continue;
         }
+        try {
+            (void)std::filesystem::u8path(line);
+        } catch (const std::system_error&) {
+            continue; // not UTF-8 (a bad disk, another editor): as a path it would throw again later, with nobody to catch it
+        }
         const std::string key = line.substr(0, equals);
         const std::string value = line.substr(equals + 1u);
         const auto flag = std::find_if(kFlags.begin(), kFlags.end(), [&key](const auto& known) { return std::string_view(key) == known.first; });

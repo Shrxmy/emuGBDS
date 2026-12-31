@@ -148,29 +148,19 @@ bool RuntimeKernel::Tick(TickResult& result, std::string& error) {
     last_output_.stats.state = state_;
     last_output_.stats.frame_index = frame_index_;
     last_output_.transition.reset();
-    last_output_.video.reset();
+    last_output_.video = CurrentVideo();
     last_output_.audio.reset();
     if (const auto* gb = dynamic_cast<const cores::InHouseGbCoreAdapter*>(active_core_)) {
-        VideoFrame frame{};
-        if (gb->GetVideoFrame(frame)) last_output_.video = frame;
         AudioChunk audio{};
         if (gb->GetAudioChunk(audio)) last_output_.audio = audio;
     } else if (active_mode() == core::EmuMode::GBA) {
         if (const auto* inhouse_gba = dynamic_cast<const cores::InHouseGbaCoreAdapter*>(active_core_)) {
-            VideoFrame frame{};
-            if (inhouse_gba->GetVideoFrame(frame)) {
-                last_output_.video = frame;
-            }
             AudioChunk audio{};
             if (inhouse_gba->GetAudioChunk(audio)) {
                 last_output_.audio = audio;
             }
         }
     } else if (const auto* inhouse_ds = dynamic_cast<const cores::InHouseDsCoreAdapter*>(active_core_)) {
-        VideoFrame frame{};
-        if (inhouse_ds->GetVideoFrame(frame)) {
-            last_output_.video = frame;
-        }
         AudioChunk audio{};
         if (inhouse_ds->GetAudioChunk(audio)) {
             last_output_.audio = audio;
@@ -235,7 +225,23 @@ bool RuntimeKernel::InjectInput(const InputSnapshot& input, std::string& error) 
 
 bool RuntimeKernel::PollOutputs(OutputBundle& output) const {
     output = last_output_;
+    if (output.video.has_value()) {
+        output.video = CurrentVideo(); // loading a state or a new 3D scale since the tick replaced the pixels it pointed to
+    }
     return true;
+}
+
+std::optional<VideoFrame> RuntimeKernel::CurrentVideo() const {
+    VideoFrame frame{};
+    bool shown = false;
+    if (const auto* gb = dynamic_cast<const cores::InHouseGbCoreAdapter*>(active_core_)) {
+        shown = gb->GetVideoFrame(frame);
+    } else if (const auto* gba = dynamic_cast<const cores::InHouseGbaCoreAdapter*>(active_core_)) {
+        shown = gba->GetVideoFrame(frame);
+    } else if (const auto* ds = dynamic_cast<const cores::InHouseDsCoreAdapter*>(active_core_)) {
+        shown = ds->GetVideoFrame(frame);
+    }
+    return shown ? std::optional(frame) : std::nullopt;
 }
 
 void RuntimeKernel::Shutdown() noexcept {

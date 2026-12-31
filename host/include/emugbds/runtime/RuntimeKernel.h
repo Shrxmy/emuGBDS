@@ -31,6 +31,7 @@ public:
     static std::optional<core::EmuMode> ResolveMode(const BootConfig& config);
 
 private:
+    std::optional<VideoFrame> CurrentVideo() const;
     core::BootRequest BuildCoreRequest(const BootConfig& config) const;
     bool SwitchToGbaFromSlot2(std::string& error);
     static TransitionIntent ConvertTransition(const core::TransitionEvent& event);

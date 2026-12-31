@@ -200,6 +200,8 @@ void TestSlot2Check(TestContext& t) {
         "a GBA cartridge goes in with a DS card and alone");
     t.Expect(CheckSlot2(dir / "gone.nds", dir / "gone.gba").find("Cannot find") == 0u, "a missing one does not");
 #ifdef _WIN32
+    WriteFile(dir / L"odd.\xD800", {}); // half a surrogate pair: NTFS takes it, UTF-8 cannot
+    WriteFile(dir / L"odd \xD800.nds", {});
     t.Expect(CheckSlot2(dir / "Pair.nds", dir / "." / "pair.gba").find("overwrite each other") != std::string::npos,
         "two ROMs with one .sav do not go together, however their names are written");
     t.Expect(SharedSaveWarning(dir / "pair.gba").find("Pair.nds") != std::string::npos && !SharedSaveWarning(dir / "pair.gba").empty() &&
@@ -643,6 +645,14 @@ void TestFrontendSettings(TestContext& t) {
     t.Expect(Settings{}.Load(path, error, &damaged) && !damaged, "settings of another version do not");
     WriteFile(path, {});
     t.Expect(Settings{}.Load(path, error, &damaged) && !damaged, "nor does an empty file");
+#ifdef _WIN32
+    // u8path throws on a byte that is not UTF-8, which once ended the program at every start.
+    const std::string bad = "recent=D:/a.gb\nrecent=D:/\xFF\xFE.gb\ngba_bios=D:/\xC3\ndsi_sd_image=\xED\xA0\x80\nvolume=40\n";
+    WriteFile(path, {bad.begin(), bad.end()});
+    Settings some;
+    t.Expect(some.Load(path, error, &damaged) && !damaged && some.recent_roms == std::vector<std::string>{"D:/a.gb"} && some.gba_bios.empty() &&
+        some.dsi_sd_image.empty() && some.volume == 40, "only the lines that are not UTF-8 are left out");
+#endif
     std::filesystem::remove_all(dir);
 }
 

@@ -1131,12 +1131,52 @@ void TestGbRuntime(TestContext& t) {
     std::filesystem::remove_all(dir);
 }
 
+// A state load and a new 3D scale both replace the buffer the last picture was in, with no frame between them and the next poll.
+void TestPictureStaysCurrent(TestContext& t) {
+    const auto dir = MakeTempRoot() / "runtime-picture";
+    std::vector<uint8_t> rom(0x8000u, 0u);
+    rom[0x100] = 0x18; rom[0x101] = 0xFE; rom[0x146] = 3; rom[0x14B] = 0x33; // JR to itself, made for the Super Game Boy
+    WriteFile(dir / "sgb.gb", rom);
+    WriteFile(dir / "game.nds", BuildSyntheticNdsRom());
+    std::string error;
+    runtime::TickResult tick;
+    runtime::OutputBundle output;
+    runtime::VideoFrame now;
+
+    auto gb = std::make_unique<cores::InHouseGbCoreAdapter>();
+    auto* const gb_raw = gb.get();
+    runtime::RuntimeKernel gb_kernel(nullptr, nullptr, std::move(gb));
+    runtime::BootConfig config;
+    config.gb_rom_path = dir / "sgb.gb";
+    std::vector<uint8_t> state;
+    t.Expect(gb_kernel.Boot(config, error) && gb_kernel.Tick(tick, error) && gb_raw->core().bus().sgb() != nullptr &&
+        gb_raw->SaveState(state, error) && gb_raw->LoadState(state, error), "a Super Game Boy state loads: " + error);
+    t.Expect(gb_kernel.PollOutputs(output) && output.video && gb_raw->GetVideoFrame(now) && output.video->pixels == now.pixels,
+        "after a state load the picture is the loaded console's");
+
+    auto ds = std::make_unique<cores::InHouseDsCoreAdapter>();
+    auto* const ds_raw = ds.get();
+    runtime::RuntimeKernel ds_kernel(std::move(ds), nullptr);
+    config = {};
+    config.nds_rom_path = dir / "game.nds";
+    config.ds_3d_scale = 2;
+    config.save_in_memory = config.firmware_save_in_memory = true;
+    t.Expect(ds_kernel.Boot(config, error) && ds_kernel.Tick(tick, error), "a DS game runs at twice the 3D size: " + error);
+    ds_raw->SetVideoOptions(4, false);
+    t.Expect(ds_kernel.PollOutputs(output) && output.video && output.video->width == 1024u && ds_raw->GetVideoFrame(now) &&
+        output.video->pixels == now.pixels, "a new 3D scale shows while the game is paused");
+    gb_kernel.Shutdown();
+    ds_kernel.Shutdown();
+    std::filesystem::remove_all(dir);
+}
+
 } // namespace
 
 std::vector<NamedTest> RuntimeTests() {
     return {
         {"firmware_and_slot2_save_in_memory", &TestFirmwareAndSlot2SaveInMemory},
         {"gb_runtime", &TestGbRuntime},
+        {"picture_stays_current", &TestPictureStaysCurrent},
         {"save_states", &TestSaveStates},
         {"states_and_saves", &TestStatesAndSaves},
         {"older_gba_states", &TestOlderGbaStates},

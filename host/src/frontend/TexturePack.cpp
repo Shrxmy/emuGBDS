@@ -4,6 +4,7 @@
 
 #include <SDL3/SDL.h>
 
+#include <algorithm>
 #include <array>
 #include <charconv>
 #include <cstdio>
@@ -51,6 +52,10 @@ inds::TextureLoader LoadTexturesFrom(const std::filesystem::path& folder) {
     std::unordered_map<uint64_t, std::filesystem::path> files;
     std::error_code error;
     for (std::filesystem::directory_iterator entry(folder, error), end; !error && entry != end; entry.increment(error)) {
+        const auto name = entry->path().filename();
+        if (std::any_of(name.native().begin(), name.native().end(), [](auto c) { return c > 0x7F; })) {
+            continue; // no hash, and u8string throws on half a surrogate pair
+        }
         const std::string stem = entry->path().stem().u8string();
         const std::string extension = Lower(entry->path().extension().u8string());
         uint64_t hash = 0u;

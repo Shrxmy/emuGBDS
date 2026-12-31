@@ -288,14 +288,18 @@ std::string CheckSlot2(const std::optional<std::filesystem::path>& nds, const st
 
 
 std::string SharedSaveWarning(const std::filesystem::path& rom) {
-    std::string extension = rom.extension().u8string();
-    std::transform(extension.begin(), extension.end(), extension.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    // Paths, not text: the folder can hold names that are not Unicode, and u8string throws on those.
+    const auto lower_extension = [](const std::filesystem::path& path) {
+        auto text = path.extension().native();
+        for (auto& c : text) if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+        return std::filesystem::path(text);
+    };
+    const auto extension = lower_extension(rom);
     std::error_code error;
     const auto folder = rom.has_parent_path() ? rom.parent_path() : std::filesystem::path(".");
     for (std::filesystem::directory_iterator it(folder, error), end; !error && it != end; it.increment(error)) {
         const auto& other = it->path();
-        std::string ext = other.extension().u8string();
-        std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        const auto ext = lower_extension(other);
         if (ext == extension || (ext != ".gb" && ext != ".gbc" && ext != ".gba" && ext != ".nds") ||
             !core::SameSave(rom, other) || !it->is_regular_file(error)) continue;
         return rom.filename().u8string() + " and " + other.filename().u8string() + " share one save file, " +

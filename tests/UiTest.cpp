@@ -1365,6 +1365,9 @@ void TexturePacks(const fs::path& nds) {
     fs::copy_file(png, folder / "00000000000000AA.PNG");
     fs::copy_file(png, folder / "notes.png");
     Write(folder / "00000000000000bb.png", {0x89u, 'P', 'N', 'G', 0u});
+#ifdef _WIN32
+    Write(folder / L"half a pair \xD800.png", {0u}); // NTFS takes it, UTF-8 cannot
+#endif
     SDL_Surface* bmp = SDL_CreateSurface(3, 2, SDL_PIXELFORMAT_RGB24);
     SDL_FillSurfaceRect(bmp, nullptr, SDL_MapSurfaceRGB(bmp, 10, 20, 30));
     SDL_SaveBMP(bmp, (folder / "00000000000000cc.bmp").u8string().c_str());
