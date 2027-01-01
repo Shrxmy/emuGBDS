@@ -82,6 +82,7 @@ private:
     bool loaded_ = false;
     bool save_in_memory_ = false;
     bool link_cable_ = false;
+    bool wireless_adapter_ = false;
     std::string lan_peer_ip_;
     int lan_player_slot_ = 0;
     std::optional<std::filesystem::path> bios_path_;

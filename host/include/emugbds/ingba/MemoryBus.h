@@ -159,6 +159,7 @@ public:
     bool rumble_active() const noexcept { return !HasSolarSensor() && (gpio_data_ & gpio_direction_ & 8u) != 0u; }
     // The other consoles on the cable, or null for nothing plugged in. `link` has to outlive its use here.
     void SetMultiplayerLink(MultiplayerLink* link);
+    void SetWirelessAdapter(bool selected);
     CartRtc& rtc() noexcept { return rtc_; }
     const Apu& apu() const noexcept { return apu_; }
 
@@ -205,6 +206,13 @@ private:
     void ScheduleMultiplayer() noexcept;
     void StepMultiplayer();
     void ExchangeMultiplayer();
+    bool InLinkedSerial() const noexcept;
+    void ExchangeLinkedSerial();
+    void ReceiveLinkedSerial(const MultiplayerPacket& packet);
+    void StartUart() noexcept;
+    uint32_t TransferRfu(uint32_t word);
+    void ExecuteRfu();
+    void ReceiveRfu(const MultiplayerPacket& packet);
     static constexpr uint64_t kNever = ~uint64_t{0};
     // Called by every access whose moment matters: lets the time pass that the CPU has spent since its last one.
     void CatchUp() const;
@@ -345,6 +353,7 @@ private:
     mutable ObjectSchedule object_schedule_{};
     std::vector<uint8_t> bios_file_;
     MultiplayerPort multiplayer_{};
+    mutable SerialPort serial_{}; // UART reads consume the receive FIFO
 };
 
 } // namespace emugbds::ingba

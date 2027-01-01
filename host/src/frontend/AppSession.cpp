@@ -323,6 +323,7 @@ void App::Boot(const runtime::BootConfig& config, const std::vector<std::string>
     boot.ds_3d_texture_filter = video.ds_3d_texture_filter.value_or(settings_.ds_3d_texture_filter);
     boot.slot2_accessory = settings_.slot2_accessory;
     boot.local_wireless = settings_.local_wireless;
+    boot.gba_wireless_adapter = settings_.gba_wireless_adapter;
     boot.lan_peer_ip = settings_.lan_peer_ip;
     boot.lan_player_slot = settings_.lan_player_slot;
     boot.super_game_boy = settings_.super_game_boy;

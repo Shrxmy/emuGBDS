@@ -23,6 +23,12 @@ Cheats
 - DSi NAND titles use their own `cheats/DSi-<title-id>.cht` files. The Home Menu uses `cheats/DSi menu.cht`.
 
 Multiplayer
+- GBA **Normal 8-bit and 32-bit** links and **UART** now exchange data between windows through the existing local/LAN transport.
+  Normal transfers support either clock master; UART includes receive/transmit flags, FIFOs, CTS and serial interrupts.
+- **Settings > General > GBA link mode** can select an experimental **GBA Wireless Adapter (AGB-015)**. The default remains Link Cable;
+  the documented GPIO wake sequence also detects the adapter when multiplayer is enabled. RFU login, command framing and an experimental
+  two-player discovery/connect/data subset use the same GBA ports (7080–7083). Pokémon Union Room and other retail RFU games are **not yet
+  verified**; GBATEK does not fully specify their command payloads. Loading a state disconnects the current link session; v22/v23 states still load.
 - Added **LAN / direct-IP multiplayer** for the GB and GBA link cables, DS wireless and DS infrared: **Settings > General** takes the IPv4
   addresses of the other PCs and a player slot. Without an address everything stays on this PC as before. Host names are refused and never
   looked up, and packets from addresses you did not enter are dropped. Not yet checked with a game between two PCs; a slow network slows the game down.

@@ -932,6 +932,8 @@ struct MultiplayerHub {
         MultiplayerHub* hub = nullptr;
         std::vector<emugbds::ingba::MultiplayerPacket> inbox;
         bool here = false;
+        uint8_t mode = 2u;
+        void SelectMode(uint8_t value) override { mode = value; }
         emugbds::ingba::MultiplayerSeat Exchange(const std::vector<emugbds::ingba::MultiplayerPacket>& sent,
                                                  std::vector<emugbds::ingba::MultiplayerPacket>& received) override {
             here = true;
@@ -940,10 +942,11 @@ struct MultiplayerHub {
             for (End& end : hub->ends) {
                 if (&end == this) {
                     seat.id = seat.count;
-                } else if (end.here) {
+                    seat.slot = static_cast<uint8_t>(&end - hub->ends.data());
+                } else if (end.here && end.mode == mode) {
                     end.inbox.insert(end.inbox.end(), sent.begin(), sent.end());
                 }
-                seat.count = static_cast<uint8_t>(seat.count + (end.here ? 1u : 0u));
+                seat.count = static_cast<uint8_t>(seat.count + (end.here && end.mode == mode ? 1u : 0u));
             }
             return seat;
         }
@@ -959,6 +962,240 @@ struct MultiplayerHub {
         }
     }
 };
+
+struct SerialPair {
+    MultiplayerHub hub;
+    std::array<std::unique_ptr<emugbds::ingba::Core>, 2> cores;
+    std::array<emugbds::ingba::MemoryBus*, 2> bus{};
+    explicit SerialPair(TestContext& t) {
+        for (size_t i = 0; i < 2; ++i) {
+            cores[i] = RunGbaProgram(t, "serial-pair", BuildProgramGbaRom({EncodeBranchRelativeWords(-2)}));
+            bus[i] = const_cast<emugbds::ingba::MemoryBus*>(&cores[i]->bus());
+            cores[i]->SetLink(&hub.ends[i]);
+            bus[i]->Write16(0x04000134u, 0u);
+        }
+    }
+    ~SerialPair() { for (auto& core : cores) core->SetLink(nullptr); }
+    void Run(uint32_t cycles) {
+        while (cycles != 0u) {
+            const uint32_t step = std::min(cycles, 64u);
+            for (auto* b : bus) b->Elapse(step);
+            cycles -= step;
+        }
+    }
+    uint32_t RfuWord(size_t i, uint32_t word, bool external = false) {
+        bus[i]->Write32(0x04000120u, word);
+        bus[i]->Write16(0x04000128u, external ? 0x5082u : 0x5083u);
+        Run(320u);
+        return bus[i]->Read32(0x04000120u);
+    }
+    std::vector<uint32_t> Command(TestContext& t, size_t i, uint8_t command, std::vector<uint32_t> parameters = {}) {
+        t.Expect(RfuWord(i, 0x99660000u | (static_cast<uint32_t>(parameters.size()) << 8u) | command) == 0x80000000u, "RFU command accepted");
+        for (auto p : parameters) t.Expect(RfuWord(i, p) == 0x80000000u, "RFU parameter accepted");
+        const uint32_t ack = RfuWord(i, 0x80000000u);
+        t.Expect((ack & 0xFFFF00FFu) == (0x99660080u | command), "RFU command acknowledgment");
+        std::vector<uint32_t> reply;
+        for (uint32_t n = (ack >> 8u) & 0xFFu; n != 0u; --n) reply.push_back(RfuWord(i, 0x80000000u));
+        return reply;
+    }
+};
+
+void TestIngbaNormalLink(TestContext& t) {
+    SerialPair pair(t);
+    constexpr uint32_t control = 0x04000128u, data8 = 0x0400012Au, data32 = 0x04000120u, flags = 0x04000202u;
+    for (const uint16_t mode : {0u, 0x1000u}) {
+        for (size_t master : {0u, 1u}) {
+            const size_t slave = 1u - master;
+            pair.bus[master]->Write16(control, static_cast<uint16_t>(mode | 0x4003u));
+            pair.bus[slave]->Write16(control, static_cast<uint16_t>(mode | 0x4000u)); // slave baud ignored
+            if (mode != 0u || master != 0u) pair.Run(8192u); // the first transfer must discover a newly attached peer
+            bool all = true;
+            for (uint32_t n = 0; n < 64u; ++n) {
+                const std::array<uint32_t, 2> words{0x12345600u + n, 0xA5C380FFu - n};
+                for (size_t i = 0; i < 2; ++i) {
+                    pair.bus[i]->Write16(flags, 0xFFFFu);
+                    if (mode != 0u) pair.bus[i]->Write32(data32, words[i]);
+                    else pair.bus[i]->Write16(data8, static_cast<uint16_t>(words[i] & 0xFFu));
+                }
+                pair.bus[slave]->Write16(control, static_cast<uint16_t>(mode | 0x4080u));
+                pair.bus[master]->Write16(control, static_cast<uint16_t>(mode | 0x4083u));
+                pair.Run(16384u);
+                for (size_t i = 0; i < 2; ++i) {
+                    const uint32_t got = mode != 0u ? pair.bus[i]->Read32(data32) : pair.bus[i]->Read16(data8);
+                    all = all && got == (mode != 0u ? words[1u - i] : words[1u - i] & 0xFFu) &&
+                        (pair.bus[i]->Read16(control) & 0x80u) == 0u && (pair.bus[i]->Read16(flags) & 0x80u) != 0u;
+                }
+            }
+            t.Expect(all, "Normal link consecutive values/Start/IRQ: mode " + std::to_string(mode) + ", master " + std::to_string(master));
+        }
+    }
+    pair.bus[0]->Write16(control, 0x4003u);
+    pair.bus[1]->Write16(control, 0x4002u);
+    pair.Run(8192u);
+    t.Expect((pair.bus[0]->Read16(control) & 4u) == 0u, "Normal SI sees the other console's idle SO low");
+    pair.bus[1]->Write16(control, 0x400Au);
+    pair.Run(8192u);
+    t.Expect((pair.bus[0]->Read16(control) & 4u) != 0u && (pair.bus[0]->Read16(0x04000134u) & 4u) != 0u,
+        "Normal SIOCNT and RCNT follow the peer's SO high");
+    pair.bus[1]->Write16(control, 0x4002u);
+    pair.bus[0]->Write16(data8, 0xAAu);
+    pair.bus[1]->Write16(data8, 0xBBu);
+    pair.bus[1]->Write16(control, 0x4082u);
+    pair.bus[0]->Write16(control, 0x4083u);
+    for (uint32_t n = 0; n < 256u && (pair.bus[1]->Read16(control) & 0x80u) != 0u; ++n) pair.Run(64u);
+    pair.bus[1]->Write16(flags, 0xFFFFu);
+    pair.bus[1]->Write16(data8, 0xCCu);
+    pair.bus[1]->Write16(control, 0x4082u);
+    pair.Run(8192u);
+    t.Expect(pair.bus[0]->Read16(data8) == 0xBBu && (pair.bus[1]->Read16(control) & 0x80u) != 0u &&
+        (pair.bus[1]->Read16(flags) & 0x80u) == 0u, "retries cannot consume a rearmed slave's next word or repeat its IRQ");
+    for (size_t i = 0; i < 2; ++i) {
+        pair.bus[i]->Write16(control, i == 0u ? 0x1003u : 0x1000u);
+        pair.bus[i]->Write16(flags, 0xFFFFu);
+        pair.bus[i]->Write32(data32, i == 0u ? 0x12345678u : 0x89ABCDEFu);
+    }
+    pair.Run(8192u);
+    pair.bus[1]->Write16(control, 0x1080u);
+    pair.bus[0]->Write16(control, 0x1083u);
+    pair.Run(16384u);
+    t.Expect(pair.bus[0]->Read32(data32) == 0x89ABCDEFu && pair.bus[1]->Read32(data32) == 0x12345678u &&
+        ((pair.bus[0]->Read16(flags) | pair.bus[1]->Read16(flags)) & 0x80u) == 0u, "Normal link honors IRQ disabled");
+    pair.cores[1]->SetLink(nullptr);
+    pair.bus[0]->Write16(control, 0x0003u);
+    pair.bus[0]->Write16(control, 0x0083u);
+    pair.Run(65536u);
+    t.Expect((pair.bus[0]->Read16(control) & 0x80u) == 0u && (pair.bus[0]->Read16(data8) & 0xFFu) == 0xFFu, "disconnected master returns ones with a bounded wait");
+    pair.bus[0]->Write16(control, 0x4000u);
+    pair.bus[0]->Write16(flags, 0xFFFFu);
+    pair.bus[0]->Write16(control, 0x4080u);
+    pair.Run(65536u);
+    t.Expect((pair.bus[0]->Read16(control) & 0x80u) != 0u && (pair.bus[0]->Read16(flags) & 0x80u) == 0u, "disconnected external-clock slave waits without IRQ");
+}
+
+void TestIngbaUartLink(TestContext& t) {
+    SerialPair pair(t);
+    constexpr uint32_t control = 0x04000128u, data = 0x0400012Au, flags = 0x04000202u;
+    for (auto* b : pair.bus) b->Write16(control, 0x7C83u); // TX/RX, 8-bit, IRQ, fastest baud
+    pair.Run(8192u);
+    pair.bus[0]->Write16(data, 0xA5u);
+    t.Expect((pair.bus[0]->Read16(control) & 0x10u) != 0u, "UART transmit register full while shifting");
+    pair.bus[1]->Write16(data, 0x5Au);
+    pair.Run(8192u);
+    for (size_t i = 0; i < 2; ++i) {
+        t.Expect((pair.bus[i]->Read16(control) & 0x30u) == 0u && (pair.bus[i]->Read16(flags) & 0x80u) != 0u, "UART received byte clears RX empty, TX is ready and serial IRQ is set");
+        t.Expect(pair.bus[i]->Read16(data) == (i == 0u ? 0x5Au : 0xA5u) && (pair.bus[i]->Read16(control) & 0x20u) != 0u, "UART data read consumes one byte");
+    }
+    for (auto* b : pair.bus) { b->Write16(control, 0x3D03u); b->Write16(flags, 0xFFFFu); } // FIFO, 7-bit, no IRQ
+    for (uint16_t i = 0; i < 5; ++i) pair.bus[0]->Write16(data, static_cast<uint16_t>(0xF0u + i));
+    pair.Run(32768u);
+    t.Expect((pair.bus[1]->Read16(control) & 0x40u) != 0u && (pair.bus[1]->Read16(control) & 0x40u) == 0u, "UART overrun is bounded and error clears on control read");
+    bool ordered = true;
+    for (uint16_t i = 0; i < 4; ++i) {
+        const uint16_t value = pair.bus[1]->Read16(data);
+        t.Expect(value == 0x70u + i, "UART FIFO byte " + std::to_string(i) + " = " + std::to_string(value));
+        ordered = ordered && value == 0x70u + i;
+    }
+    t.Expect(ordered && (pair.bus[1]->Read16(control) & 0x20u) != 0u && (pair.bus[1]->Read16(flags) & 0x80u) == 0u, "UART FIFO preserves order, masks to seven bits and honors IRQ disable");
+    pair.bus[1]->Write16(control, 0x3403u); // RX disabled
+    pair.bus[0]->Write16(data, 0x66u);
+    pair.Run(8192u);
+    t.Expect((pair.bus[1]->Read16(control) & 0x20u) != 0u, "UART ignores incoming bytes when receiver disabled");
+    pair.Run(8192u);
+    pair.bus[0]->Write16(control, 0x3C87u); // use CTS
+    pair.bus[0]->Write16(data, 0xD5u);
+    pair.Run(16384u);
+    t.Expect((pair.bus[0]->Read16(control) & 0x10u) != 0u && (pair.bus[1]->Read16(control) & 0x20u) != 0u,
+        "UART CTS keeps a queued byte until peer receiver is ready");
+    pair.bus[1]->Write16(control, 0x3883u);
+    pair.Run(16384u);
+    t.Expect(pair.bus[1]->Read16(data) == 0xD5u && (pair.bus[0]->Read16(control) & 0x10u) == 0u,
+        "UART CTS resumes transmission after receive-enable");
+    pair.bus[0]->Write8(data + 1u, 0xFFu);
+    pair.Run(8192u);
+    t.Expect((pair.bus[1]->Read16(control) & 0x20u) != 0u, "UART unused high byte cannot enqueue a transmit byte");
+}
+
+void TestIngbaWirelessAdapter(TestContext& t) {
+    SerialPair pair(t);
+    for (size_t i = 0; i < 2; ++i) {
+        pair.bus[i]->Write16(0x04000128u, 0x5003u);
+        pair.Run(8192u);
+        // Auto attachment requires the complete documented GPIO wake sequence.
+        for (const uint16_t rcnt : {0x8000u, 0x80A0u, 0x80A2u, 0x80A0u}) {
+            pair.bus[i]->Write16(0x04000134u, rcnt);
+            if (rcnt == 0x80A2u) pair.Run(8192u);
+        }
+        pair.bus[i]->Write16(0x04000128u, 0x5003u);
+        pair.bus[i]->Write16(0x04000134u, 0u);
+        t.Expect((pair.bus[i]->Read16(0x04000128u) & 4u) == 0u, "RFU SI initially low");
+        pair.bus[i]->Write16(0x04000128u, 0x500Bu);
+        t.Expect((pair.bus[i]->Read16(0x04000128u) & 4u) != 0u, "RFU SI acknowledges SO high");
+        pair.bus[i]->Write16(0x04000128u, 0x5003u);
+        constexpr uint32_t login[] = {0x0000494Eu, 0xB6B1494Eu, 0xB6B1544Eu, 0xABB1544Eu, 0xABB14E45u, 0xB1BA4E45u, 0xB1BA4F44u, 0xB0BB4F44u, 0xB0BB8001u};
+        uint16_t previous = 0;
+        for (const auto word : login) {
+            const uint32_t got = pair.RfuWord(i, word);
+            t.Expect((got >> 16u) == (word & 0xFFFFu) && static_cast<uint16_t>(got) == static_cast<uint16_t>(~previous), "RFU login complements previous halfword and returns adapter key/ID");
+            previous = static_cast<uint16_t>(word);
+        }
+        pair.Command(t, i, 0x10u);
+        pair.Command(t, i, 0x17u, {0x003C0420u});
+    }
+    const auto status = pair.Command(t, 0, 0x13u);
+    t.Expect(status.size() == 1u && (status[0] >> 16u) == 0x61F1u, "RFU adapter system status has its own identifier");
+    const std::vector<uint32_t> broadcast{0x00001234u, 0x454D4147u, 0x414E2045u, 0x0000454Du, 0x52455355u, 0x00000031u};
+    pair.Command(t, 0, 0x16u, broadcast);
+    pair.Command(t, 0, 0x19u);
+    pair.Command(t, 1, 0x1Cu);
+    pair.Run(131072u);
+    const auto directory = pair.Command(t, 1, 0x1Du);
+    t.Expect(directory.size() == 7u && std::equal(broadcast.begin(), broadcast.end(), directory.begin() + (directory.empty() ? 0 : 1)), "RFU client scan discovers host game/user broadcast");
+    if (directory.size() == 7u) {
+        pair.Command(t, 1, 0x1Fu, {directory[0]});
+        pair.Run(16384u);
+        const auto connected = pair.Command(t, 1, 0x20u);
+        t.Expect(connected.size() == 1u && (connected[0] & 0xFF0000u) == 0u, "RFU selection connects client to advertising host");
+        const auto clients = pair.Command(t, 0, 0x1Au);
+        t.Expect(clients.size() == 1u && clients[0] != directory[0], "RFU host sees connected client identifier");
+        for (size_t sender : {0u, 1u}) {
+            const std::vector<uint32_t> packet{8u, 0x12345678u + static_cast<uint32_t>(sender), 0xA5F00D5Au};
+            pair.Command(t, sender, 0x24u, packet);
+            pair.Run(16384u);
+            t.Expect(pair.Command(t, 1u - sender, 0x26u) == packet, "RFU data packet crosses air in either direction");
+            t.Expect(pair.Command(t, 1u - sender, 0x26u).empty(), "RFU received packet consumed exactly once");
+        }
+        pair.Command(t, 1, 0x25u, {4u, 0xCAFEBABEu});
+        t.Expect(pair.RfuWord(1, 0x80000000u, true) == 0x99660028u, "RFU external clock notification completes with IRQ");
+        pair.Run(16384u);
+        t.Expect(pair.Command(t, 0, 0x26u) == std::vector<uint32_t>({4u, 0xCAFEBABEu}), "RFU clock handoff also carries payload");
+        pair.Command(t, 1, 0x30u, {1u});
+        pair.Run(16384u);
+        t.Expect(pair.Command(t, 0, 0x1Au).empty(), "RFU disconnect removes client");
+    }
+    // No new fields in the state layout: a v22 or v23 core state still loads with the selected accessory.
+    pair.cores[0]->SetWirelessAdapter(true);
+    std::vector<uint8_t> state;
+    std::string error;
+    t.Expect(pair.cores[0]->SaveState(state, error), "RFU state saved: " + error);
+    for (uint32_t version : {22u, 23u}) {
+        auto old = state;
+        WriteLe32(old, 4u, version);
+        uint64_t hash = 0xCBF29CE484222325u;
+        for (size_t j = 0; j < old.size() - 8u; ++j) hash = (hash ^ old[j]) * 0x100000001B3u;
+        std::memcpy(old.data() + old.size() - 8u, &hash, 8u);
+        t.Expect(pair.cores[0]->LoadState(old, error), "v22/v23 state loads with RFU: " + error);
+    }
+    pair.cores[0]->SetLink(nullptr);
+    pair.cores[0]->SetWirelessAdapter(true);
+    pair.bus[0]->Write16(0x04000128u, 0x5003u);
+    pair.bus[0]->Write32(0x04000120u, 0x99660010u);
+    pair.bus[0]->Write16(0x04000128u, 0x5083u);
+    pair.bus[0]->Elapse(261u);
+    t.Expect((pair.bus[0]->Read16(0x04000128u) & 0x80u) != 0u, "selected offline RFU transfer does not complete early");
+    pair.bus[0]->Elapse(1u);
+    t.Expect(pair.bus[0]->Read32(0x04000120u) == 0x80000000u && (pair.bus[0]->Read16(0x04000128u) & 0x80u) == 0u,
+        "selected RFU answers local commands even when Multiplayer is disabled");
+}
 
 void TestIngbaMultiplayer(TestContext& t) {
     constexpr uint32_t kMulti = 0x04000120u, kSioCnt = 0x04000128u, kSend = 0x0400012Au, kRcnt = 0x04000134u, kIf = 0x04000202u;
@@ -1077,6 +1314,123 @@ void TestIngbaMultiplayer(TestContext& t) {
 }
 
 #ifdef _WIN32
+void TestIngbaSerialWindows(TestContext& t) {
+    const auto dir = MakeTempRoot() / "ingba-serial-windows";
+    const auto rom = BuildProgramGbaRom({EncodeBranchRelativeWords(-2)});
+    WriteFile(dir / "a.gba", rom);
+    WriteFile(dir / "b.gba", rom);
+    std::array<emugbds::cores::InHouseGbaCoreAdapter, 2> gba;
+    std::array<emugbds::ingba::MemoryBus*, 2> bus{};
+    std::string error;
+    bool booted = true;
+    for (size_t i = 0; i < 2; ++i) {
+        emugbds::core::BootRequest request;
+        request.local_wireless = true;
+        request.lan_peer_ip = "127.0.0.1";
+        request.lan_player_slot = static_cast<int>(i + 1u);
+        booted = booted && gba[i].Configure(request, error) && gba[i].LoadPrimaryRom(dir / (i == 0u ? "a.gba" : "b.gba"), error);
+        if (booted) bus[i] = const_cast<emugbds::ingba::MemoryBus*>(&gba[i].core().bus());
+    }
+    t.Expect(booted, "serial loopback adapters boot: " + error);
+    if (!booted) return;
+    std::array<std::atomic<uint32_t>, 2> progress{};
+    std::atomic<bool> abort{false};
+    std::array<bool, 2> normal{true, true}, uart{true, true}, rfu{true, true};
+    const auto window = [&](size_t i) {
+        auto& b = *bus[i];
+        uint32_t stage = 0;
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+        const auto alive = [&] {
+            if (std::chrono::steady_clock::now() >= deadline) abort = true;
+            return !abort.load();
+        };
+        const auto barrier = [&] {
+            progress[i] = ++stage;
+            while (alive() && progress[1u - i] < stage) b.Elapse(64u);
+        };
+        b.Write16(0x04000134u, 0u);
+        for (const uint16_t mode : {0u, 0x1000u}) {
+            b.Write16(0x04000128u, static_cast<uint16_t>(mode | 0x4002u | (i == 0u ? 1u : 0u)));
+            barrier();
+            for (uint32_t tick = 0; tick < 128u && alive(); ++tick) b.Elapse(2048u);
+            for (uint32_t n = 0; n < 16u && alive(); ++n) {
+                const uint32_t own = (i == 0u ? 0x12345600u : 0xFEDCBA80u) + n;
+                b.Write16(0x04000202u, 0xFFFFu);
+                if (mode != 0u) b.Write32(0x04000120u, own);
+                else b.Write16(0x0400012Au, static_cast<uint16_t>(own & 0xFFu));
+                if (i != 0u) b.Write16(0x04000128u, static_cast<uint16_t>(mode | 0x4082u));
+                barrier();
+                if (i == 0u) b.Write16(0x04000128u, static_cast<uint16_t>(mode | 0x4083u));
+                while (alive() && (b.Read16(0x04000128u) & 0x80u) != 0u) b.Elapse(64u);
+                const uint32_t expected = (i == 0u ? 0xFEDCBA80u : 0x12345600u) + n;
+                const uint32_t received = mode != 0u ? b.Read32(0x04000120u) : b.Read16(0x0400012Au);
+                normal[i] = normal[i] && received == (mode != 0u ? expected : expected & 0xFFu) && (b.Read16(0x04000202u) & 0x80u) != 0u;
+                barrier();
+            }
+        }
+        b.Write16(0x04000128u, 0x7C83u);
+        barrier();
+        for (uint32_t tick = 0; tick < 64u && alive(); ++tick) b.Elapse(2048u);
+        b.Write16(0x04000202u, 0xFFFFu);
+        barrier();
+        b.Write16(0x0400012Au, static_cast<uint16_t>(i == 0u ? 0xA5u : 0x5Au));
+        while (alive() && (b.Read16(0x04000128u) & 0x20u) != 0u) b.Elapse(64u);
+        uart[i] = b.Read16(0x0400012Au) == (i == 0u ? 0x5Au : 0xA5u) && (b.Read16(0x04000202u) & 0x80u) != 0u;
+        barrier();
+        // The same real socket pair also carries RFU advertisements, connection requests and packet payloads.
+        for (const uint16_t value : {0x8000u, 0x80A0u, 0x80A2u, 0x80A0u}) b.Write16(0x04000134u, value);
+        b.Write16(0x04000128u, 0x5003u);
+        b.Write16(0x04000134u, 0u);
+        const auto transfer = [&](uint32_t word) {
+            b.Write32(0x04000120u, word);
+            b.Write16(0x04000128u, 0x5083u);
+            b.Elapse(320u);
+            return b.Read32(0x04000120u);
+        };
+        const auto command = [&](uint8_t cmd, const std::vector<uint32_t>& params) {
+            rfu[i] = rfu[i] && transfer(0x99660000u | (static_cast<uint32_t>(params.size()) << 8u) | cmd) == 0x80000000u;
+            for (auto word : params) transfer(word);
+            const uint32_t ack = transfer(0x80000000u);
+            rfu[i] = rfu[i] && (ack & 0xFFFF00FFu) == (0x99660080u | cmd);
+            std::vector<uint32_t> result;
+            for (uint32_t n = (ack >> 8u) & 0xFFu; n != 0u; --n) result.push_back(transfer(0x80000000u));
+            return result;
+        };
+        for (const uint32_t word : {0x0000494Eu, 0xB6B1494Eu, 0xB6B1544Eu, 0xABB1544Eu, 0xABB14E45u,
+                 0xB1BA4E45u, 0xB1BA4F44u, 0xB0BB4F44u, 0xB0BB8001u}) transfer(word);
+        command(0x10u, {});
+        barrier();
+        if (i == 0u) {
+            command(0x16u, {0x1234u, 1u, 2u, 3u, 4u, 5u});
+            command(0x19u, {});
+        } else command(0x1Cu, {});
+        barrier();
+        for (uint32_t tick = 0; tick < 128u && alive(); ++tick) b.Elapse(2048u);
+        if (i == 1u) {
+            const auto directory = command(0x1Du, {});
+            rfu[i] = rfu[i] && directory.size() == 7u && directory[1] == 0x1234u;
+            if (!directory.empty()) command(0x1Fu, {directory[0]});
+        }
+        barrier();
+        for (uint32_t tick = 0; tick < 32u && alive(); ++tick) b.Elapse(2048u);
+        const auto status = command(0x20u, {});
+        rfu[i] = rfu[i] && status.size() == 1u && (status[0] & 0xFF0000u) == 0u;
+        command(0x24u, {4u, 0xA0B0C000u + static_cast<uint32_t>(i)});
+        barrier();
+        for (uint32_t tick = 0; tick < 32u && alive(); ++tick) b.Elapse(2048u);
+        rfu[i] = rfu[i] && command(0x26u, {}) == std::vector<uint32_t>({4u, 0xA0B0C000u + static_cast<uint32_t>(1u - i)});
+        barrier();
+    };
+    std::thread other(window, 1u);
+    window(0u);
+    other.join();
+    t.Expect(!abort && normal[0] && normal[1], "Normal 8/32-bit words and IRQs cross real loopback sockets in both directions");
+    t.Expect(!abort && uart[0] && uart[1], "UART bytes and receive IRQs cross real loopback sockets");
+    t.Expect(!abort && rfu[0] && rfu[1], "RFU host discovery, connection and two-way data cross real loopback sockets");
+    for (auto& core : gba) core.Shutdown();
+    std::filesystem::remove_all(dir);
+}
+
 // Two windows: both adapters on their own thread, joined by the real sockets.
 void TestIngbaMultiplayerWindows(TestContext& t) {
     // The parent counts up whenever the child has answered with the complement of its word. Both keep their progress at 2000000h.
@@ -1540,8 +1894,12 @@ std::vector<NamedTest> GbaTests() {
         {"ingba_halt_wakes_with_masked_irq", &TestIngbaHaltWakesWithMaskedIrq},
         {"ingba_serial_port", &TestIngbaSerialPort},
         {"ingba_multiplayer", &TestIngbaMultiplayer},
+        {"ingba_normal_link", &TestIngbaNormalLink},
+        {"ingba_uart_link", &TestIngbaUartLink},
+        {"ingba_wireless_adapter", &TestIngbaWirelessAdapter},
 #ifdef _WIN32
         {"ingba_multiplayer_windows", &TestIngbaMultiplayerWindows},
+        {"ingba_serial_windows", &TestIngbaSerialWindows},
 #endif
         {"ingba_apu_fifo_mixing", &TestIngbaApuFifoMixing},
         {"ingba_apu_psg", &TestIngbaApuPsg},

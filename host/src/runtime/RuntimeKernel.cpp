@@ -321,6 +321,7 @@ core::BootRequest RuntimeKernel::BuildCoreRequest(const BootConfig& config) cons
     request.dsi_mode = config.dsi_mode;
     request.dsi_menu = config.dsi_menu;
     request.local_wireless = config.local_wireless;
+    request.gba_wireless_adapter = config.gba_wireless_adapter;
     request.lan_peer_ip = config.lan_peer_ip;
     request.lan_player_slot = config.lan_player_slot;
     request.super_game_boy = config.super_game_boy;

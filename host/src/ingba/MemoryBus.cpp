@@ -683,6 +683,7 @@ uint8_t MemoryBus::Read8Slow(uint32_t address) const {
         }
         if (InSerial(address)) {
             CatchUp();
+            if (address == 0x0400012Bu && (Io16(kSioCntAddress) & 0x3000u) == 0x3000u) return 0u;
             return static_cast<uint8_t>(ReadSerial(address & ~1u) >> ((address & 1u) * 8u));
         }
         if (offset == 0x300u) {
@@ -942,6 +943,10 @@ uint16_t MemoryBus::Read16(uint32_t address) const {
 
 
 uint16_t MemoryBus::Read16Slow(uint32_t address) const {
+    if ((address & ~1u) == kSioCntAddress || (address & ~1u) == 0x0400012Au) {
+        CatchUp();
+        return ReadSerial(address & ~1u); // one hardware access: UART FIFO reads must not consume a byte per lane
+    }
     if ((address & 1u) == 0u) {
         if (address < kBiosSize) {
             if (!cpu_in_bios_) {
@@ -1005,6 +1010,12 @@ uint32_t MemoryBus::Read32(uint32_t address) const {
 
 
 uint32_t MemoryBus::Read32Slow(uint32_t address) const {
+    if ((address & ~3u) == kSioCntAddress) {
+        CatchUp();
+        address &= ~3u;
+        const uint32_t low = ReadSerial(address);
+        return low | (uint32_t{ReadSerial(address + 2u)} << 16u);
+    }
     if ((address & 3u) == 0u && address < kBiosSize) {
         if (!cpu_in_bios_) {
             return bios_latch_;
@@ -1077,6 +1088,7 @@ void MemoryBus::Write8(uint32_t address, uint8_t value) {
             return;
         }
         if (InSerial(address)) {
+            if (address == 0x0400012Bu && (Io16(kSioCntAddress) & 0x3000u) == 0x3000u) return;
             const uint32_t shift = (address & 1u) * 8u;
             WriteSerial(address & ~1u, static_cast<uint16_t>((Io16(address) & ~(0xFFu << shift)) | (static_cast<uint32_t>(value) << shift)));
             return;

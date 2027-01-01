@@ -153,6 +153,12 @@ void App::DrawGeneralPage() {
     }
     HintTooltip("Two GB/GBC windows or two to four GBA windows act as if joined by a link cable, and DS windows as if near each other. Off by default. Nothing leaves this PC unless you enter a peer IP below.");
     ImGui::BeginDisabled(!settings_.local_wireless);
+    int gba_link_mode = settings_.gba_wireless_adapter ? 1 : 0;
+    if (ImGui::Combo("GBA link mode", &gba_link_mode, "Link Cable\0GBA Wireless Adapter (experimental)\0")) {
+        settings_.gba_wireless_adapter = gba_link_mode == 1;
+        SaveSettings();
+        ShowStatus("Takes effect when the game is restarted");
+    }
     if (!lan_peer_editing_) CopyToBuffer(settings_.lan_peer_ip, lan_peer_edit_.data(), lan_peer_edit_.size());
     ImGui::SetNextItemWidth(Px(260.0f));
     ImGui::InputTextWithHint("Peer IP (optional, for LAN)", "Local PC only (e.g. 192.168.1.42)", lan_peer_edit_.data(), lan_peer_edit_.size());
