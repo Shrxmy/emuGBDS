@@ -204,6 +204,21 @@ void TestI2c(TestContext& t) {
         "camera standby wakeup clears 0018h.bit14 and sets 301Ah.bit2 WakeupDone");
     cam_write16(0x7Au, 0x0014u, 0x21FBu); // enable PLL bit 1
     t.Expect((cam_read16(0x7Au, 0x0014u) & 0x8000u) != 0u, "camera PLL enable reports lock in 0014h.bit15");
+    cam_write16(0x7Au, 0x098Cu, 0xA104u);
+    t.Expect(cam_read16(0x7Au, 0x0990u) == 3u, "camera sequencer reports the preview state");
+    cam_write16(0x7Au, 0x098Cu, 0xA103u); cam_write16(0x7Au, 0x0990u, 2u);
+    t.Expect(cam_read16(0x7Au, 0x0990u) == 0u, "camera sequencer command completes");
+    cam_write16(0x7Au, 0x098Cu, 0xA104u);
+    t.Expect(cam_read16(0x7Au, 0x0990u) == 7u && cam_read16(0x78u, 0x0990u) == 0u, "only the addressed camera enters the capture state");
+    cam_write16(0x7Au, 0x098Cu, 0x2103u); cam_write16(0x7Au, 0x0990u, 0x0100u);
+    cam_write16(0x7Au, 0x098Cu, 0x2104u);
+    t.Expect(cam_read16(0x7Au, 0x0990u) == 0x0300u, "16-bit sequencer accesses use the high byte");
+    for (const uint8_t other : {uint8_t{0xA0}, uint8_t{0xE0}}) {
+        I2cSend(cpu, other, 0x82);
+        const bool nack = !(cpu.Read8(0x04004501) & 0x90);
+        I2cSend(cpu, other | 1, 0x82); cpu.Write8(0x04004501, 0xA1);
+        t.Expect(nack && cpu.Read8(0x04004500) == 0xFF, "the other make's camera addresses NACK and read FFh");
+    }
     I2cSend(cpu, 0xFE, 0x82);
     t.Expect(!(cpu.Read8(0x04004501) & 0x90), "absent I2C device NACKs without hanging");
 }
@@ -595,6 +610,28 @@ void TestSdMmc(TestContext& t) {
     DsiNand::Sector sector{};
     t.Expect(bus.dsi_nand()->ReadSectors(4, 1, sector.data()) && sector[0] == 0xFE && sector[511] == 0xBA &&
         bus.dsi_nand()->ReadSectors(5, 1, sector.data()) && sector[0] == 0xFE, "CMD25 multi-block writes enter volatile NAND overlay");
+    // System Settings arms the channel before the command, also right after a write.
+    cpu.Write32(channel + 24, 0x88004000);
+    t.Expect((cpu.Read32(channel + 24) >> 31) != 0u, "the FIFO left empty by a write does not feed a waiting SD read NDMA");
+    command(18, 0);
+    matches = true;
+    for (unsigned j = 0; j < 1024; ++j) matches &= cpu.Read8(0x02010000 + j) == file[j];
+    t.Expect(matches && !(cpu.Read32(channel + 24) >> 31), "that NDMA takes both sectors of the next CMD18");
+    // For a write, the CPU supplies block 0 after arming, and the NDMA only the others.
+    for (unsigned j = 0; j < 128; ++j) cpu.Write32(0x02012000 + j * 4, 0x22222222);
+    command(25, 2048);
+    for (unsigned j = 0; j < 256; ++j) cpu.Write32(0x0400490C, 0xBADC0FFE);
+    cpu.Write16(0x04004900, 0x402);
+    cpu.Write32(channel, 0x02012000); cpu.Write32(channel + 4, 0x0400490C);
+    cpu.Write32(channel + 8, 128); cpu.Write32(channel + 24, 0x88000800);
+    t.Expect((cpu.Read32(channel + 24) >> 31) != 0u, "SD write NDMA waits for the command");
+    for (unsigned j = 0; j < 128; ++j) cpu.Write32(0x0400490C, 0x11111111);
+    command(25, 1024);
+    DsiNand::Sector second{};
+    t.Expect(bus.dsi_nand()->ReadSectors(2, 1, sector.data()) && bus.dsi_nand()->ReadSectors(3, 1, second.data()) &&
+        sector[0] == 0x11 && sector[511] == 0x11 && second[0] == 0x22 && second[511] == 0x22 &&
+        (cpu.Read32(0x0400481C) & 4) && !(cpu.Read32(channel + 24) >> 31),
+        "CMD25 takes block 0 from the CPU and block 1 from the NDMA, and ends");
     std::ifstream input(path, std::ios::binary);
     const std::vector<uint8_t> after{std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
     t.Expect(after == file, "CMD25 never changes base NAND bytes");
@@ -1605,39 +1642,109 @@ void TestDsiTouchscreen(TestContext& t) {
 }
 
 void TestDsiCameraCapture(TestContext& t) {
+    constexpr uint32_t kLinesPerPicture = 526u, kBlankLines = 32u;
     inds::MemoryBus bus(inds::ConsoleModel::Dsi);
-    auto& arm9 = bus.arm9();
-    // Enable CAM_CNT: transfer enable (bit 15), IRQ enable (bit 10), RGB565 mode (bit 5), 1 line threshold (bits 0..3 = 0).
-    arm9.Write16(0x04004202u, 0x8420u);
-    bus.io().AdvanceDsiCameraLine(0u);
-    const uint32_t pair_rgb = arm9.Read32(0x04004204u);
-    t.Expect((pair_rgb & 0x80008000u) == 0x80008000u && pair_rgb != 0x80008000u,
-        "DSi camera streams non-black RGB565 test-pattern pixels into CAM_DAT");
-    t.Expect((arm9.Read32(0x04000214u) & (1u << 25u)) != 0u,
-        "DSi camera raises ARM9 IRQ 25 when scanline threshold is met");
+    auto& arm9 = bus.arm9(); auto& arm7 = bus.arm7();
+    const auto lines = [&](uint32_t count) { while (count--) bus.io().AdvanceDsiCameraLine(); };
+    const auto sensor = [&](uint16_t reg, uint16_t value) {
+        I2cSend(arm7, 0x7A, 0x82); I2cSend(arm7, static_cast<uint8_t>(reg >> 8), 0x80); I2cSend(arm7, static_cast<uint8_t>(reg), 0x80);
+        I2cSend(arm7, static_cast<uint8_t>(value >> 8), 0x80); I2cSend(arm7, static_cast<uint8_t>(value), 0x81);
+    };
+    const auto variable = [&](uint16_t address, uint16_t value) { sensor(0x098C, address); sensor(0x0990, value); };
+    const auto camera_irq = [&] {
+        const bool raised = (arm9.Read32(0x04000214u) & (1u << 25u)) != 0u;
+        arm9.Write32(0x04000214u, 1u << 25u);
+        return raised;
+    };
+    arm9.Write16(0x04004202u, 0x0E00u); // V-sync, error and master IRQ enable
+    lines(kLinesPerPicture);
+    t.Expect(!camera_irq(), "a camera in standby gives no V-sync");
+    variable(0x2703, 256); variable(0x2705, 192); variable(0x2707, 640); variable(0x2709, 480);
+    sensor(0x0018, 0x4028); sensor(0x001A, 0x0200); // wake up, parallel data on
+    lines(1);
+    t.Expect(camera_irq(), "camera V-sync raises ARM9 IRQ 25 before any transfer");
+    lines(kLinesPerPicture - 1);
+    t.Expect(!camera_irq() && arm9.Read32(0x04004204u) == 0u, "one IRQ per picture, and no pixels without a transfer");
 
-    // External 256x192 ABGR frame (pure red = 0xFF0000FF -> BGR555 0x801F).
-    std::vector<uint32_t> red(256u * 192u, 0xFF0000FFu);
+    // The layout DSi Camera uses: RGB555, blocks of four lines, NDMA armed inside the V-sync handler.
+    const uint32_t channel = 0x04004120u;
+    const auto arm = [&](uint32_t total, uint32_t block, uint16_t control) {
+        arm9.Write32(channel, 0x04004204u); arm9.Write32(channel + 4, 0x02010000u);
+        arm9.Write32(channel + 8, total); arm9.Write32(channel + 12, block); arm9.Write32(channel + 24, 0x8B044000u);
+        arm9.Write16(0x04004202u, control);
+    };
+    lines(1);
+    t.Expect(camera_irq(), "the next picture starts with its V-sync");
+    arm(0x6000u, 0x200u, 0xAE03u);
+    lines(kBlankLines + 2u);
+    t.Expect(arm9.Read32(0x02010000u) == 0u, "no DMA before a block of CAM_CNT's line count is complete");
+    lines(1);
+    t.Expect((arm9.Read32(0x02010000u) & 0x80008000u) == 0x80008000u && arm9.Read32(0x020107FCu) != 0u &&
+        arm9.Read32(0x02010800u) == 0u, "the first NDMA block holds four complete lines");
+    lines(188);
+    t.Expect((arm9.Read32(channel + 24) >> 31) == 0u && (arm9.Read32(0x02010000u + 0x6000u * 4u - 4u) & 0x80008000u) == 0x80008000u &&
+        arm9.Read16(0x04004202u) == 0xAE03u, "192 lines complete the transfer without an overrun");
+    arm9.Write16(0x04004202u, 0xC000u); arm9.Write32(0x04004210u, 0x00100010u);
+    t.Expect(arm9.Read16(0x04004202u) == 0xA003u && arm9.Read32(0x04004210u) == 0u, "the picture layout is locked while transferring");
+
+    // External pure red picture, YUV422: nobody fetches it, so the FIFO overruns after one block.
+    const std::vector<uint32_t> red(256u * 192u, 0xFF0000FFu);
     bus.io().dsi_camera()->SetExternalFrame(red.data());
-    arm9.Write16(0x04004202u, 0x8430u); // flush FIFO + RGB565
-    bus.io().AdvanceDsiCameraLine(1u);
-    t.Expect(arm9.Read32(0x04004204u) == 0x801F801Fu,
-        "DSi camera streams external webcam frame pixels as RGB565");
+    arm9.Write16(0x04004202u, 0x0E23u); // stop, flush
+    arm9.Write16(0x04004202u, 0x8E03u);
+    lines(kLinesPerPicture);
+    t.Expect((arm9.Read16(0x04004202u) & 0x10u) != 0u && camera_irq(), "an unread FIFO sets the overrun flag and raises the error IRQ");
+    const uint32_t yuv = arm9.Read32(0x04004204u);
+    t.Expect((yuv & 0xFFu) == ((yuv >> 16u) & 0xFFu) && (yuv & 0xFFu) > 50u && (yuv & 0xFFu) < 100u && (yuv >> 24u) > 200u,
+        "DSi camera encodes an external red frame as YUV422");
+    arm9.Write16(0x04004202u, 0x0E23u);
+    t.Expect(arm9.Read16(0x04004202u) == 0x0E03u && arm9.Read32(0x04004204u) == 0u, "flush empties the FIFO and clears the overrun flag");
 
-    // YUV422 mode (bit 5 = 0).
-    arm9.Write16(0x04004202u, 0x8010u); // flush FIFO + YUV422
-    bus.io().AdvanceDsiCameraLine(2u);
-    const uint32_t pair_yuv = arm9.Read32(0x04004204u);
-    const uint8_t y0 = static_cast<uint8_t>(pair_yuv);
-    const uint8_t y1 = static_cast<uint8_t>(pair_yuv >> 16u);
-    t.Expect(y0 == y1 && y0 > 50u && y0 < 100u, "DSi camera encodes external red frame as YUV422");
+    // Trimming: 16 pixels from the left and right, 8 lines from the top and bottom. Both corners are included.
+    arm9.Write32(0x04004210u, 0x00080010u); arm9.Write32(0x04004214u, 0x00B700EEu);
+    arm(224u / 2u * 176u, 224u / 2u * 4u, 0xEE03u);
+    lines(kLinesPerPicture);
+    t.Expect((arm9.Read32(channel + 24) >> 31) == 0u && arm9.Read32(0x02010000u) == 0x801F801Fu && !(arm9.Read16(0x04004202u) & 0x10u),
+        "a trimmed RGB555 picture fills exactly its own size");
+
+    // The NDMA comes late, with one and a half blocks waiting: it takes the whole one and leaves the rest until that is complete.
+    arm9.Write16(0x04004202u, 0x0E20u);
+    arm9.Write16(0x04004202u, 0xEE01u);
+    camera_irq();
+    for (unsigned i = 0; i < kLinesPerPicture && !camera_irq(); ++i) lines(1);
+    lines(kBlankLines + 8u + 2u);
+    for (uint32_t i = 0; i < 112u * 176u; ++i) arm9.Write32(0x02010000u + i * 4u, 0u);
+    arm(112u * 176u, 112u * 2u, 0xEE01u);
+    lines(kLinesPerPicture);
+    uint32_t red_pairs = 0u;
+    for (uint32_t i = 0; i < 112u * 176u; ++i) red_pairs += arm9.Read32(0x02010000u + i * 4u) == 0x801F801Fu;
+    t.Expect((arm9.Read32(channel + 24) >> 31) == 0u && red_pairs == 112u * 176u, "a late NDMA still gets a picture without gaps");
+
+    // Photos: the sequencer's capture context switches to 640 x 480, one line per block. A save state in the middle goes on.
+    arm9.Write16(0x04004202u, 0x0E20u);
+    variable(0xA103, 2);
+    camera_irq();
+    for (unsigned i = 0; i < kLinesPerPicture && !camera_irq(); ++i) lines(1);
+    arm(0x25800u, 0x140u, 0xAE00u);
+    lines(200);
+    auto writer = core::StateStream::Writer(); bus.SyncState(writer);
+    bus.ResetMemory();
+    auto reader = core::StateStream::Reader(writer.data()); bus.SyncState(reader);
+    bus.io().dsi_camera()->SetExternalFrame(red.data());
+    lines(kLinesPerPicture - 201u);
+    t.Expect(reader.ok() && reader.at_end() && (arm9.Read32(channel + 24) >> 31) == 0u && !(arm9.Read16(0x04004202u) & 0x10u) &&
+        arm9.Read32(0x02010000u + 0x25800u * 4u - 4u) == 0x801F801Fu, "a 640x480 photo arrives complete, across a save state");
+    sensor(0x001A, 0);
+    camera_irq();
+    lines(kLinesPerPicture * 2u);
+    t.Expect(!camera_irq(), "switching the sensor's data output off stops its V-sync");
 }
 
 } // namespace
 
 std::vector<NamedTest> DsiTests() {
     return {{"DSi virtual SDHC protocol, FAT32, isolation and state", TestVirtualSd},
-        {"DSi camera capture FIFO, RGB565/YUV422 and IRQ 25", TestDsiCameraCapture},
+        {"DSi camera V-sync, FIFO blocks, trimming, overrun and photo size", TestDsiCameraCapture},
         {"DSi external SD version17 state compatibility", TestOldSdState},
         {"DSi custom SD image safety and state identity", TestSdImage},
         {"DSi SD image write-back", TestSdWriteBack},

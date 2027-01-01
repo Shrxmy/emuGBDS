@@ -1,5 +1,79 @@
 # DSi Milestone 3c: FIFO sequencing and live Launcher investigation
 
+## January 2, 2027: DSi Camera, Copy to SD Card and the PictoChat race
+
+Sources consulted: [GBATEK](https://problemkaputt.de/gbatek.htm) (DSi Cameras,
+Aptina MT9V113 registers and MCU variables, I2C bus, SD/MMC and NDMA
+registers, BIOS CpuFastSet, DS memory timings), dsibrew's CAM_CNT page, and
+read-only runtime observation of the supplied firmware and NAND. No emulator
+source was read. Copied code: **none**.
+
+### Copy to SD Card
+
+System Settings arms its NDMA channel first, then writes block 0 of a CMD25
+with the CPU, then sends the command and leaves the later blocks to the NDMA.
+The DATA32 FIFO also requested DMA between commands, so the waiting channel
+ran early and its blocks no longer matched the command. The FIFO now requests
+DMA only while a command still has blocks to move.
+
+### DSi Camera
+
+The black screen had several causes, each hiding the next:
+
+- CAM_CNT's bits were in the wrong places (overrun, flush, interrupt enables,
+  RGB conversion, trimming).
+- The app waits for a few camera V-syncs before it starts a transfer. IRQ 25
+  only came during one. It now follows the sensor, which has to be awake with
+  its parallel output on.
+- NDMA mode 11 started with any word in the FIFO. It now waits for a block of
+  the line count in CAM_CNT bits 0-3. An unread FIFO sets the overrun flag.
+- The I2C addresses A0h/E0h (cameras of another make) answered, so software
+  set those up. They now NACK and read FFh, like on a console with the
+  Aptina pair.
+- The sequencer state (2104h) never reached "capture", and the picture size
+  did not follow the sensor's preview and capture contexts. A photo is
+  640x480.
+
+Limits: both sensors show the same picture, the frame rate is fixed at 30 Hz
+whatever the sensor's clocks say, and gain, exposure and effects are ignored.
+
+### PictoChat: cause found, not fixed
+
+The ARM9 loop at 02326EACh is not a font-slot search, as the older section
+below calls it. It walks a ring of 1024 entries at 021150F8h until it finds
+one with another ID. Three entries were written, then zeroed, so it never ends.
+
+1. ARM7 sets 02FFF884h to 3 and clears 02000000h-0229FFFFh with CpuFastSet, in
+   14 blocks of 30000h bytes with one V-blank wait each, then writes 2.
+2. ARM9 never waits for that 2. Five frames after the start it creates its
+   heap inside the same range, and its ring entries a few frames later.
+3. Here one block takes about 1.1 frames, mostly the word-by-word three
+   quarters GBATEK describes, so each pass costs two frames and the whole
+   clear 27. The block with the ring is cleared after ARM9 has filled it.
+
+A scratch build that only changed the ARM7's cost of a nonsequential 32-bit
+main RAM access (10 cycles, GBATEK's figure for reads) showed how narrow this
+is: PictoChat reaches the chat room list with 5, 6 or 7 cycles and fails with
+2, 4, 8, 9 and 10. GBATEK has no usable figure for **writes** ("Not yet tested
+if writes are faster"). Any of the working values would have been picked to
+suit this one app and would change the timing of every DS game, so nothing was
+changed. Next step: time a loop of ARM7 STRs to main RAM on a real console,
+with and without EXMEMCNT.15, and use what it measures.
+
+### Verification
+
+Release build, scratch copies of the firmware and NAND, sparse 64 MiB SD card:
+
+- Camera: viewfinder, lens start, photo, album, exit to the DSi Menu. An
+  earlier build with the same camera code put `DCIM/100NIN02/HNI_0001.JPG` on
+  the card, a valid 640x480 JPEG, with both FATs equal.
+- Data Management: AQUIA (91 blocks) ends with "Copied.", is listed on the SD
+  card, and free blocks go from 495 to 405.
+- A version 21 state made inside DSi Camera by the previous build loads, and the
+  same camera steps work from there.
+- No regressions seen in the DSi Menu, Paper Airplane Chase (gameplay), DSi
+  Sound and DS Download Play.
+
 ## December 31 NTR handoff and full Home Menu compatibility pass
 
 **Status: DS Download Play boots; PictoChat is still blocked.** The requested
@@ -53,6 +127,8 @@ resuming an in-flight copy from a save state, block-plus-tail copies and exact
 lengths, and rejected BIOS/wrapping source ranges.
 
 ### PictoChat remaining blocker
+
+Superseded by the January 2, 2027 section at the top.
 
 The earlier ITCM overwrite was downstream of ARM7 clearing an ARM9 heap free
 block, not evidence of a bad BL relocation or a decompression table. ARM7's

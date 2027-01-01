@@ -1,18 +1,18 @@
 #include "emugbds/inds/DsiCamera.h"
+#include "emugbds/core/StateStream.h"
 
 #include <algorithm>
 
 namespace emugbds::inds {
-
-void DsiCamera::Reset() {
-    mcnt_ = 0u;
-    cnt_ = 0u;
-    sofs_ = 0u;
-    eofs_ = 0u;
-    lines_buffered_ = 0u;
-    frame_tick_ = 0u;
-    irq_ = false;
-    fifo_.clear();
+namespace {
+// CAM_CNT
+constexpr uint16_t kOverrun = 1u << 4, kFlush = 1u << 5, kVsyncIrq = 3u << 8, kErrorIrq = 1u << 10, kIrqEnable = 1u << 11,
+    kToRgb = 1u << 13, kTrimming = 1u << 14, kTransfer = 1u << 15;
+constexpr uint32_t kFifoWords = 512u; // the usual block of 256 x 4 pixels
+// shortcut: the sensor runs at two LCD frames per picture (30 Hz), one line per LCD line, whatever its clocks are set
+// to; derive this from PLL and MODE_SENSOR_* if a game turns out to depend on another rate.
+constexpr uint32_t kLinesPerFrame = 2u * 263u;
+constexpr uint32_t kBlankLines = 32u; // from V-sync to the first line
 }
 
 void DsiCamera::SetExternalFrame(const uint32_t* abgr_256x192) {
@@ -38,29 +38,29 @@ uint32_t DsiCamera::ReadWord(uint32_t offset) {
     return 0u;
 }
 
+void DsiCamera::Flush() {
+    fifo_.clear();
+    capturing_ = false; // the rest of this picture is dropped
+}
+
 void DsiCamera::WriteWord(uint32_t offset, uint32_t value, uint32_t mask) {
+    const bool running = (cnt_ & kTransfer) != 0u;
     if (offset == 0x00u) {
         const uint16_t lo_mask = static_cast<uint16_t>(mask & 0x007Fu);
-        if (lo_mask != 0u) {
-            mcnt_ = static_cast<uint16_t>((mcnt_ & ~lo_mask) | (static_cast<uint16_t>(value) & lo_mask));
+        mcnt_ = static_cast<uint16_t>((mcnt_ & ~lo_mask) | (value & lo_mask));
+        // The picture's layout is locked while the transfer runs.
+        const uint16_t hi_mask = static_cast<uint16_t>((mask >> 16u) & (running ? 0x8F00u : 0xEF0Fu));
+        const uint16_t hi = static_cast<uint16_t>(value >> 16u);
+        cnt_ = static_cast<uint16_t>((cnt_ & ~hi_mask) | (hi & hi_mask));
+        if ((value & mask & (uint32_t{kFlush} << 16u)) != 0u) {
+            cnt_ &= static_cast<uint16_t>(~kOverrun);
+            Flush();
         }
-        const uint16_t hi_mask = static_cast<uint16_t>((mask >> 16u) & 0xEF3Fu);
-        if (hi_mask != 0u) {
-            const uint16_t hi = static_cast<uint16_t>(value >> 16u);
-            if ((hi & hi_mask & 0x0010u) != 0u) { // flush FIFO
-                fifo_.clear();
-                lines_buffered_ = 0u;
-            }
-            if ((hi & hi_mask & 0x0800u) != 0u) { // clear transfer error flag
-                cnt_ &= ~0x0800u;
-            }
-            const uint16_t store_mask = static_cast<uint16_t>(hi_mask & ~0x0810u);
-            cnt_ = static_cast<uint16_t>((cnt_ & ~store_mask) | (hi & store_mask));
-        }
-    } else if (offset == 0x10u) {
-        sofs_ = (sofs_ & ~mask) | (value & mask & 0x00FF03FFu);
-    } else if (offset == 0x14u) {
-        eofs_ = (eofs_ & ~mask) | (value & mask & 0x00FF03FFu);
+        if ((cnt_ & kTransfer) == 0u) capturing_ = false;
+    } else if (offset == 0x10u && !running) {
+        sofs_ = (sofs_ & ~mask) | (value & mask & 0x01FF03FEu);
+    } else if (offset == 0x14u && !running) {
+        eofs_ = (eofs_ & ~mask) | (value & mask & 0x01FF03FEu);
     }
 }
 
@@ -111,39 +111,50 @@ uint32_t DsiCamera::PackPair(uint32_t p0, uint32_t p1, bool rgb_mode) noexcept {
     return uint32_t{y0} | (uint32_t{u} << 8u) | (uint32_t{y1} << 16u) | (uint32_t{v} << 24u);
 }
 
-void DsiCamera::OnScanline(uint32_t y) {
-    if (y == 0u) {
-        ++frame_tick_;
-        lines_buffered_ = 0u;
-    }
-    if ((cnt_ & 0x8000u) == 0u || y >= kHeight) {
+void DsiCamera::OnScanline(uint32_t width, uint32_t height) {
+    if (width == 0u) { // no sensor, no V-sync
+        line_ = 0u;
+        capturing_ = false;
         return;
     }
-    uint32_t x_start = 0u;
-    uint32_t x_end = kWidth;
-    if ((cnt_ & 0x2000u) != 0u) {
-        const uint32_t y_start = (sofs_ >> 16u) & 0xFFu;
-        const uint32_t y_end = std::min(kHeight, ((eofs_ >> 16u) & 0xFFu) + 1u);
-        if (y < y_start || y >= y_end) return;
-        x_start = std::min(kWidth, sofs_ & 0x3FEu);
-        x_end = std::min(kWidth, ((eofs_ & 0x3FFu) + 1u) & ~1u);
-        if (x_end <= x_start) return;
+    const uint32_t line = line_;
+    line_ = (line_ + 1u) % kLinesPerFrame;
+    if (line == 0u) {
+        ++frame_tick_;
+        // Also without a transfer: DSi Camera counts a few of the sensor's V-syncs before it starts one.
+        irq_ |= (cnt_ & kIrqEnable) != 0u && (cnt_ & kVsyncIrq) != 0u;
     }
-    const bool rgb_mode = (cnt_ & 0x0020u) != 0u;
-    // Cap FIFO at 2048 words so an unread camera stream never grows unboundedly.
-    if (fifo_.size() < 2048u) {
-        for (uint32_t x = x_start; x + 1u < x_end; x += 2u) {
-            fifo_.push_back(PackPair(SamplePixel(x, y), SamplePixel(x + 1u, y), rgb_mode));
-        }
+    // The handler of that IRQ arms the DMA and starts the transfer, which takes the picture that follows.
+    if (line == kBlankLines) capturing_ = (cnt_ & kTransfer) != 0u && (cnt_ & kOverrun) == 0u;
+    const uint32_t y = line - kBlankLines;
+    if (line >= kBlankLines && y >= height) capturing_ = false; // a taller mode set from here on waits for the next picture
+    if (!capturing_ || line < kBlankLines) return;
+    uint32_t x_start = 0u, x_end = width, y_start = 0u, y_end = height;
+    if ((cnt_ & kTrimming) != 0u) { // both corners belong to the picture
+        x_start = sofs_ & 0x3FEu;
+        x_end = std::min(width, (eofs_ & 0x3FEu) + 2u);
+        y_start = sofs_ >> 16u;
+        y_end = std::min(height, (eofs_ >> 16u) + 1u);
     }
-    ++lines_buffered_;
-    const uint32_t threshold = (cnt_ & 0x000Fu) + 1u;
-    if (lines_buffered_ >= threshold) {
-        lines_buffered_ = 0u;
-        if ((cnt_ & 0x0400u) != 0u) {
-            irq_ = true;
-        }
+    if (y < y_start || y >= y_end || x_start >= x_end) return;
+    if (fifo_.size() + (x_end - x_start) / 2u > kFifoWords) {
+        cnt_ |= kOverrun;
+        capturing_ = false;
+        irq_ |= (cnt_ & kIrqEnable) != 0u && (cnt_ & kErrorIrq) != 0u;
+        return;
     }
+    const auto pixel = [&](uint32_t x) { return SamplePixel(x * kWidth / width, y * kHeight / height); };
+    for (uint32_t x = x_start; x + 1u < x_end; x += 2u) {
+        fifo_.push_back(PackPair(pixel(x), pixel(x + 1u), (cnt_ & kToRgb) != 0u));
+    }
+    block_words_ = y + 1u == y_end ? 1u : ((cnt_ & 0x000Fu) + 1u) * ((x_end - x_start) / 2u); // the last block may be shorter
+}
+
+void DsiCamera::SyncState(core::StateStream& s) {
+    s.Tag("DCAM");
+    s.Value(mcnt_); s.Value(cnt_); s.Value(sofs_); s.Value(eofs_); s.Value(line_); s.Value(block_words_);
+    s.Value(frame_tick_); s.Value(capturing_); s.Value(irq_); s.Deque(fifo_);
+    s.Require(line_ < kLinesPerFrame && fifo_.size() <= kFifoWords);
 }
 
 } // namespace emugbds::inds

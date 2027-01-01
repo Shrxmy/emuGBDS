@@ -611,8 +611,8 @@ void Core::AdvanceLcd(uint32_t from, uint32_t to) {
         if (hblank > from && hblank <= to) {
             if (line < kScreenHeight) {
                 RenderLine(line); // The line is drawn by the time H-Blank starts.
-                io.AdvanceDsiCameraLine(line);
             }
+            io.AdvanceDsiCameraLine();
             io.StartHBlank();
         }
     }

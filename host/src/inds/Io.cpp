@@ -355,12 +355,11 @@ void Io::ServiceDsi() {
     dsi_->servicing = false;
 }
 
-void Io::AdvanceDsiCameraLine(uint32_t y) {
+void Io::AdvanceDsiCameraLine() {
     if (!dsi_) return;
-    dsi_->cam.OnScanline(y);
-    if (dsi_->cam.DmaRequest() || dsi_->cam.TakeIrq()) {
-        ServiceDsi();
-    }
+    const auto sensor = dsi_->i2c.camera_output();
+    dsi_->cam.OnScanline(sensor.width, sensor.height);
+    ServiceDsi();
 }
 
 void Io::RequestIrq2(uint32_t bits) noexcept {
@@ -1281,6 +1280,11 @@ void Io::SyncState(core::StateStream& s) {
             dsi_->wifi_sdio.SyncState(s);
         } else if (s.loading()) {
             dsi_->wifi_sdio.Reset();
+        }
+        if (s.version() >= core::StateStream::kDsiCameraVersion) {
+            dsi_->cam.SyncState(s);
+        } else if (s.loading()) {
+            dsi_->cam = {};
         }
         spi_.SyncDsiState(s);
         if (s.loading()) {

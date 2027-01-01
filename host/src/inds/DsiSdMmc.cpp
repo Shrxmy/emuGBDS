@@ -488,7 +488,9 @@ void DsiSdMmc::WriteWord(uint32_t offset, uint32_t value, uint32_t mask, DsiNand
 bool DsiSdMmc::DmaRequest() const noexcept {
     // DMA may consume a sector in smaller logical blocks (e.g. AES's 16
     // words). RX32RDY reports a full FIFO edge, not the DMA data-available level.
-    return Data32() && (remaining_ ? position_ < length_ : prefilled_ < length_ && writing_);
+    // Between commands the FIFO requests nothing, whatever the last transfer was: the DSi firmware arms the channel
+    // first, then writes block 0 with the CPU, then sends CMD25 and leaves only the later blocks to the DMA.
+    return Data32() && remaining_ && position_ < length_;
 }
 bool DsiSdMmc::TakeIrq() noexcept { const bool irq = irq_; irq_ = false; return irq; }
 bool DsiSdMmc::TakeCardIrq() noexcept { const bool irq = card_irq_; card_irq_ = false; return irq; }

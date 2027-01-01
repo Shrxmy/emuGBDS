@@ -220,12 +220,13 @@ public:
     static constexpr uint32_t kSgbVersion = 20u;
     static constexpr uint32_t kSlot2GpioVersion = 21u; // and the infrared packets of a DS card
     static constexpr uint32_t kDsiArbitrationVersion = 17u;
+    static constexpr uint32_t kDsiCameraVersion = 22u;
     // Tells BIOS files apart; 0 stands for the built-in replacement.
     static uint64_t BiosId(const std::vector<uint8_t>& file) noexcept { return file.empty() ? 0u : Checksum(file, file.size()); }
 
 private:
     // Bump when any SyncState layout changes, and gate the change on version() so older files still load.
-    static constexpr uint32_t kVersion = 21u;      // solar sensor in Slot-2, infrared cards
+    static constexpr uint32_t kVersion = 22u;      // DSi camera
     static constexpr uint32_t kOldestVersion = 6u; // 0.4.0
     static constexpr uint32_t kSavesUnknown = 1u << 31; // goes with the version number
 

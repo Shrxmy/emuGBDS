@@ -115,7 +115,7 @@ public:
     void RequestIrq2(uint32_t bits) noexcept;
     void TriggerNdma(int cpu, uint32_t mode);
     DsiCamera* dsi_camera() noexcept { return dsi_ ? &dsi_->cam : nullptr; }
-    void AdvanceDsiCameraLine(uint32_t y);
+    void AdvanceDsiCameraLine();
     uint64_t dsi_sectors_read() const noexcept { return dsi_ ? dsi_->sdmmc.sectors_read() + dsi_->boot_sectors : 0; }
     void RecordDsiBootRead(uint32_t sectors) noexcept { if (dsi_) dsi_->boot_sectors += sectors; }
     void PrepareDsiNandDirectBoot() { if (dsi_) dsi_->sdmmc.PrepareDirectBoot(); }

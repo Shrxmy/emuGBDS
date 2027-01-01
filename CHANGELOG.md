@@ -16,6 +16,13 @@ Multiplayer
   looked up, and packets from addresses you did not enter are dropped. Not yet checked with a game between two PCs; a slow network slows the game down.
 - Multiplayer is now **off by default**. Settings saved by an older version keep what they had.
 
+Nintendo DSi
+- **DSi Camera** works: the live picture, the lenses, taking photos, the album and leaving the app. Without a webcam it shows the
+  built-in test pattern. Photos can go to the virtual SD card.
+- **System Settings > Data Management** finishes copying software to the SD card. It used to stay at "Copying to SD Card" forever.
+- Save states are now version 22. Older ones still load; a camera app that was running in one may have to be restarted.
+- PictoChat still does not start from the DSi Menu. The cause is now known (see [docs/DSI_M3C_NOTES.md](docs/DSI_M3C_NOTES.md)).
+
 ## 0.8.0
 
 Game Boy and Game Boy Color
