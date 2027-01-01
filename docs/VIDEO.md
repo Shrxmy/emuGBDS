@@ -8,7 +8,7 @@ Nearest, Bilinear, Sharp Bilinear, LCD Grid, Subpixel LCD, CRT Scanlines, and Ed
 
 F12 saves the game screens at the configured window scale as a BMP, including their active layout, gap, swap, rotation, widescreen aspect, and video filter.
 
-VSync applies immediately. OpenGL adaptive VSync falls back to On when unsupported. Vulkan chooses FIFO for On, relaxed FIFO with FIFO fallback for Adaptive, and mailbox or immediate with FIFO fallback for Off. Software requests SDL presentation synchronization for On and Adaptive (Adaptive falls back to On; availability depends on SDL's display driver). Software performs all seven filters, intensity masks, color correction and frame blending on the CPU into streaming SDL textures. Its menus, logo and save thumbnails use Dear ImGui's SDLRenderer3 backend. Vulkan and Software use one window; OpenGL supports ImGui platform windows.
+VSync applies immediately. OpenGL adaptive VSync falls back to On when unsupported. Vulkan chooses FIFO for On, relaxed FIFO with FIFO fallback for Adaptive, and mailbox or immediate with FIFO fallback for Off. Software requests SDL presentation synchronization for On and Adaptive (Adaptive falls back to On; availability depends on SDL's display driver). Software performs all seven filters, intensity masks, color correction and frame blending on the CPU into streaming SDL textures. Its menus, logo and save thumbnails use Dear ImGui's SDLRenderer3 backend. Software uses one window; Vulkan and OpenGL support ImGui platform windows.
 
 The Vulkan pipeline uses the same original fragment shader logic as OpenGL. Regenerate its embedded SPIR-V after shader edits:
 

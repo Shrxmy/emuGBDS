@@ -2372,7 +2372,7 @@ void TestIndsDldi(TestContext& t) {
     auto& bus = const_cast<emugbds::inds::MemoryBus&>(core.memory());
     auto& arm9 = bus.arm9();
     auto& cpu = const_cast<emugbds::arm::ArmCpu&>(core.arm9_cpu());
-    const auto call = [&](uint32_t operation, uint32_t sector = 0, uint32_t count = 0, uint32_t address = kBuffer) {
+    const auto call = [&](uint32_t operation, uint32_t sector = 0, uint32_t count = 0, uint32_t address = 0x021001FFu) {
         auto& r = cpu.state().r;
         r[0] = sector; r[1] = count; r[2] = address; r[14] = 0x02000000u;
         r[15] = arm9.Read32(kDldiRam + 0x68u + operation * 4u);

@@ -73,6 +73,7 @@ void App::DrawSettingsWindow() {
         ImGui::EndChild();
         ImGui::SameLine();
         ImGui::PushStyleColor(ImGuiCol_ChildBg, Rgb(light_ ? 0xFFFFFFu : 0x1E2024u));
+        ImGui::PushID(static_cast<int>(settings_page_));
         ImGui::BeginChild("##page", ImVec2(0.0f, 0.0f), ImGuiChildFlags_Borders, ImGuiWindowFlags_HorizontalScrollbar);
         switch (settings_page_) {
         case Page::General: DrawGeneralPage(); break;
@@ -85,6 +86,7 @@ void App::DrawSettingsWindow() {
         case Page::Game: DrawGamePage(); break;
         }
         ImGui::EndChild();
+        ImGui::PopID();
         ImGui::PopStyleColor();
     }
     ImGui::End();
@@ -173,7 +175,9 @@ void App::DrawGeneralPage() {
         "While a game runs, what the link carries goes to these addresses, unencrypted. Windows may ask to allow emuGBDS on private networks.");
     const auto peers = inds::UdpWifiLink::ParsePeerAddresses(lan_peer_edit_.data());
     if (!peers) {
+        ImGui::PushTextWrapPos(0.0f);
         ImGui::TextColored(ErrorColor(), "Not valid. Enter up to 7 numeric IPv4 addresses, no names. Until then, only this PC is used.");
+        ImGui::PopTextWrapPos();
     } else if (!peers->empty() && settings_.lan_player_slot == 0) {
         ImGui::TextDisabled("Pick a different player slot on each PC.");
     }
@@ -210,7 +214,11 @@ void App::DrawGeneralPage() {
     }
     HintTooltip("Advertised to the DS by DHCP. Empty uses 10.64.0.1, without an upstream DNS server. "
         "Enter a numeric IPv4 address for your custom WFC service. Host names are never looked up by the emulator.");
-    if (!valid_dns) ImGui::TextColored(ErrorColor(), "Enter one numeric IPv4 address, or leave empty. This value has not been saved.");
+    if (!valid_dns) {
+        ImGui::PushTextWrapPos(0.0f);
+        ImGui::TextColored(ErrorColor(), "Enter one numeric IPv4 address, or leave empty. This value has not been saved.");
+        ImGui::PopTextWrapPos();
+    }
     ImGui::SeparatorText("Debugging");
     if (ImGui::Checkbox("Show debug console", &settings_.show_console)) {
         if (!options_.hidden) {
