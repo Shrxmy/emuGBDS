@@ -50,10 +50,12 @@ void App::ApplyCheats() {
         mem.write16 = [&](uint32_t a, uint16_t v) { if (safe_ram(a)) bus.Write16(a, v); };
         mem.write32 = [&](uint32_t a, uint32_t v) { if (safe_ram(a)) bus.Write32(a, v); };
     } else if (mode == core::EmuMode::DS) {
-        auto& arm9 = const_cast<inds::MemoryBus&>(session_->ds().core().memory()).arm9();
-        const auto safe_ram = [](uint32_t a) {
+        auto& memory = const_cast<inds::MemoryBus&>(session_->ds().core().memory());
+        auto& arm9 = memory.arm9();
+        const bool dsi = memory.model() == inds::ConsoleModel::Dsi;
+        const auto safe_ram = [dsi](uint32_t a) {
             const uint32_t r = a >> 24u;
-            return r == 0x02u || r == 0x03u;
+            return r == 0x02u || r == 0x03u || (dsi && r == 0x0Cu);
         };
         mem.read8 = [&](uint32_t a) { return arm9.Read8(a); };
         mem.read16 = [&](uint32_t a) { return arm9.Read16(a); };
@@ -73,13 +75,13 @@ void App::DrawCheatsWindow() {
         show_cheats_ = false;
         return;
     }
-    if (BeginDialog("Cheats", &show_cheats_, ImVec2(560.0f, 440.0f))) {
+    if (BeginDialog("Cheats", &show_cheats_, ImVec2(560.0f, 490.0f))) {
         const core::EmuMode mode = session_->kernel().active_mode();
         const char* hint = mode == core::EmuMode::DS
             ? "Action Replay DS format (XXXXXXXX YYYYYYYY per line)."
             : mode == core::EmuMode::GBA
             ? "GBA CodeBreaker / raw RAM format (AAAAAAAA VVVV or AAAAAAAA VVVVVVVV)."
-            : "Game Boy GameShark (01XXYYYY) or raw RAM (AAAA:VV) format.";
+            : "Game Boy GameShark (01XXYYYY / 91XXYYYY) or raw RAM (AAAA:VV) format.";
         ImGui::PushTextWrapPos(0.0f);
         ImGui::TextDisabled("%s", hint);
         ImGui::PopTextWrapPos();

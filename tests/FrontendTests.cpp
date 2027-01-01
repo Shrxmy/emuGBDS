@@ -1020,6 +1020,30 @@ void TestRewindAndCheats(TestContext& t) {
     core::CheatEngine::Apply(core::EmuMode::GBA, {{"Titled", "D0000010 0000\nInfinite Health\n82000020 0007\n", true}}, make_mem(0x02000000u));
     t.Expect(ram[0x20u] == 7u, "a title between codes is still ignored");
 
+    // GBA CodeBreaker master code (0000xxxx) must not corrupt EWRAM, and 42xxxxxx slide code writes stepped values without misreading line 2.
+    std::fill(ram.begin(), ram.end(), 0xAAu);
+    core::CheatEngine::Apply(core::EmuMode::GBA, {{"MasterAndSlide", "00006777 000A\n42000040 0010\n00010003 0002", true}}, make_mem(0x02000000u));
+    t.Expect(ram[0x6777u] == 0xAAu && ram[0x0016u] == 0xAAu &&
+        ram[0x40u] == 0x10u && ram[0x42u] == 0x11u && ram[0x44u] == 0x12u,
+        "GBA master codes do not corrupt RAM and 42xxxxxx slide codes execute cleanly");
+
+    // GBC banked WRAM GameShark (9xVVAAAA) switches SVBK around the write and restores it.
+    uint8_t svbk = 1u;
+    std::array<uint8_t, 8> banked_d4ed{};
+    core::CheatMemory gbc_mem{};
+    gbc_mem.read8 = [&](uint32_t a) -> uint8_t { return a == 0xFF70u ? svbk : (a == 0xD4EDu ? banked_d4ed[svbk & 7u] : 0u); };
+    gbc_mem.read16 = [&](uint32_t) -> uint16_t { return 0u; };
+    gbc_mem.read32 = [&](uint32_t) -> uint32_t { return 0u; };
+    gbc_mem.write8 = [&](uint32_t a, uint8_t v) {
+        if (a == 0xFF70u) svbk = (v & 7u) == 0u ? 1u : (v & 7u);
+        else if (a == 0xD4EDu) banked_d4ed[svbk & 7u] = v;
+    };
+    gbc_mem.write16 = [&](uint32_t, uint16_t) {};
+    gbc_mem.write32 = [&](uint32_t, uint32_t) {};
+    core::CheatEngine::Apply(core::EmuMode::GB, {{"Banked", "920FEDD4", true}}, gbc_mem);
+    t.Expect(banked_d4ed[2] == 0x0Fu && banked_d4ed[1] == 0u && svbk == 1u,
+        "GBC 9x GameShark writes the requested WRAM bank and restores SVBK");
+
     // .cht file persistence
     const auto dir = FreshFolder("cheats-test");
     std::string error;

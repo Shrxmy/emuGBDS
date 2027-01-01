@@ -58,7 +58,7 @@ void App::AskPads() {
 bool App::MayCover() const {
     // last_frame_: the frame before was one at normal speed, so next_frame_ means something.
     return session_ && !paused_ && !step_ && !quit_ && !FastForward() && !options_.uncapped && options_.frame_limit == 0u &&
-        last_frame_ != Clock::time_point{};
+        last_frame_ != Clock::time_point{} && !in_size_move_.load(std::memory_order_relaxed);
 }
 
 

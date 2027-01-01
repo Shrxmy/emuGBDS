@@ -195,19 +195,23 @@ private:
     // picture already copied.
     class Away {
     public:
-        explicit Away(App& app, Clock::time_point since = Clock::now()) : app_(app) {
+        explicit Away(App& app, Clock::time_point since = Clock::now())
+            : app_(app), prev_in_away_(app.in_away_) {
+            app_.in_away_ = true;
             app_.away_since_ = since.time_since_epoch().count();
             app_.game_lock_.unlock();
         }
         ~Away() {
             app_.away_since_ = 0; // first, so that CoverStalls gives way
             app_.game_lock_.lock();
+            app_.in_away_ = prev_in_away_;
         }
         Away(const Away&) = delete;
         Away& operator=(const Away&) = delete;
 
     private:
         App& app_;
+        bool prev_in_away_ = false;
     };
 
     bool StartPads(std::string& error);
@@ -217,6 +221,9 @@ private:
     bool MayCover() const;
     void StopThreads();
     bool NextEvent(SDL_Event& event);
+    void BeginSizeMove();
+    void TickSizeMove();
+    void EndSizeMove();
 
     void Frame();
     // With no game running, or a paused one, the picture only changes when something happens: sleep until then.
@@ -700,6 +707,11 @@ private:
 
     std::mutex game_mutex_; // see Away
     std::unique_lock<std::mutex> game_lock_{game_mutex_};
+    bool in_away_ = false;
+    std::atomic<bool> in_size_move_ = false;
+    bool size_move_locked_ = false;
+    int size_move_w_ = 0;
+    int size_move_h_ = 0;
     std::atomic<Clock::rep> away_since_ = 0; // 0: not away
     std::atomic<Clock::rep> frame_begin_ = 0;
     Alarm cover_alarm_;     // goes off when a frame takes kFrameLate

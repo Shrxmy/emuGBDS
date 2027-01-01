@@ -122,6 +122,118 @@ bool App::NextEvent(SDL_Event& event) {
 }
 
 
+void App::BeginSizeMove() {
+    in_size_move_.store(true, std::memory_order_relaxed);
+    if (in_away_) {
+        away_since_ = 0;
+        game_lock_.lock();
+        size_move_locked_ = true;
+        in_away_ = false;
+    }
+    SDL_GetWindowSize(window_, &size_move_w_, &size_move_h_);
+}
+
+
+void App::EndSizeMove() {
+    if (size_move_locked_) {
+        size_move_locked_ = false;
+        in_away_ = true;
+        away_since_ = 0;
+        game_lock_.unlock();
+    }
+    in_size_move_.store(false, std::memory_order_relaxed);
+}
+
+
+void App::TickSizeMove() {
+    if (quit_ || !imgui_ready_ || Hidden()) {
+        return;
+    }
+    int cur_w = 0;
+    int cur_h = 0;
+    SDL_GetWindowSize(window_, &cur_w, &cur_h);
+    const bool resized = cur_w != size_move_w_ || cur_h != size_move_h_;
+    size_move_w_ = cur_w;
+    size_move_h_ = cur_h;
+
+    const bool playing = session_ && !paused_;
+    if (!playing && !resized) {
+        return;
+    }
+
+    const Clock::time_point frame_begin = Clock::now();
+    const bool fast = FastForward();
+    int steps = 0;
+    if (playing) {
+        if (fast) {
+            steps = 1;
+        } else {
+            std::chrono::duration<double> length = frame_time_;
+            if (audio_stream_ != nullptr && audio_fed_) {
+                constexpr double kTarget = static_cast<double>(kAudioQueueTargetBytes) / (kSampleBytes * kSampleRate);
+                const int queued_signed = SDL_GetAudioStreamQueued(audio_stream_);
+                const double queued = static_cast<double>(queued_signed > 0 ? queued_signed : 0) / (kSampleBytes * kSampleRate);
+                audio_level_ += (queued - audio_level_) * 0.05;
+                length *= 1.0 + std::clamp((audio_level_ - kTarget) * 0.5, -0.015, 0.015);
+            }
+            if (next_frame_ == Clock::time_point{} ||
+                frame_begin - next_frame_ > std::chrono::milliseconds(100) ||
+                next_frame_ - frame_begin > std::chrono::milliseconds(100)) {
+                next_frame_ = frame_begin;
+            }
+            while (steps < 2 && frame_begin >= next_frame_) {
+                next_frame_ += std::chrono::duration_cast<Clock::duration>(length);
+                ++steps;
+            }
+            if (steps == 0 && !resized) {
+                return;
+            }
+        }
+    }
+
+    AskPads();
+    if (using_vulkan_) vulkan_.NewFrame();
+    else if (using_software_) ImGui_ImplSDLRenderer3_NewFrame();
+    else ImGui_ImplOpenGL3_NewFrame();
+    ImGui_ImplSDL3_NewFrame();
+    ImGuiIO& io = ImGui::GetIO();
+    io.ConfigFlags = (!session_ || DialogHasKeys()) && !Capturing() ? io.ConfigFlags | ImGuiConfigFlags_NavEnableKeyboard
+                                                                    : io.ConfigFlags & ~ImGuiConfigFlags_NavEnableKeyboard;
+    ImGui::NewFrame();
+    DrawUi();
+
+    if (playing && steps > 0) {
+        OpenAudio();
+        UpdateMicrophone();
+        UpdateWebcam();
+        for (int i = 0; i < steps; ++i) {
+            SetUnseen(i + 1 < steps);
+            RunEmulation(frame_begin);
+            if (std::exchange(became_gba_, false)) {
+                EnterGbaMode();
+            }
+            if (paused_ || quit_) {
+                break;
+            }
+        }
+    }
+    if (resized) {
+        presented_ = {};
+    }
+    Render(UpdatePicture());
+    UpdateFps();
+    const Clock::time_point now = Clock::now();
+    if (playing && steps > 0) {
+        played_ += std::min(1.0, static_cast<double>(steps) * frame_time_.count());
+        last_frame_ = fast ? Clock::time_point{} : now;
+        ticked_ = false;
+    }
+    if (options_.frame_limit != 0u && executed_frames_ >= options_.frame_limit) {
+        quit_ = true;
+    }
+}
+
+
 void App::Frame() {
     const Clock::time_point frame_begin = Clock::now();
     const CpuClock cpu_begin = ReadCpuClock();
@@ -459,6 +571,7 @@ bool App::InitSdl(std::string& error) {
     }
 
     WatchFileDrags(window_);
+    WatchSizeMove(window_, [this] { BeginSizeMove(); }, [this] { TickSizeMove(); }, [this] { EndSizeMove(); });
     cover_thread_ = std::thread([this] { CoverStalls(); });
     return true;
 }
@@ -594,6 +707,7 @@ void App::ShutdownSdl() {
         imgui_ready_ = false;
     }
     if (window_) {
+        UnwatchSizeMove(window_);
         UnwatchFileDrags(window_);
     }
     CloseAudio();

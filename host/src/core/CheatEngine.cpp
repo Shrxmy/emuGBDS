@@ -79,9 +79,12 @@ std::vector<CodePair> ParsePairs(EmuMode mode, const std::string& code) {
             pair.b = b;
             pair.b_digits = tok2.size();
         } else {
-            // GameShark 01XXYYYY, with YYYY a little-endian address in cartridge or work RAM. Only the GB has codes of one part.
+            // GameShark 01XXYYYY (WRAM/cart RAM) or GBC banked WRAM 90..97XXYYYY. Only the GB has codes of one part.
+            const uint8_t type = static_cast<uint8_t>(a >> 24u);
             const uint32_t address = ((a & 0xFFu) << 8u) | ((a >> 8u) & 0xFFu);
-            pair.valid = mode == EmuMode::GB && tok1.size() == 8u && (a >> 24u) == 0x01u && address >= 0xA000u && address <= 0xDFFFu;
+            const bool gb_ram = type == 0x01u && address >= 0xA000u && address <= 0xDFFFu;
+            const bool gbc_bank = type >= 0x90u && type <= 0x97u && address >= 0xC000u && address <= 0xDFFFu;
+            pair.valid = mode == EmuMode::GB && tok1.size() == 8u && (gb_ram || gbc_bank);
         }
         pairs.push_back(pair);
     }
@@ -93,12 +96,20 @@ void ApplyGb(const std::vector<CodePair>& pairs, const CheatMemory& mem) {
     for (const CodePair& p : pairs) {
         if (!p.valid) continue;
         if (p.b_digits == 0u) {
-            // GameShark GB/GBC: 01XXYYYY (byte 3 = type, byte 2 = value, low 16 bits = little-endian addr)
+            // GameShark GB/GBC: 01XXYYYY or GBC banked WRAM 9xXXYYYY (low 16 bits = little-endian addr)
+            const uint8_t type = static_cast<uint8_t>((p.a >> 24u) & 0xFFu);
             const uint8_t value = static_cast<uint8_t>((p.a >> 16u) & 0xFFu);
             const uint16_t lo = static_cast<uint16_t>(p.a & 0xFFu);
             const uint16_t hi = static_cast<uint16_t>((p.a >> 8u) & 0xFFu);
             const uint16_t addr = static_cast<uint16_t>((lo << 8u) | hi);
-            mem.write8(addr, value);
+            if (type >= 0x90u && type <= 0x97u && addr >= 0xD000u && addr <= 0xDFFFu) {
+                const uint8_t prev_svbk = mem.read8(0xFF70u);
+                mem.write8(0xFF70u, static_cast<uint8_t>(type & 0x07u));
+                mem.write8(addr, value);
+                mem.write8(0xFF70u, prev_svbk);
+            } else {
+                mem.write8(addr, value);
+            }
         } else if (p.a <= 0xFFFFu && p.b_digits <= 2u) {
             mem.write8(p.a, static_cast<uint8_t>(p.b & 0xFFu));
         }
@@ -109,6 +120,7 @@ void ApplyGba(const std::vector<CodePair>& pairs, const CheatMemory& mem) {
     for (size_t i = 0u; i < pairs.size(); ++i) {
         const CodePair& p = pairs[i];
         if (!p.valid) continue;
+        if (p.a == 0xDEADFACEu) continue; // CodeBreaker encryption seed (no-op for decrypted codes)
         const uint8_t op = static_cast<uint8_t>(p.a >> 24u);
         const uint32_t addr = 0x02000000u | (p.a & 0x01FFFFFFu);
         if (op == 0x02u || op == 0x03u) {
@@ -117,6 +129,8 @@ void ApplyGba(const std::vector<CodePair>& pairs, const CheatMemory& mem) {
             else if (p.b_digits <= 4u) mem.write16(p.a & ~1u, static_cast<uint16_t>(p.b));
             else mem.write32(p.a & ~3u, p.b);
         } else if (op == 0x00u) {
+            // CodeBreaker enable/master code (0000xxxx yyyy) is a ROM hook on real hardware: never write to RAM.
+            if ((p.a >> 16u) == 0u) continue;
             mem.write8(addr, static_cast<uint8_t>(p.b));
         } else if (op == 0x01u || op == 0x32u || op == 0x33u || op == 0x82u || op == 0x83u) {
             const uint32_t target = (op == 0x01u) ? addr : ((op & 0x0Fu) << 24u) | (p.a & 0x00FFFFFFu);
@@ -125,6 +139,24 @@ void ApplyGba(const std::vector<CodePair>& pairs, const CheatMemory& mem) {
         } else if (op == 0x04u || op == 0x22u || op == 0x23u) {
             const uint32_t target = (op == 0x04u) ? addr : ((op & 0x0Fu) << 24u) | (p.a & 0x00FFFFFFu);
             mem.write32(target & ~3u, p.b);
+        } else if ((op >> 4u) == 0x4u) {
+            // CodeBreaker 2-line 16-bit slide code: 4AAAAAAA YYYY / XXXXCCCC IIII
+            if (i + 1u < pairs.size() && pairs[i + 1u].valid) {
+                const CodePair& p2 = pairs[i + 1u];
+                if (op == 0x42u || op == 0x43u) {
+                    uint32_t target = ((op & 0x0Fu) << 24u) | (p.a & 0x00FFFFFFu);
+                    uint16_t value = static_cast<uint16_t>(p.b);
+                    const uint16_t inc = static_cast<uint16_t>(p2.a >> 16u);
+                    const uint32_t count = std::min<uint32_t>(p2.a & 0xFFFFu, 2048u);
+                    const uint32_t stride = p2.b & 0xFFFFu;
+                    for (uint32_t k = 0u; k < count; ++k) {
+                        mem.write16(target & ~1u, value);
+                        target += stride;
+                        value = static_cast<uint16_t>(value + inc);
+                    }
+                }
+            }
+            if (i + 1u < pairs.size()) ++i; // always consume the second slide line so it is never misread as a write
         } else if (op == 0xD0u || op == 0x72u || op == 0x73u) {
             // 16-bit equality conditional: skip next line if [target] != p.b
             const uint32_t target = (op == 0xD0u) ? (0x02000000u | (p.a & 0x01FFFFFFu)) : ((op & 0x0Fu) << 24u) | (p.a & 0x00FFFFFFu);

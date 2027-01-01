@@ -7,6 +7,7 @@
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -23,6 +24,12 @@ std::vector<uint8_t> LoadAppIcon(int size);
 void WatchFileDrags(SDL_Window* window);
 void UnwatchFileDrags(SDL_Window* window);
 bool FileDragOver() noexcept;
+
+// Keeps the app ticking while Windows holds the window thread inside a modal move or resize loop.
+// Call both on the window's thread.
+void WatchSizeMove(SDL_Window* window, std::function<void()> on_enter, std::function<void()> on_tick,
+                   std::function<void()> on_exit);
+void UnwatchSizeMove(SDL_Window* window);
 
 // Hands out what Windows sent to the calling thread's own windows.
 void PumpThreadMessages();

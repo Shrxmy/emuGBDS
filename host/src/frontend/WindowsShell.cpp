@@ -112,6 +112,52 @@ DropTarget g_target;
 bool g_ole_ready = false;
 bool g_own_console = false;
 
+struct SizeMoveHook {
+    HWND hwnd = nullptr;
+    WNDPROC prev_proc = nullptr;
+    bool active = false;
+    bool in_tick = false;
+    std::function<void()> on_enter;
+    std::function<void()> on_tick;
+    std::function<void()> on_exit;
+};
+
+SizeMoveHook g_size_move;
+constexpr UINT_PTR kSizeMoveTimerId = 0x534D5431u; // 'SMT1'
+
+LRESULT CALLBACK SizeMoveWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    if (hwnd == g_size_move.hwnd) {
+        if (msg == WM_ENTERSIZEMOVE && !g_size_move.active) {
+            g_size_move.active = true;
+            if (g_size_move.on_enter) g_size_move.on_enter();
+            SetTimer(hwnd, kSizeMoveTimerId, 10u, nullptr);
+        } else if (msg == WM_EXITSIZEMOVE && g_size_move.active) {
+            KillTimer(hwnd, kSizeMoveTimerId);
+            g_size_move.active = false;
+            if (g_size_move.on_exit) g_size_move.on_exit();
+        } else if (msg == WM_TIMER && wParam == kSizeMoveTimerId && g_size_move.active && !g_size_move.in_tick) {
+            g_size_move.in_tick = true;
+            if (g_size_move.on_tick) g_size_move.on_tick();
+            g_size_move.in_tick = false;
+            return 0;
+        } else if (msg == WM_NCDESTROY) {
+            if (g_size_move.active) {
+                KillTimer(hwnd, kSizeMoveTimerId);
+                g_size_move.active = false;
+                if (g_size_move.on_exit) g_size_move.on_exit();
+            }
+            const WNDPROC prev = g_size_move.prev_proc;
+            if (prev != nullptr) {
+                SetWindowLongPtrW(hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(prev));
+            }
+            g_size_move = {};
+            return prev ? CallWindowProcW(prev, hwnd, msg, wParam, lParam) : DefWindowProcW(hwnd, msg, wParam, lParam);
+        }
+    }
+    return g_size_move.prev_proc ? CallWindowProcW(g_size_move.prev_proc, hwnd, msg, wParam, lParam)
+                                 : DefWindowProcW(hwnd, msg, wParam, lParam);
+}
+
 void RebindStdStreams(const char* out_path, const char* in_path) {
     std::freopen(out_path, "w", stdout);
     std::freopen(out_path, "w", stderr);
@@ -190,6 +236,39 @@ void UnwatchFileDrags(SDL_Window* window) {
 
 
 bool FileDragOver() noexcept { return g_drag_over; }
+
+
+void WatchSizeMove(SDL_Window* window, std::function<void()> on_enter, std::function<void()> on_tick,
+                   std::function<void()> on_exit) {
+    UnwatchSizeMove(window);
+    const HWND hwnd = Handle(window);
+    if (hwnd == nullptr) {
+        return;
+    }
+    g_size_move.hwnd = hwnd;
+    g_size_move.on_enter = std::move(on_enter);
+    g_size_move.on_tick = std::move(on_tick);
+    g_size_move.on_exit = std::move(on_exit);
+    g_size_move.prev_proc = reinterpret_cast<WNDPROC>(
+        SetWindowLongPtrW(hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(SizeMoveWndProc)));
+}
+
+
+void UnwatchSizeMove(SDL_Window* window) {
+    const HWND hwnd = Handle(window);
+    if (g_size_move.hwnd != nullptr && (hwnd == nullptr || hwnd == g_size_move.hwnd)) {
+        if (g_size_move.active) {
+            KillTimer(g_size_move.hwnd, kSizeMoveTimerId);
+            g_size_move.active = false;
+            if (g_size_move.on_exit) g_size_move.on_exit();
+        }
+        if (g_size_move.prev_proc != nullptr &&
+            reinterpret_cast<WNDPROC>(GetWindowLongPtrW(g_size_move.hwnd, GWLP_WNDPROC)) == SizeMoveWndProc) {
+            SetWindowLongPtrW(g_size_move.hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(g_size_move.prev_proc));
+        }
+        g_size_move = {};
+    }
+}
 
 
 void PumpThreadMessages() {
@@ -459,6 +538,8 @@ std::vector<uint8_t> LoadAppIcon(int) { return {}; }
 void WatchFileDrags(SDL_Window*) {}
 void UnwatchFileDrags(SDL_Window*) {}
 bool FileDragOver() noexcept { return false; }
+void WatchSizeMove(SDL_Window*, std::function<void()>, std::function<void()>, std::function<void()>) {}
+void UnwatchSizeMove(SDL_Window*) {}
 void PumpThreadMessages() {}
 Alarm::Alarm() = default;
 Alarm::~Alarm() = default;
