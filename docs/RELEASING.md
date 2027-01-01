@@ -50,6 +50,14 @@ A prerelease: `build-release.ps1 -Prerelease beta.1` makes `0.7.0-beta.1`. Its c
 To withdraw a release, make the one before it the latest again and say why in the notes of the withdrawn one. Better, publish a fixed
 version with a higher number. No copy learns of either by itself.
 
+## Windows code signing
+
+The [SignPath Foundation](https://signpath.org/) offers free Authenticode signing to qualifying open-source projects. Review the
+[eligibility and signing requirements](https://signpath.org/terms) before applying. Once approved, submit the Release executable from
+GitHub Actions for signing, verify it with `Get-AuthenticodeSignature`, then package the signed executable and generate the zip checksum.
+Signing identifies the publisher and can reduce SmartScreen warnings as the release gains reputation. Windows may still warn about new
+downloads. See [Microsoft's Windows code signing guidance](https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/code-signing-options).
+
 ## What check-package.ps1 Checks
 
 - The file's name, and that its version is the one of the checkout and of the program inside.

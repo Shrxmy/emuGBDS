@@ -278,7 +278,9 @@ void App::DrawVideoPage() {
     }
     HintTooltip("Device selection applies to Vulkan on next restart.");
     ImGui::PushTextWrapPos(0.0f);
+    ImGui::PushTextWrapPos(0.0f);
     ImGui::TextDisabled("Active: %s (backend/GPU changes apply on restart)", gpu_name_.c_str());
+    ImGui::PopTextWrapPos();
     ImGui::PopTextWrapPos();
     int vsync = static_cast<int>(settings_.vsync);
     ImGui::SetNextItemWidth(Px(220.0f));
@@ -529,6 +531,29 @@ void App::DrawHotkeys() {
 
 
 void App::DrawBindings(Bindings& keys, Bindings& pad, bool for_game) {
+    std::vector<BindingAction> keyboard, gamepad;
+    for (size_t i = 0; i < kButtonCount; ++i) {
+        const auto key = SDL_GetScancodeFromName(keys[i].c_str());
+        const auto button = SDL_GetGamepadButtonFromString(pad[i].c_str());
+        if (key != SDL_SCANCODE_UNKNOWN) keyboard.push_back({key, std::nullopt, Settings::kButtonNames[i], keys[i]});
+        if (button != SDL_GAMEPAD_BUTTON_INVALID) gamepad.push_back({button, std::nullopt, Settings::kButtonNames[i], pad[i]});
+    }
+    for (size_t i = 0; i < kHotkeyCount; ++i) {
+        const auto chord = ParseChord(settings_.hotkeys[i]);
+        if (chord.key != SDL_SCANCODE_UNKNOWN) {
+            keyboard.push_back({chord.key, chord.modifiers, kHotkeys[i].label, settings_.hotkeys[i]});
+        }
+    }
+    const auto warn = [](const char* device, const std::vector<BindingAction>& actions) {
+        for (const auto& [first, second] : FindBindingConflicts(actions)) {
+            const auto& a = actions[first];
+            const auto& b = actions[second];
+            ImGui::TextWrapped("%s binding conflict (%s): %s and %s", device, b.name.c_str(), a.label, b.label);
+        }
+    };
+    warn("Keyboard", keyboard);
+    warn("Gamepad", gamepad);
+
     if (!ImGui::BeginTable("keys", 3, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV)) {
         return;
     }

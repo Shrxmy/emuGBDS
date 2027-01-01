@@ -2,6 +2,13 @@
 
 ## 0.9.0
 
+Windows and frontend
+- Windows Explorer now shows the executable's version and product information. Release builds omit local build paths.
+- LCD Grid now shows a pixel border starting at 2× scale on OpenGL, Vulkan, and Software.
+- F12 screenshots include the active screen layout, gap, swap, rotation, widescreen aspect, and video filter.
+- Controls warns when keyboard keys or gamepad buttons are shared by multiple actions, including Select and the Backspace rewind shortcut. Rebinding preserves other assignments.
+- The active renderer text wraps in Video settings.
+
 Cheats
 - GB and GBC accept six- and nine-digit **Game Genie** codes. Compare codes check the original ROM byte in the selected bank. Turning
   a code off restores regular ROM reads on the next frame.

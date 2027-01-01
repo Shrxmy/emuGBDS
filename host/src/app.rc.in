@@ -1,0 +1,30 @@
+#include <winver.h>
+
+// Windows resources. The first icon is the application icon: Explorer and the taskbar show it, and
+// SDL takes it for the window. Generated from assets/branding/crystalarm-icon.svg (16-256 px).
+1 ICON "@CMAKE_CURRENT_SOURCE_DIR@/assets/branding/crystalarm-icon.ico"
+
+VS_VERSION_INFO VERSIONINFO
+ FILEVERSION @PROJECT_VERSION_MAJOR@,@PROJECT_VERSION_MINOR@,@PROJECT_VERSION_PATCH@,0
+ PRODUCTVERSION @PROJECT_VERSION_MAJOR@,@PROJECT_VERSION_MINOR@,@PROJECT_VERSION_PATCH@,0
+ FILEFLAGSMASK VS_FFI_FILEFLAGSMASK
+ FILEOS VOS_NT_WINDOWS32
+ FILETYPE VFT_APP
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "FileVersion", "@EMUGBDS_FULL_VERSION@"
+            VALUE "ProductVersion", "@EMUGBDS_FULL_VERSION@"
+            VALUE "ProductName", "emuGBDS"
+            VALUE "FileDescription", "emuGBDS - GB, GBC, GBA, DS & DSi Emulator"
+            VALUE "LegalCopyright", "GNU General Public License v3.0"
+            VALUE "OriginalFilename", "emugbds.exe"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 1200
+    END
+END

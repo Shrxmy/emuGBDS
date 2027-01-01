@@ -157,7 +157,7 @@ void App::HandleEvent(const SDL_Event& event) {
                 break; // goes with the key still to come
             }
             const size_t index = static_cast<size_t>(std::exchange(capture_hotkey_, -1));
-            if (pressed == SDL_SCANCODE_DELETE || pressed == SDL_SCANCODE_BACKSPACE) {
+            if (pressed == SDL_SCANCODE_DELETE) {
                 SetHotkey(index, "");
             } else if (pressed != SDL_SCANCODE_ESCAPE && *SDL_GetScancodeName(pressed) != '\0') {
                 Chord chord{pressed, SDL_KMOD_NONE};
@@ -277,14 +277,7 @@ std::string App::ChordName(const Chord& chord) {
 }
 
 
-// One key, one job: whatever had it before goes without.
 void App::SetHotkey(size_t index, const std::string& name) {
-    for (size_t i = 0; i < kHotkeyCount; ++i) {
-        if (i != index && !name.empty() && settings_.hotkeys[i] == name) {
-            settings_.hotkeys[i].clear();
-            ShowStatus(std::string(kHotkeys[i].label) + " no longer has a key");
-        }
-    }
     settings_.hotkeys[index] = name;
     RebuildBindings();
     SaveSettings();

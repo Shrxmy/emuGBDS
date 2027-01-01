@@ -379,6 +379,8 @@ private:
     std::pair<int, int> ContentSize() const; // of the picture, in the console's pixels
     // Where each DS screen (top, bottom) or the GBA one goes.
     int Screens(std::array<SDL_Rect, 2>& src, std::array<SDL_Rect, 2>& dst);
+    int ScreensAtScale(std::array<SDL_Rect, 2>& src, std::array<SDL_Rect, 2>& dst,
+                       int x, int y, float scale) const;
     int StatusBarHeight() const noexcept { return settings_.show_status_bar && !fullscreen_ ? menu_height_ : 0; }
     void ResizeWindow();
     void ToggleFullscreen();
@@ -505,7 +507,7 @@ private:
     bool using_software_ = false;
     bool opengl_failed_ = false;
     std::vector<VideoVulkan::Device> gpu_devices_;
-    std::vector<uint32_t> software_previous_;
+    std::vector<uint32_t> previous_picture_;
     bool using_vulkan_ = false;
     int vulkan_viewports_ = 1;
     bool vulkan_failed_ = false;

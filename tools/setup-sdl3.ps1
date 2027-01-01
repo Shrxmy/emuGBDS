@@ -12,7 +12,7 @@ if ((Get-FileHash -Algorithm SHA256 -LiteralPath $Archive).Hash -ne $SdlSourceHa
 $Source = Join-Path $Repo "build/sdl3-src"
 Expand-Archive -LiteralPath $Archive -DestinationPath $Source -Force
 $Build = Join-Path $Repo "build/sdl3-build"
-& cmake -S "$Source/SDL3-$SdlVersion" -B $Build -A x64 -DSDL_SHARED=OFF -DSDL_STATIC=ON -DSDL_TEST_LIBRARY=OFF -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
+& cmake -S "$Source/SDL3-$SdlVersion" -B $Build -A x64 -DSDL_SHARED=OFF -DSDL_STATIC=ON -DSDL_TEST_LIBRARY=OFF -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded "-DCMAKE_PROJECT_INCLUDE=$Repo/cmake/TrimSourcePaths.cmake"
 if ($LASTEXITCODE -ne 0) { throw "SDL3 configure failed" }
 & cmake --build $Build --config Release --target SDL3-static
 if ($LASTEXITCODE -ne 0) { throw "SDL3 build failed" }

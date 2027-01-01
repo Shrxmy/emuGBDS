@@ -60,6 +60,14 @@ HotkeyNames DefaultHotkeys();
 constexpr size_t kButtonCount = 13u;
 using Bindings = std::array<std::string, kButtonCount>; // one per game button
 
+struct BindingAction {
+    int input; // resolved key or button within a single device
+    std::optional<int> modifiers; // shortcuts carry modifiers, game buttons match regardless
+    const char* label;
+    std::string name;
+};
+std::vector<std::pair<size_t, size_t>> FindBindingConflicts(const std::vector<BindingAction>& actions);
+
 // A saved set of controls. "Default" stands for the ones the program comes with.
 struct ControllerProfile {
     Bindings keys;

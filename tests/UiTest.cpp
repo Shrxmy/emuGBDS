@@ -604,7 +604,7 @@ std::array<uint8_t, 3> PixelAt(Ui& ui, int x, int y) {
     if (ui.app.using_software_) {
         auto& app = ui.app;
         if (app.filter_count_) {
-            app.software_.Draw(app.picture_, app.software_previous_, app.texture_width_, app.texture_height_,
+            app.software_.Draw(app.picture_, app.previous_picture_, app.texture_width_, app.texture_height_,
                 app.has_prev_, app.filter_quads_, app.filter_count_, app.FilterParams());
         }
         ImGui_ImplSDLRenderer3_RenderDrawData(ImGui::GetDrawData(), app.software_.renderer());
@@ -640,13 +640,27 @@ void VideoFilters(const fs::path& gba) {
     app.settings_.integer_scaling = true;
     app.settings_.color_correction = false;
     app.settings_.lcd_ghosting = false;
-    SDL_SetWindowSize(app.window_, 960, 640 + app.menu_height_ + app.StatusBarHeight());
+    SDL_SetWindowSize(app.window_, 480, 320 + app.menu_height_ + app.StatusBarHeight());
     ui.Frames(2);
     std::array<SDL_Rect, 2> src{}, dst{};
     app.Screens(src, dst);
-    const int x = dst[0].x + 4 * 30 + 1, y = dst[0].y + 4 * 30;
     app.picture_.assign(240 * 160, 0xFFFFFFFFu);
     app.UploadPicture();
+    const int grid_x = dst[0].x + 60, grid_y = dst[0].y + 60;
+    Expect(dst[0].w == 480 && dst[0].h == 320, "OpenGL draws at exactly 2x");
+    Expect(PixelAt(ui, grid_x + 1, grid_y + 1)[0] == 255, "OpenGL Nearest leaves texel borders bright at 2x");
+    app.settings_.video_filter = VideoFilter::LcdGrid;
+    app.settings_.filter_strength = 100;
+    Expect(PixelAt(ui, grid_x, grid_y)[0] == 255 && PixelAt(ui, grid_x + 1, grid_y)[0] == 214 &&
+        PixelAt(ui, grid_x, grid_y + 1)[0] == 214 && PixelAt(ui, grid_x + 1, grid_y + 1)[0] == 214,
+        "OpenGL LCD Grid darkens only the last row and column of each 2x texel");
+    app.settings_.video_filter = VideoFilter::Nearest;
+    SDL_SetWindowSize(app.window_, 960, 640 + app.menu_height_ + app.StatusBarHeight());
+    ui.Frames(2);
+    app.Screens(src, dst);
+    app.picture_.assign(240 * 160, 0xFFFFFFFFu);
+    app.UploadPicture();
+    const int x = dst[0].x + 4 * 30 + 1, y = dst[0].y + 4 * 30;
     const auto plain = PixelAt(ui, x, y);
     Expect(plain[0] == 255, "nearest filter renders source pixels through the callback");
     app.InterfaceChanged();
@@ -655,7 +669,7 @@ void VideoFilters(const fs::path& gba) {
         app.settings_.filter_strength = 100;
         app.behind_ = true;
         Expect(app.InterfaceChanged(), "changing a filter invalidates frame-skipping with an unchanged game frame");
-        const auto pixel = PixelAt(ui, x, y);
+        const auto pixel = PixelAt(ui, filter == 3 ? x + 2 : x, y);
         if (filter >= 3 && filter <= 5) Expect(*std::min_element(pixel.begin(), pixel.end()) < 250, "LCD and CRT masks change rendered pixels");
         else Expect(pixel[0] == plain[0], "interpolation preserves a solid white frame");
     }
@@ -808,7 +822,7 @@ void SoftwareWorkflow(const fs::path& gba) {
             std::array<ScreenQuad, 2> quads{};
             quads[0] = {{0, 0, int(app.texture_width_), int(app.texture_height_)}, {0, 0, 480, 320}};
             const auto red = [&](int sample_x = 100, int sample_y = 100) {
-                Expect(app.software_.Draw(app.picture_, app.software_previous_, app.texture_width_, app.texture_height_, app.has_prev_, quads, 1, app.FilterParams()), "Software CPU filter draw succeeds");
+                Expect(app.software_.Draw(app.picture_, app.previous_picture_, app.texture_width_, app.texture_height_, app.has_prev_, quads, 1, app.FilterParams()), "Software CPU filter draw succeeds");
                 const SDL_Rect area{sample_x, sample_y, 1, 1};
                 SDL_Surface* surface = SDL_RenderReadPixels(app.software_.renderer(), &area);
                 SDL_Surface* rgba = surface ? SDL_ConvertSurface(surface, SDL_PIXELFORMAT_ABGR8888) : nullptr;
@@ -819,6 +833,12 @@ void SoftwareWorkflow(const fs::path& gba) {
                 return result;
             };
             Expect(red() == std::array<uint8_t,3>{255,0,0}, "Software nearest preserves packed source colors");
+            Expect(red(101, 101)[0] == 255, "Software Nearest leaves texel borders bright at 2x");
+            app.settings_.video_filter = VideoFilter::LcdGrid;
+            app.settings_.filter_strength = 100;
+            Expect(red()[0] == 255 && red(101, 100)[0] == 214 && red(100, 101)[0] == 214 && red(101, 101)[0] == 214,
+                "Software LCD Grid matches OpenGL's 2x texel pattern");
+            app.settings_.video_filter = VideoFilter::Nearest;
             app.settings_.color_correction = true;
             const auto corrected = red();
             Expect(corrected[1] > 0 && corrected[2] > 0, "Software handheld gamut correction affects output pixels");
@@ -836,7 +856,7 @@ void SoftwareWorkflow(const fs::path& gba) {
                 app.settings_.filter_strength = 0;
                 Expect(red() == std::array<uint8_t,3>{255,255,255}, "zero Software mask intensity preserves the picture");
                 app.settings_.filter_strength = 100;
-                const auto masked = red();
+                const auto masked = filter == VideoFilter::LcdGrid ? red(103, 100) : red();
                 Expect(masked[0] < 250 || masked[1] < 250 || masked[2] < 250, "Software LCD/CRT masks respond to intensity");
             }
             for (size_t i = 0; i < app.picture_.size(); ++i)
@@ -2027,7 +2047,8 @@ void ShortcutsAndLayout(const fs::path& gba, const fs::path& nds) {
         ui.Press(SDL_SCANCODE_F8, SDL_KMOD_LCTRL);
         ui.app.capture_hotkey_ = static_cast<int>(Hotkey::Mute);
         ui.Press(SDL_SCANCODE_F8);
-        Expect(ui.app.settings_.hotkeys[static_cast<size_t>(Hotkey::SwapScreens)].empty(), "a key taken over leaves the old shortcut without one");
+        Expect(ui.app.settings_.hotkeys[static_cast<size_t>(Hotkey::SwapScreens)] == "F8" &&
+            ui.app.settings_.hotkeys[static_cast<size_t>(Hotkey::Mute)] == "F8", "rebinding preserves both shortcuts");
         ui.Shot("settings-shortcuts");
         ui.app.show_settings_ = false;
         ui.Frames(2);
@@ -2116,6 +2137,96 @@ void ShortcutsAndLayout(const fs::path& gba, const fs::path& nds) {
         Expect(ui.session != nullptr, "and the program works");
     }
     fs::remove(g_home / "emugbds.ini.bad");
+}
+
+void BindingWarnings() {
+    Ui ui;
+    ui.Settings("Controls");
+    auto& app = ui.app;
+    const Settings original = app.settings_;
+    app.capture_button_ = 2; // Select
+    ui.Press(SDL_SCANCODE_BACKSPACE);
+    app.settings_.pad[1] = app.settings_.pad[0];
+    ImGui::NewFrame();
+    ImGui::Begin("Controls warning capture");
+    ImGui::LogToBuffer();
+    app.DrawSettingsWindow();
+    const std::string text = ImGui::GetCurrentContext()->LogBuffer.c_str();
+    ImGui::LogFinish();
+    ImGui::End();
+    ImGui::EndFrame();
+    Expect(text.find("Keyboard binding conflict (Backspace): Select and Rewind") != std::string::npos,
+        "Controls displays the Select and Rewind Backspace conflict");
+    Expect(text.find("Gamepad binding conflict (b): A and B") != std::string::npos,
+        "Controls displays duplicate gamepad buttons");
+    Expect(app.settings_.keys[2] == "Backspace" && app.settings_.hotkeys[size_t(Hotkey::Rewind)] == "Backspace",
+        "both Backspace assignments survive binding and drawing the warning");
+    app.settings_ = original;
+}
+
+void GameScreenshots(const fs::path& nds) {
+    Ui ui;
+    auto& app = ui.app;
+    ui.Drop(nds);
+    app.paused_ = true;
+    app.settings_.ds_scale = 2;
+    app.settings_.ds_layout = DsLayout::Horizontal;
+    app.settings_.ds_gap = 0;
+    app.settings_.ds_swap = false;
+    app.settings_.ds_rotation = 0;
+    app.settings_.ds_widescreen = false;
+    app.settings_.video_filter = VideoFilter::LcdGrid;
+    app.settings_.filter_strength = 100;
+    app.settings_.color_correction = app.settings_.lcd_ghosting = false;
+    std::vector<fs::path> captures;
+    const auto capture = [&]() -> SDL_Surface* {
+        app.picture_.assign(256 * 384, 0xFFFFFFFFu);
+        std::fill(app.picture_.begin() + 256 * 192, app.picture_.end(), 0xFFFF0000u);
+        app.picture_[0] = 0xFF00FF00u;
+        ui.Press(SDL_SCANCODE_F12);
+        const auto dir = g_home / "screenshots";
+        if (fs::is_directory(dir)) {
+            for (const auto& entry : fs::directory_iterator(dir)) {
+                const auto& path = entry.path();
+                if (path.extension() == ".bmp" && std::find(captures.begin(), captures.end(), path) == captures.end()) {
+                    captures.push_back(path);
+                    return SDL_LoadBMP(path.u8string().c_str());
+                }
+            }
+        }
+        return nullptr;
+    };
+    const auto rgb = [](SDL_Surface* surface, int x, int y, Uint8 r, Uint8 g, Uint8 b) {
+        Uint8 actual_r, actual_g, actual_b;
+        return SDL_ReadSurfacePixel(surface, x, y, &actual_r, &actual_g, &actual_b, nullptr) &&
+            actual_r == r && actual_g == g && actual_b == b;
+    };
+    SDL_Surface* horizontal = capture();
+    Expect(horizontal && horizontal->w == 1024 && horizontal->h == 384, "F12 composes the horizontal DS layout at 2x");
+    if (horizontal && horizontal->w == 1024 && horizontal->h == 384) {
+        Expect(rgb(horizontal, 2, 0, 255, 255, 255) && rgb(horizontal, 3, 0, 214, 214, 214) &&
+            rgb(horizontal, 512, 0, 0, 0, 255), "F12 captures the LCD Grid and both DS screens");
+    }
+    SDL_DestroySurface(horizontal);
+
+    app.settings_.ds_rotation = 90;
+    app.settings_.ds_swap = true;
+    app.settings_.ds_gap = 8;
+    app.settings_.video_filter = VideoFilter::Nearest;
+    SDL_Surface* rotated = capture();
+    Expect(rotated && rotated->w == 784 && rotated->h == 512, "F12 rotates both horizontal DS screens by 90 degrees");
+    if (rotated && rotated->w == 784 && rotated->h == 512) {
+        Expect(rgb(rotated, 0, 0, 0, 0, 255) && rgb(rotated, 384, 0, 0, 0, 0) &&
+            rgb(rotated, 783, 0, 0, 255, 0), "F12 preserves screen swap, gap and clockwise pixel orientation");
+    }
+    SDL_DestroySurface(rotated);
+
+    app.settings_.ds_layout = DsLayout::Single;
+    app.settings_.ds_widescreen = true;
+    SDL_Surface* single = capture();
+    Expect(single && single->w == 384 && single->h == 682 && rgb(single, 0, 0, 0, 0, 255),
+        "F12 captures only the selected screen with the rotated widescreen aspect");
+    SDL_DestroySurface(single);
 }
 
 // The DS slots window: what goes in, what is remembered, and what is refused.
@@ -2998,6 +3109,8 @@ int main(int argc, char** argv) {
             {"vault", [&] { Vault(roms / "ui.gba"); }},
             {"safe_switching", [&] { SafeSwitching(roms / "ui.gba", roms / "ds.nds"); }},
             {"shortcuts_and_layout", [&] { ShortcutsAndLayout(roms / "ui.gba", roms / "ds.nds"); }},
+            {"binding_warnings", BindingWarnings},
+            {"game_screenshots", [&] { GameScreenshots(roms / "ds.nds"); }},
             {"cartridge_slots", [&] { CartridgeSlots(roms); }},
             {"ds_menu_to_gba", [&] { DsMenuToGba(roms); }},
             {"sound", [&] { Sound(roms / "ui.gba"); }},

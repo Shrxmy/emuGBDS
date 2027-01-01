@@ -6,6 +6,8 @@ Graphics device (GPU) lists detected Vulkan devices with their type (Discrete, I
 
 Nearest, Bilinear, Sharp Bilinear, LCD Grid, Subpixel LCD, CRT Scanlines, and Edge Smooth (an original edge-aware approximation) apply to the game screens. The menu and save thumbnails remain clear. Filter intensity controls the three LCD/CRT masks; handheld color correction and LCD frame blending work with every filter. Each DS screen clamps its own texture region so neighboring screen pixels cannot bleed through interpolation.
 
+F12 saves the game screens at the configured window scale as a BMP, including their active layout, gap, swap, rotation, widescreen aspect, and video filter.
+
 VSync applies immediately. OpenGL adaptive VSync falls back to On when unsupported. Vulkan chooses FIFO for On, relaxed FIFO with FIFO fallback for Adaptive, and mailbox or immediate with FIFO fallback for Off. Software requests SDL presentation synchronization for On and Adaptive (Adaptive falls back to On; availability depends on SDL's display driver). Software performs all seven filters, intensity masks, color correction and frame blending on the CPU into streaming SDL textures. Its menus, logo and save thumbnails use Dear ImGui's SDLRenderer3 backend. Vulkan and Software use one window; OpenGL supports ImGui platform windows.
 
 The Vulkan pipeline uses the same original fragment shader logic as OpenGL. Regenerate its embedded SPIR-V after shader edits:

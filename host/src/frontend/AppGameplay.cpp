@@ -355,9 +355,7 @@ void App::UploadPicture() {
             quit_ = true;
             return;
         }
-    } else if (using_software_) {
-        software_previous_ = has_prev_ ? uploaded_picture_ : picture_;
-    } else {
+    } else if (!using_software_) {
         const GLsizei width = static_cast<GLsizei>(texture_width_);
         const GLsizei height = static_cast<GLsizei>(texture_height_);
         glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
@@ -369,6 +367,7 @@ void App::UploadPicture() {
         else glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, picture_.data());
         glBindTexture(GL_TEXTURE_2D, 0);
     }
+    previous_picture_.swap(uploaded_picture_);
     uploaded_picture_ = picture_;
     new_shape_ = false;
 }
@@ -498,7 +497,7 @@ void App::Render(bool new_picture) {
             q.dst.x = int(q.dst.x * io.DisplayFramebufferScale.x); q.dst.y = int(q.dst.y * io.DisplayFramebufferScale.y);
             q.dst.w = int(q.dst.w * io.DisplayFramebufferScale.x); q.dst.h = int(q.dst.h * io.DisplayFramebufferScale.y);
         }
-        if (filter_count_ && !software_.Draw(picture_, software_previous_, texture_width_, texture_height_, has_prev_, quads, filter_count_, FilterParams())) {
+        if (filter_count_ && !software_.Draw(picture_, previous_picture_, texture_width_, texture_height_, has_prev_, quads, filter_count_, FilterParams())) {
             ShowError(std::string("Software video: ") + SDL_GetError()); quit_ = true;
         }
         ImGui_ImplSDLRenderer3_RenderDrawData(ImGui::GetDrawData(), renderer);
@@ -649,7 +648,6 @@ int App::Screens(std::array<SDL_Rect, 2>& src, std::array<SDL_Rect, 2>& dst) {
     SDL_GetWindowSize(window_, &width, &height);
     const int top = fullscreen_ ? 0 : menu_height_; // in fullscreen the menu opens over the picture
     const int area_height = std::max(1, height - top - StatusBarHeight());
-    const bool ds = ShowingDs();
     const auto [content_width, content_height] = ContentSize();
     float scale = std::min(static_cast<float>(width) / static_cast<float>(content_width),
         static_cast<float>(area_height) / static_cast<float>(content_height));
@@ -660,7 +658,16 @@ int App::Screens(std::array<SDL_Rect, 2>& src, std::array<SDL_Rect, 2>& dst) {
     const int shown_height = static_cast<int>(static_cast<float>(content_height) * scale);
     const int x = (width - shown_width) / 2;
     const int y = top + (area_height - shown_height) / 2;
-    if (!ds) {
+    return ScreensAtScale(src, dst, x, y, scale);
+}
+
+
+int App::ScreensAtScale(std::array<SDL_Rect, 2>& src, std::array<SDL_Rect, 2>& dst,
+                        int x, int y, float scale) const {
+    const auto [content_width, content_height] = ContentSize();
+    const int shown_width = static_cast<int>(content_width * scale);
+    const int shown_height = static_cast<int>(content_height * scale);
+    if (!ShowingDs()) {
         src[0] = {0, 0, static_cast<int>(texture_width_), static_cast<int>(texture_height_)};
         dst[0] = {x, y, shown_width, shown_height};
         return 1;
@@ -738,16 +745,29 @@ void App::SaveScreenshot() {
     if (!session_ || !have_frame_) {
         return;
     }
-    runtime::OutputBundle output{};
-    session_->kernel().PollOutputs(output);
-    if (!output.video.has_value() || output.video->pixels == nullptr) {
-        return;
+    const int scale = Scale();
+    const auto [content_width, content_height] = ContentSize();
+    const int width = content_width * scale, height = content_height * scale;
+    std::vector<uint32_t> pixels(size_t(width) * height, 0xFF000000u);
+    std::array<SDL_Rect, 2> src{}, dst{};
+    const int count = ScreensAtScale(src, dst, 0, 0, static_cast<float>(scale));
+    const int rotation = ShowingDs() ? Rotation() : 0;
+    const auto params = FilterParams();
+    const bool pending_upload = params.lcd_ghosting && picture_ != uploaded_picture_;
+    const auto& previous = pending_upload ? uploaded_picture_ : previous_picture_;
+    const bool blend = !new_shape_ && (pending_upload || has_prev_);
+    for (int i = 0; i < count; ++i) {
+        const auto& rect = dst[i];
+        if (!VideoSoftware::PaintScreen(picture_, previous, texture_width_, texture_height_, blend,
+                                       {src[i], rect, rotation}, params,
+                                       pixels.data() + size_t(rect.y) * width + rect.x, width)) {
+            ShowError(std::string("Screenshot failed: ") + SDL_GetError());
+            return;
+        }
     }
-    const runtime::VideoFrame& frame = *output.video;
     const std::string stamp = LocalTime(static_cast<int64_t>(std::time(nullptr)), "%Y%m%d-%H%M%S");
     const std::filesystem::path path = NewOutputFile("screenshots", GameName() + "-" + stamp, ".bmp");
-    SDL_Surface* source = SDL_CreateSurfaceFrom(static_cast<int>(frame.width), static_cast<int>(frame.height),
-        SDL_PIXELFORMAT_ABGR8888, const_cast<uint32_t*>(frame.pixels), static_cast<int>(frame.width * 4u));
+    SDL_Surface* source = SDL_CreateSurfaceFrom(width, height, SDL_PIXELFORMAT_ABGR8888, pixels.data(), width * 4);
     SDL_Surface* rgb = source ? SDL_ConvertSurface(source, SDL_PIXELFORMAT_RGB24) : nullptr;
     const bool saved = rgb && SDL_SaveBMP(rgb, path.u8string().c_str());
     SDL_DestroySurface(rgb);

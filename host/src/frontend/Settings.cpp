@@ -206,6 +206,20 @@ std::string CleanProfileName(const std::string& name) {
 }
 
 
+std::vector<std::pair<size_t, size_t>> FindBindingConflicts(const std::vector<BindingAction>& actions) {
+    std::vector<std::pair<size_t, size_t>> conflicts;
+    for (size_t i = 0; i < actions.size(); ++i) {
+        for (size_t j = i + 1; j < actions.size(); ++j) {
+            const auto& a = actions[i];
+            const auto& b = actions[j];
+            if (a.input == b.input && (!a.modifiers || !b.modifiers || a.modifiers == b.modifiers)) {
+                conflicts.emplace_back(i, j);
+            }
+        }
+    }
+    return conflicts;
+}
+
 HotkeyNames DefaultHotkeys() {
     HotkeyNames names;
     std::transform(kHotkeys.begin(), kHotkeys.end(), names.begin(), [](const HotkeyInfo& info) { return info.preset; });

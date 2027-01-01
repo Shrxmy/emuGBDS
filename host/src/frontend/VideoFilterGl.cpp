@@ -151,11 +151,10 @@ void main() {
     vec2 cell = fract(vUv * uTexSize);
 
     if (uFilter == 3) {
-        // LCD Grid: darkens borders between source pixels.
+        // Fade the trailing edge over one output pixel, including at 2x.
         float vis = clamp((min(scale.x, scale.y) - 1.5) * 0.5, 0.0, 1.0) * uStrength;
-        float gx = smoothstep(0.0, 0.22, cell.x) * smoothstep(0.0, 0.22, 1.0 - cell.x);
-        float gy = smoothstep(0.0, 0.22, cell.y) * smoothstep(0.0, 0.22, 1.0 - cell.y);
-        float grid = mix(1.0, 0.35 + 0.65 * gx * gy, vis);
+        vec2 interior = smoothstep(0.5, 1.5, (1.0 - cell) * scale);
+        float grid = mix(1.0, 0.35 + 0.65 * interior.x * interior.y, vis);
         color *= grid;
     } else if (uFilter == 4) {
         // Subpixel LCD (RGB triad + subtle row gap).

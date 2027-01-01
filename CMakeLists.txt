@@ -1,7 +1,8 @@
 cmake_minimum_required(VERSION 3.20)
 
 # The one place the version lives: shown by --version, the window title, and Help > About.
-project(emuGBDS VERSION 0.8.0 LANGUAGES C CXX)
+project(emuGBDS VERSION 0.9.0 LANGUAGES C CXX)
+include(cmake/TrimSourcePaths.cmake)
 set(EMUGBDS_PRERELEASE "" CACHE STRING "beta.1 makes 0.7.0-beta.1; empty: a stable release")
 set(EMUGBDS_FULL_VERSION "${PROJECT_VERSION}")
 if(EMUGBDS_PRERELEASE)
@@ -228,12 +229,18 @@ elseif(MSVC AND EMUGBDS_PGO STREQUAL "use")
     target_link_options(emugbds PRIVATE /LTCG "/USEPROFILE:PGD=${EMUGBDS_PGD}")
 endif()
 if(WIN32)
-    target_sources(emugbds PRIVATE host/src/app.rc) # application icon
+    configure_file(host/src/app.rc.in app.rc @ONLY)
+    target_sources(emugbds PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/app.rc")
 endif()
 if(MSVC)
     # Besides the linker's defaults (ASLR, DEP): return addresses are checked on CPUs that can, and the DLLs the program
     # is linked to come from its own folder or System32, never from the current one.
     target_link_options(emugbds PRIVATE /guard:cf /CETCOMPAT /DEPENDENTLOADFLAG:0xA00)
+    include(CheckLinkerFlag)
+    check_linker_flag(CXX "/PDBALTPATH:emugbds.pdb" EMUGBDS_HAS_PDBALTPATH)
+    if(EMUGBDS_HAS_PDBALTPATH)
+        target_link_options(emugbds PRIVATE "$<$<CONFIG:Release>:/PDBALTPATH:emugbds.pdb>")
+    endif()
 endif()
 find_path(EMUGBDS_VULKAN_INCLUDE vulkan/vulkan.h HINTS "$ENV{VULKAN_SDK}/Include")
 if(NOT EMUGBDS_VULKAN_INCLUDE)
@@ -341,7 +348,7 @@ if(BUILD_TESTING)
             target_compile_definitions(emugbds_ui_tests PRIVATE EMUGBDS_HAS_VULKAN=1 IMGUI_IMPL_VULKAN_NO_PROTOTYPES)
         endif()
         if(WIN32)
-            target_sources(emugbds_ui_tests PRIVATE host/src/app.rc) # the start page shows the icon
+            target_sources(emugbds_ui_tests PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/app.rc") # the start page shows the icon
             target_link_libraries(emugbds_ui_tests PRIVATE dwmapi opengl32 ole32 shell32)
         endif()
     endif()
