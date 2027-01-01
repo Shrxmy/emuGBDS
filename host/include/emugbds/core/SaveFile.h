@@ -74,7 +74,7 @@ private:
 };
 
 // Tells emulator windows apart when they open the same save: only one can hold the lock on a path
-// at a time. The OS releases it if the program dies; on other systems it always succeeds.
+// at a time. The OS releases it if the program dies.
 class FileLock {
 public:
     FileLock() = default;
@@ -85,7 +85,12 @@ public:
     void Release() noexcept;
 
 private:
+#ifdef _WIN32
     void* handle_ = nullptr;
+#else
+    int file_ = -1;
+    std::filesystem::path path_;
+#endif
 };
 
 // Whether two games keep their in-game save in the same file: Game.nds and Game.gba both have Game.sav.

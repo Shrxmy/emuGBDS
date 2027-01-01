@@ -58,9 +58,7 @@ void TestSaveOwnership(TestContext& t) {
     emugbds::core::FileLock first;
     emugbds::core::FileLock second;
     t.Expect(first.Acquire(lock), "the first window gets the save");
-#ifdef _WIN32
     t.Expect(!second.Acquire(lock), "the second window does not");
-#endif
     first.Release();
     t.Expect(second.Acquire(lock), "it does once the first lets go");
     second.Release();
@@ -154,7 +152,6 @@ void TestSessionLocks(TestContext& t) {
     t.Expect(first && !first->config().save_in_memory && first->locks().Holds(dir / "." / "game.sav"), "the first session has the save, by any name");
     std::unique_ptr<Session> second = Session::Start(config, error);
     t.Expect(second != nullptr, "a second one still plays");
-#ifdef _WIN32
     t.Expect(second->config().save_in_memory && second->battery().path().empty(), "but keeps its save in memory");
     emugbds::core::SaveLocks other;
     {
@@ -167,7 +164,6 @@ void TestSessionLocks(TestContext& t) {
     first.reset();
     t.Expect(other.Claim(dir / "game.sav", {}), "it is free when the last session ends");
     other = {};
-#endif
     second.reset();
     t.Expect(ReadBytes(dir / "game.sav") == std::vector<uint8_t>(0x8000u, 0x11u), "and the save is as it was");
 

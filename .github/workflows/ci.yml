@@ -34,3 +34,60 @@ jobs:
       - name: Verify minimal ZIP
         working-directory: build
         run: cpack -G ZIP -C Release
+
+  # Source builds only: releases are for Windows.
+  unix:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    # Nobody has built on a Mac yet. Remove this once the job is green there.
+    continue-on-error: ${{ matrix.os == 'macos-latest' }}
+    env:
+      SDL_AUDIO_DRIVER: dummy
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Install packages
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends xvfb xauth libx11-dev libxext-dev libxrandr-dev libxcursor-dev \
+            libxfixes-dev libxi-dev libxss-dev libxtst-dev libgl-dev libegl-dev libgl1-mesa-dri libvulkan-dev mesa-vulkan-drivers
+
+      - name: Build and test without a window
+        run: |
+          cmake -S . -B build/headless -DCMAKE_BUILD_TYPE=Debug -DCMAKE_DISABLE_FIND_PACKAGE_SDL3=ON
+          cmake --build build/headless -j 4
+          ctest --test-dir build/headless --output-on-failure -j 4
+
+      - name: Build static SDL3
+        shell: pwsh
+        run: |
+          Import-Module ./tools/release.psm1
+          $Archive = "$env:RUNNER_TEMP/SDL3.zip"
+          Invoke-WebRequest -Uri "https://github.com/libsdl-org/SDL/releases/download/release-$SdlVersion/SDL3-$SdlVersion.zip" -OutFile $Archive
+          if ((Get-FileHash -Algorithm SHA256 -LiteralPath $Archive).Hash -ne $SdlSourceHash) { throw "Unexpected SDL3 source archive checksum" }
+          Expand-Archive -LiteralPath $Archive -DestinationPath build/sdl3-src
+          cmake -S "build/sdl3-src/SDL3-$SdlVersion" -B build/sdl3-build -DCMAKE_BUILD_TYPE=Release -DSDL_SHARED=OFF -DSDL_STATIC=ON -DSDL_TEST_LIBRARY=OFF -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF -DSDL_WAYLAND=OFF "-DCMAKE_INSTALL_PREFIX=$PWD/build/sdl3"
+          if ($LASTEXITCODE -ne 0) { throw "SDL3 configure failed" }
+          cmake --build build/sdl3-build -j 4 --target install
+          if ($LASTEXITCODE -ne 0) { throw "SDL3 build failed" }
+
+      - name: Build
+        run: |
+          cmake -S . -B build/unix -DCMAKE_BUILD_TYPE=Release "-DCMAKE_PREFIX_PATH=$PWD/build/sdl3"
+          cmake --build build/unix -j 4
+
+      - name: Run tests with the Software renderer
+        env:
+          SDL_VIDEODRIVER: dummy
+        run: ctest --test-dir build/unix --output-on-failure
+
+      - name: Run the window tests with OpenGL and Vulkan
+        if: runner.os == 'Linux'
+        run: xvfb-run -a -s "-screen 0 1920x1440x24" ctest --test-dir build/unix --output-on-failure -R ui_workflows

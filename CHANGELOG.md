@@ -9,6 +9,11 @@ Windows and frontend
 - Controls warns when keyboard keys or gamepad buttons are shared by multiple actions, including Select and the Backspace rewind shortcut. Rebinding preserves other assignments.
 - The active renderer text wraps in Video settings.
 
+Linux and macOS (source builds only, no downloads)
+- The emulator, its window and its tests now build on **Linux** and run there, see [docs/WORKFLOW.md](docs/WORKFLOW.md). Saves are locked
+  against a second window as on Windows. Multiplayer, the system file dialog and the performance monitor's numbers are still Windows only.
+- macOS has a build in the automatic checks, but nobody has played on it yet.
+
 Cheats
 - GB and GBC accept six- and nine-digit **Game Genie** codes. Compare codes check the original ROM byte in the selected bank. Turning
   a code off restores regular ROM reads on the next frame.

@@ -43,7 +43,12 @@ bool Backup::Load(const std::filesystem::path& path, std::string& error) {
     if (!exists) {
         return true; // New save: blank chip, type found on first write.
     }
-    if (std::filesystem::file_size(path, exists_error) > core::kMaxSaveSize && !exists_error) { // not worth reading
+    const uintmax_t file_size = std::filesystem::file_size(path, exists_error);
+    if (exists_error) { // a folder, which Linux would open like a file
+        error = "Failed to open save file: " + path.u8string();
+        return false;
+    }
+    if (file_size > core::kMaxSaveSize) { // not worth reading
         error = "Save file size is not a power of two up to 8 MiB: " + path.u8string();
         return false;
     }

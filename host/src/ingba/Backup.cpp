@@ -76,7 +76,12 @@ bool Backup::Load(BackupType type, const std::filesystem::path& path, std::strin
     if (!exists) {
         return true;
     }
-    if (std::filesystem::file_size(path, exists_error) > core::kMaxSaveSize && !exists_error) { // not worth reading
+    const uintmax_t file_size = std::filesystem::file_size(path, exists_error);
+    if (exists_error) { // a folder, which Linux would open like a file
+        error = "Failed to open save file: " + path.u8string();
+        return false;
+    }
+    if (file_size > core::kMaxSaveSize) { // not worth reading
         error = "Save file is larger than this game's save chip: " + path.u8string();
         return false;
     }

@@ -115,6 +115,8 @@ void Write(const fs::path& path, const std::vector<uint8_t>& bytes) {
 class Ui {
 public:
     Ui() : app(Options(), session) {
+        // X11 resizes later, and the checks read the size at once. Here, because SDL_Quit forgets hints.
+        SDL_SetHint(SDL_HINT_VIDEO_SYNC_WINDOW_OPERATIONS, "1");
         std::string error;
         ready = app.InitSdl(error);
         if (!ready) {
@@ -732,7 +734,9 @@ void VulkanWorkflow(const fs::path& gba) {
             Expect(!ui.app.gpu_name_.empty() && ui.app.gl_context_ == nullptr, "Vulkan identifies its GPU without an OpenGL context");
             const auto discrete = std::find_if(ui.app.gpu_devices_.begin(), ui.app.gpu_devices_.end(), [](const auto& gpu) { return gpu.type == "Discrete"; });
             if (discrete != ui.app.gpu_devices_.end()) Expect(ui.app.gpu_name_ == discrete->name, "a missing GPU preference falls back to Auto and prefers the dedicated GPU");
+#ifdef _WIN32 // the logo comes from app.rc
             Expect(ui.app.logo_ != 0, "Vulkan uploads the application logo");
+#endif
             BannerIcon(ui, gba.parent_path());
             ui.Drop(gba);
             ui.app.settings_.lcd_ghosting = true;
@@ -801,7 +805,10 @@ void SoftwareWorkflow(const fs::path& gba) {
             SDL_ShowWindow(app.window_);
             BannerIcon(ui, gba.parent_path());
             ui.Drop(gba);
-            Expect(app.have_frame_ && app.logo_, "Software uploads real game frames and the application logo");
+            Expect(app.have_frame_, "Software uploads real game frames");
+#ifdef _WIN32 // the logo comes from app.rc
+            Expect(app.logo_, "and the application logo");
+#endif
             for (int filter = 0; filter < 7; ++filter) {
                 app.settings_.video_filter = static_cast<VideoFilter>(filter);
                 app.settings_.lcd_ghosting = true;
@@ -1068,11 +1075,13 @@ void PerformanceMonitor(const fs::path& gba) {
     Expect(ui.Find("CPU / IO", "Performance monitor") != nullptr && app.monitor_.working_set().empty(), "the monitor starts closed, and closed it measures nothing");
     const auto files = AllFiles();
     ui.Click("CPU / IO", "Performance monitor");
+#ifdef _WIN32 // ReadProcessUsage has no numbers elsewhere
     Expect(app.monitor_.working_set().size() == 1u && !app.monitor_.cpu_share(), "opening it takes one reading");
+#endif
     ui.Frames(135);
+#ifdef _WIN32
     const size_t readings = app.monitor_.working_set().size();
     Expect(readings >= 2u && readings <= 20u, "then about one a second, not one a frame: " + std::to_string(readings));
-#ifdef _WIN32
     PROCESS_MEMORY_COUNTERS_EX memory{};
     GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&memory), sizeof(memory));
     const ProcessUsage usage = app.monitor_.usage();
@@ -1920,10 +1929,8 @@ void Vault(const fs::path& gba) {
         Expect(elsewhere.Acquire(save.parent_path() / "vault.sav.lock"), "the lock is free");
         ui.Click("Save backups", "Restore...###restore1");
         ui.Click("Restore save?", "Restore");
-#ifdef _WIN32
         Expect(Bytes(save)[0] == 0x33u && ui.app.error_.find("Another emuGBDS window") != std::string::npos, "a save in use elsewhere is left alone");
         ui.Click("Error", "OK");
-#endif
     }
     ui.Click("Save backups", "Restore...###restore1");
     fs::remove(old(1)); // after the question was asked
@@ -1999,7 +2006,6 @@ void SafeSwitching(const fs::path& gba, const fs::path& nds) {
     ui.Press(SDL_SCANCODE_ESCAPE);
     Expect(!ui.app.show_settings_ && !ui.app.quit_, "Esc closes the settings");
 
-#ifdef _WIN32
     { // the same game in a second window
         core::FileLock elsewhere;
         ui.app.CloseGame();
@@ -2010,7 +2016,6 @@ void SafeSwitching(const fs::path& gba, const fs::path& nds) {
     }
     ui.app.ResetGame();
     Expect(ui.app.SaveStatus().find("not kept") == std::string::npos && ui.app.notices_.empty(), "restarting it later takes the save over");
-#endif
 
     // Back and forth, as the endurance test does for an hour.
     for (int i = 0; i < 20; ++i) {
@@ -2912,7 +2917,8 @@ void HighDpi(const fs::path& gba) {
     g_scale = 2.0f;
     {
         Ui ui;
-        Expect(ImGui::GetFontSize() == 34.0f && ui.app.menu_height_ > 40, "text and bars are twice the size at 200%");
+        const bool segoe = ImGui::GetIO().FontDefault != nullptr; // without Windows' font the built-in one is used
+        Expect(ImGui::GetFontSize() == (segoe ? 34.0f : 26.0f) && ui.app.menu_height_ > 40, "text and bars are twice the size at 200%");
         ui.Shot("dpi200-start");
         ui.Drop(gba);
         Expect(ui.WindowSize().first == 240 * 6, "a 3x window has 6x the pixels");
@@ -2924,7 +2930,7 @@ void HighDpi(const fs::path& gba) {
         ui.app.options_.ui_scale = 1.5f; // moved to another screen
         ui.app.CheckLook();
         ui.Frames(2);
-        Expect(ImGui::GetFontSize() == 26.0f || ImGui::GetFontSize() == 25.0f, "moving to another screen changes the text size at once");
+        Expect(segoe ? ImGui::GetFontSize() == 26.0f || ImGui::GetFontSize() == 25.0f : ImGui::GetFontSize() == 20.0f, "moving to another screen changes the text size at once");
         ui.Shot("dpi150-settings");
     }
     g_scale = 1.0f;

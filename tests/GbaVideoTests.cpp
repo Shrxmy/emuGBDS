@@ -482,7 +482,7 @@ void TestIngbaRegistersChangePerScanline(TestContext& t) {
                 {kNow, 0x05000204u, 0x03E0u}, {kNow, 0x05000206u, 0x7FFFu}, {kNow, 0x05000208u, 0x7C00u}, {kNow, 0x06010000u, 0x4321u},
                 {kNow, 0x06010002u, 0x4321u}};
             for (uint32_t i = 0u; i < 128u; ++i) { // attribute 0 of the rest: off
-                setup.push_back({kNow, 0x07000000u + i * 8u, i < 2u ? 0x1050u : 0x0200u});
+                setup.push_back({kNow, 0x07000000u + i * 8u, static_cast<uint16_t>(i < 2u ? 0x1050u : 0x0200u)});
             }
             setup.insert(setup.end(), {{kNow, 0x07000002u, 0u}, {kNow, 0x07000004u, 0x0400u}, {kNow, 0x0700000Au, 8u}, {kNow, 0x0700000Cu, static_cast<uint16_t>(priority << 10u)}});
             const auto p = RenderTimedStores(t, "sprite-mosaic", setup, {{200u, 0x04000002u, 0u}});
@@ -494,7 +494,7 @@ void TestIngbaRegistersChangePerScanline(TestContext& t) {
     }
     for (const uint32_t blank : {0u, 0x0080u}) { // off or forced blank until line 80: shown from the third line start on
         const auto p = RenderTimedStores(t, "enable-latch", SolidBg0(0x0100u, 0x001Fu, 0x03E0u),
-            {{40u, 0x04000000u, blank != 0u ? 0x0180u : 0u}, {80u, 0x04000000u, 0x0100u}});
+            {{40u, 0x04000000u, static_cast<uint16_t>(blank != 0u ? 0x0180u : 0u)}, {80u, 0x04000000u, 0x0100u}});
         t.Expect(at(p, 5u, 82u) == (blank != 0u ? kWhite : kRed) && at(p, 5u, 83u) == kGreen,
             "ingba a background and the end of forced blank wait for two lines");
         t.Expect(at(p, 5u, 38u) == kGreen && at(p, 5u, 41u) != kGreen, "ingba turning it off does not wait");

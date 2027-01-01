@@ -45,7 +45,7 @@ if(SDL3_FOUND)
     endif()
 endif()
 
-if(NOT SDL3_FOUND)
+if(WIN32 AND NOT SDL3_FOUND) # sdl3/lib holds Windows libraries only
     set(EMUGBDS_LOCAL_SDL_DIR "${CMAKE_CURRENT_SOURCE_DIR}/sdl3")
     set(EMUGBDS_LOCAL_SDL3_INCLUDE "${EMUGBDS_LOCAL_SDL_DIR}/include")
     set(EMUGBDS_LOCAL_SDL3_LIB "")
@@ -65,7 +65,7 @@ if(NOT SDL3_FOUND)
         add_library(EMUGBDS_SDL3 INTERFACE IMPORTED)
         target_include_directories(EMUGBDS_SDL3 INTERFACE "${EMUGBDS_LOCAL_SDL3_INCLUDE}")
         target_link_libraries(EMUGBDS_SDL3 INTERFACE "${EMUGBDS_LOCAL_SDL3_LIB}")
-        if(EMUGBDS_SDL3_STATIC AND WIN32)
+        if(EMUGBDS_SDL3_STATIC)
             target_link_libraries(EMUGBDS_SDL3 INTERFACE
                 winmm imm32 version setupapi cfgmgr32 oleaut32 advapi32 gdi32 user32 shell32 ole32 uuid)
         endif()
@@ -212,6 +212,8 @@ add_library(emugbds_core OBJECT
     host/src/cores/InHouseGbaCoreAdapter.cpp
 )
 target_include_directories(emugbds_core PUBLIC host/include)
+find_package(Threads REQUIRED)
+target_link_libraries(emugbds_core PUBLIC Threads::Threads)
 if(WIN32)
     target_compile_definitions(emugbds_core PUBLIC _CRT_SECURE_NO_WARNINGS)
     target_link_libraries(emugbds_core PUBLIC ws2_32) # local wireless between windows
@@ -282,6 +284,9 @@ if(SDL3_FOUND)
     endif()
     if(WIN32)
         target_link_libraries(emugbds PRIVATE dwmapi opengl32 ole32 shell32)
+    else()
+        find_package(OpenGL REQUIRED)
+        target_link_libraries(emugbds PRIVATE OpenGL::GL)
     endif()
     if(WIN32 AND EMUGBDS_SDL3_STATIC)
         # Remove obsolete runtime copies left by a previous dynamic SDL build.
@@ -350,6 +355,8 @@ if(BUILD_TESTING)
         if(WIN32)
             target_sources(emugbds_ui_tests PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/app.rc") # the start page shows the icon
             target_link_libraries(emugbds_ui_tests PRIVATE dwmapi opengl32 ole32 shell32)
+        else()
+            target_link_libraries(emugbds_ui_tests PRIVATE OpenGL::GL)
         endif()
     endif()
 
@@ -423,8 +430,12 @@ if(BUILD_TESTING)
         add_test(NAME compatibility_records COMMAND Python3::Interpreter
             "${CMAKE_CURRENT_SOURCE_DIR}/tools/compatibility.py" --check)
         # Which files use the network, and what the program is linked to (PRIVACY.md).
+        set(EMUGBDS_PRIVACY_EXE "")
+        if(WIN32)
+            set(EMUGBDS_PRIVACY_EXE --exe $<TARGET_FILE:emugbds>) # the script reads Windows programs only
+        endif()
         add_test(NAME privacy_check COMMAND Python3::Interpreter
-            "${CMAKE_CURRENT_SOURCE_DIR}/tools/privacy-check.py" $<$<PLATFORM_ID:Windows>:--exe> $<$<PLATFORM_ID:Windows>:$<TARGET_FILE:emugbds>>)
+            "${CMAKE_CURRENT_SOURCE_DIR}/tools/privacy-check.py" ${EMUGBDS_PRIVACY_EXE})
     endif()
 
     add_test(
@@ -442,7 +453,11 @@ install(FILES host/third_party/imgui/LICENSE.txt DESTINATION licenses RENAME img
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/sdl3/LICENSE.txt")
     install(FILES sdl3/LICENSE.txt DESTINATION licenses RENAME SDL3-LICENSE.txt)
 endif()
-set(CPACK_PACKAGE_FILE_NAME "emuGBDS-${EMUGBDS_FULL_VERSION}-windows-x64")
+if(WIN32)
+    set(CPACK_PACKAGE_FILE_NAME "emuGBDS-${EMUGBDS_FULL_VERSION}-windows-x64")
+else()
+    set(CPACK_PACKAGE_FILE_NAME "emuGBDS-${EMUGBDS_FULL_VERSION}-${CMAKE_SYSTEM_NAME}-${CMAKE_SYSTEM_PROCESSOR}")
+endif()
 set(CPACK_GENERATOR ZIP)
 set(CPACK_INCLUDE_TOPLEVEL_DIRECTORY ON)
 include(CPack)

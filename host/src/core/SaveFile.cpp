@@ -11,6 +11,12 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#else
+#include <cerrno>
+#include <fcntl.h>
+#include <sys/file.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #endif
 
 namespace emugbds::core {
@@ -50,6 +56,8 @@ bool WriteFileReplacing(const std::filesystem::path& path, const std::vector<uin
     std::filesystem::path temporary = path;
 #ifdef _WIN32
     temporary += "." + std::to_string(GetCurrentProcessId()); // two windows may write the settings at once
+#else
+    temporary += "." + std::to_string(::getpid());
 #endif
     temporary += ".tmp";
     std::string why;
@@ -181,10 +189,30 @@ bool FileLock::Acquire(const std::filesystem::path& path) noexcept {
         return GetLastError() != ERROR_SHARING_VIOLATION; // e.g. a read-only folder: nobody else has it either
     }
     handle_ = file;
-#else
-    static_cast<void>(path);
-#endif
     return true;
+#else
+    for (int tries = 0; tries < 16; ++tries) {
+        const int file = ::open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0666);
+        if (file < 0) {
+            return true; // e.g. a read-only folder, as above
+        }
+        if (::flock(file, LOCK_EX | LOCK_NB) != 0) {
+            const bool taken = errno == EWOULDBLOCK;
+            ::close(file);
+            return !taken;
+        }
+        struct stat locked{};
+        struct stat named{};
+        if (::fstat(file, &locked) == 0 && ::stat(path.c_str(), &named) == 0 &&
+            locked.st_dev == named.st_dev && locked.st_ino == named.st_ino) {
+            file_ = file;
+            path_ = path;
+            return true;
+        }
+        ::close(file); // the last holder deleted it between our open and our lock: take the new one
+    }
+    return false; // never sure it is ours, so the save is left alone
+#endif
 }
 
 
@@ -193,6 +221,12 @@ void FileLock::Release() noexcept {
     if (handle_ != nullptr) {
         CloseHandle(static_cast<HANDLE>(handle_));
         handle_ = nullptr;
+    }
+#else
+    if (file_ >= 0) {
+        ::unlink(path_.c_str()); // while it is still locked, so it can only be our own
+        ::close(file_);
+        file_ = -1;
     }
 #endif
 }

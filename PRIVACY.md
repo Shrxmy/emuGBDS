@@ -3,7 +3,7 @@
 emuGBDS runs on your PC. It has no accounts, no ads and no telemetry, and it installs no background service. Nobody
 gets usage statistics, crash reports or a list of your games.
 
-This page describes version 0.9.0 (in development).
+This page describes version 0.9.0.
 
 ## It does not go online
 

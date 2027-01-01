@@ -25,6 +25,20 @@ ctest --test-dir .\build -C Release --output-on-failure -j 8
 
 3. Run a focused emulator command for manual verification.
 
+## Linux and macOS
+
+For development only: releases are made for Windows. CMake finds an installed SDL3 (3.4 or later is what gets tested); without one it
+builds the command line and the unit tests, but no window.
+
+```bash
+cmake -S . -B build/linux -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH=<where SDL3 is installed>
+cmake --build build/linux -j
+xvfb-run -a -s "-screen 0 1920x1440x24" ctest --test-dir build/linux --output-on-failure
+```
+
+Without a screen, `SDL_VIDEODRIVER=dummy ctest ...` runs the same checks with the Software renderer only.
+[ci.yml](../.github/workflows/ci.yml) has the packages to install and how SDL3 is built.
+
 ## Checks Before a Release
 
 All of them work on temporary copies; `roms/` and `bios/` are only read.
