@@ -2,33 +2,56 @@
 
 namespace emugbds::frontend {
 
+std::optional<uint64_t> App::ActiveCheatTitle() const {
+    if (session_ && session_->kernel().active_mode() == core::EmuMode::DS) {
+        return session_->ds().core().active_nand_title_id();
+    }
+    return std::nullopt;
+}
+
 std::filesystem::path App::CheatFilePath() const {
+    if (cheat_title_) return OutputFile("cheats", core::CheatEngine::DsiTitleFileName(*cheat_title_));
     return OutputFile("cheats", GameName() + ".cht");
 }
 
 void App::LoadCheats() {
     cheats_.clear();
+    cheat_title_ = ActiveCheatTitle();
     if (!session_) return;
     std::string error;
     if (!core::CheatEngine::LoadFile(CheatFilePath(), cheats_, error)) {
         std::cerr << "[cheats] " << error << "\n";
     }
+    UpdateGbRomPatches();
+}
+
+void App::SyncCheatTitle() {
+    if (ActiveCheatTitle() != cheat_title_) LoadCheats();
 }
 
 void App::SaveCheats() {
     if (!session_) return;
+    UpdateGbRomPatches();
     std::string error;
     if (!core::CheatEngine::SaveFile(CheatFilePath(), cheats_, error)) {
         ShowError(error);
     }
 }
 
+void App::UpdateGbRomPatches() {
+    if (session_->kernel().active_mode() == core::EmuMode::GB) {
+        session_->gb().core().SetRomPatches(core::CheatEngine::GbRomPatches(cheats_));
+    }
+}
+
 void App::ApplyCheats() {
-    if (!session_ || cheats_.empty()) return;
+    if (!session_) return;
+    SyncCheatTitle();
+    if (cheats_.empty()) return;
     const core::EmuMode mode = session_->kernel().active_mode();
     core::CheatMemory mem{};
     if (mode == core::EmuMode::GB) {
-        auto& bus = const_cast<ingb::MemoryBus&>(session_->gb().core().bus());
+        auto& bus = session_->gb().core().bus();
         mem.read8 = [&](uint32_t a) { return a <= 0xFFFFu ? bus.Read8(static_cast<uint16_t>(a)) : uint8_t{0u}; };
         mem.read16 = [&](uint32_t a) { return static_cast<uint16_t>(mem.read8(a) | (uint16_t(mem.read8(a + 1u)) << 8u)); };
         mem.read32 = [&](uint32_t a) { return uint32_t(mem.read16(a)) | (uint32_t(mem.read16(a + 2u)) << 16u); };
@@ -75,13 +98,16 @@ void App::DrawCheatsWindow() {
         show_cheats_ = false;
         return;
     }
+    SyncCheatTitle();
     if (BeginDialog("Cheats", &show_cheats_, ImVec2(560.0f, 490.0f))) {
         const core::EmuMode mode = session_->kernel().active_mode();
         const char* hint = mode == core::EmuMode::DS
             ? "Action Replay DS format (XXXXXXXX YYYYYYYY per line)."
             : mode == core::EmuMode::GBA
-            ? "GBA CodeBreaker / raw RAM format (AAAAAAAA VVVV or AAAAAAAA VVVVVVVV)."
-            : "Game Boy GameShark (01XXYYYY / 91XXYYYY) or raw RAM (AAAA:VV) format.";
+            ? "CodeBreaker (XXXXXXXX YYYY), Action Replay / GameShark v3 (XXXXXXXX YYYYYYYY), "
+              "or raw RAM (02xxxxxx / 03xxxxxx). Put AR3 on the first line to force encrypted v3, "
+              "or AR3RAW for decrypted v3."
+            : "Game Genie (XXX-XXX / XXX-XXX-XXX), GameShark (01XXYYYY / 91XXYYYY), or raw RAM (AAAA:VV).";
         ImGui::PushTextWrapPos(0.0f);
         ImGui::TextDisabled("%s", hint);
         ImGui::PopTextWrapPos();

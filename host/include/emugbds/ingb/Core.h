@@ -18,6 +18,8 @@ public:
     // A DMG game made for the Super Game Boy starts on one; takes effect on Reset.
     void SetSgb(bool enabled) noexcept { sgb_enabled_ = enabled; }
     void SetLink(SerialLink* link) { bus_.serial().set_link(link); }
+    void SetRomPatches(std::vector<RomPatch> patches) { bus_.SetRomPatches(std::move(patches)); }
+    void ClearRomPatches() noexcept { bus_.ClearRomPatches(); }
     void Reset();
     bool RunFrame(std::string& error);
     const std::vector<int16_t>& samples() const noexcept { return bus_.apu().samples(); }

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <filesystem>
 #include <optional>
 #include <string>
@@ -10,6 +11,13 @@ enum class EmuMode {
     DS,
     GBA,
     GB,
+};
+
+struct GbRomPatch {
+    uint16_t address;
+    uint8_t value;
+    uint8_t compare;
+    bool has_compare;
 };
 
 enum class ModeHint {

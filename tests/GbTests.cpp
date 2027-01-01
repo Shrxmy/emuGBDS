@@ -1,6 +1,7 @@
 #include "TestSupport.h"
 #include "emugbds/ingb/Core.h"
 #include "emugbds/core/ConsoleClock.h"
+#include "emugbds/core/CheatEngine.h"
 #include "emugbds/cores/InHouseGbCoreAdapter.h"
 #include <atomic>
 #include <chrono>
@@ -670,12 +671,42 @@ void StatesBeforeSgb(TestContext& t) {
     t.Expect(gb.bus().sgb() && gb.LoadState(old, error) && !gb.bus().sgb() && gb.SaveState() == now, "a version 19 state goes on on a plain Game Boy: " + error);
     gb.Reset(); t.Expect(gb.bus().sgb(), "and a reset starts the Super Game Boy");
 }
+
+void GameGenie(TestContext& t) {
+    auto rom = Rom(1, 1);
+    rom[0x143] = 0x80;
+    rom[0x0123] = 0x56;
+    rom[0x4A17] = 0xC8;
+    rom[0x8A17] = 0xC9;
+    rom[0x4000] = 1u;
+    rom[0x8000] = 2u;
+    ingb::Core gb;
+    std::string error;
+    t.Expect(gb.LoadRom(rom, error), "load synthetic GBC ROM with three distinct banks");
+    auto& bus = gb.bus();
+    std::vector<core::CheatEntry> cheats = {{"Always patch", "A5123F\n990-00B", true},
+                                          {"Only the matching bank", "00A-17B-C49", true}};
+    gb.SetRomPatches(core::CheatEngine::GbRomPatches(cheats));
+    t.Expect(bus.CpuRead8(0x0123) == 0xA5u && bus.CpuRead8(0x4000) == 0x99u && bus.CpuRead8(0x4A17) == 0u,
+        "Game Genie patches CPU reads in the fixed and switchable banks");
+    bus.Write8(0x2000, 2);
+    t.Expect(bus.CpuRead8(0x4000) == 0x99u && bus.CpuRead8(0x4A17) == 0xC9u,
+        "six-digit patches follow bank switches and nine-digit patches require the original byte to match");
+    cheats[1].enabled = false;
+    gb.SetRomPatches(core::CheatEngine::GbRomPatches(cheats));
+    bus.Write8(0x2000, 1);
+    t.Expect(bus.Read8(0x4A17) == 0xC8u && bus.Read8(0x0123) == 0xA5u,
+        "disabling a code immediately restores that byte and keeps other patches");
+    gb.ClearRomPatches();
+    t.Expect(bus.Read8(0x0123) == 0x56u && bus.Read8(0x4000) == 1u &&
+        bus.cartridge().Read8(0x4A17) == 0xC8u, "clearing the table restores reads without changing the ROM");
+}
 }
 std::vector<NamedTest> GbTests() {
     return {{"GB PPU timing and STAT", Timing}, {"GB backgrounds", Background}, {"GB window counter", Window},
         {"GB objects", Objects}, {"GB cartridge mappers", Mappers}, {"GB RTC and persistence", Rtc}, {"GB core boot and state", CoreBoot},
         {"CGB banks and DMA", CgbBanksAndDma}, {"CGB speed and state", CgbSpeed}, {"CGB palette and pixels", CgbPixels}, {"GB audio", GbAudio},
-        {"GB link cable", LinkCable},
+        {"GB link cable", LinkCable}, {"GB/GBC Game Genie ROM patches", GameGenie},
 #ifdef _WIN32
         {"GB link cable between windows", LinkCableWindows},
 #endif

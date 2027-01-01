@@ -766,6 +766,14 @@ const std::string& Core::nand_title_path() const noexcept {
     return nand_title_boot_ ? nand_title_boot_->path : empty;
 }
 
+std::optional<uint64_t> Core::active_nand_title_id() const noexcept {
+    if (!running_ || !nand_title_boot_) return std::nullopt;
+    const uint64_t id = nand_title_boot_->id;
+    // All regional Launcher titles share 00030017-484E41xx.
+    if (id == 0u || (id >> 8u) == 0x00030017484E41ull) return std::nullopt;
+    return id;
+}
+
 bool Core::LoadNandTitle(const std::string& path, std::string& error) {
     if (bus_.model() != ConsoleModel::Dsi || !bus_.dsi_nand() || !bus_.dsi_nand()->sector_count()) {
         error = "TWL title direct boot requires DSi mode and a loaded NAND"; return false;
@@ -788,6 +796,7 @@ bool Core::DirectBootTwlTitle(std::string& error) {
     core::RomImage image(std::move(bytes));
     if (!DirectBootBinary(image, header, true, error)) return false;
     nand_title_boot_->hash = image.Hash();
+    nand_title_boot_->id = header.title_id;
     const auto put = [&](uint32_t dest, const uint8_t* source, size_t size) {
         for (size_t i = 0; i < size; ++i) bus_.arm7().Write8(dest + static_cast<uint32_t>(i), source[i]);
     };

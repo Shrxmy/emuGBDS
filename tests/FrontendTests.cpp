@@ -988,6 +988,45 @@ void TestRewindAndCheats(TestContext& t) {
     core::CheatEngine::Apply(core::EmuMode::GBA, {{"Cond", "D0000010 0005\n82000020 03E7", true}}, gba_mem);
     t.Expect(gba_mem.read16(0x02000020u) == 999u, "GBA conditional 16-bit cheat applies when match holds");
 
+    // Known answers generated from the published AR v3 encryption equations.
+    const std::string ar3 =
+        "6CA22FC4 86FE7743\n" // write 12345678 to 02000040
+        "C7C99C00 099F3A8A\n" // if that 32-bit word matches
+        "6F628B60 D5A3DFE4\n" // slide 16 bits starting at 02000050
+        "3A173D17 4BAEA592";   // AA, AC, AE
+    core::CheatEngine::Apply(core::EmuMode::GBA, {{"Encrypted AR3", ar3, true}}, gba_mem);
+    t.Expect(core::CheatEngine::ParseLineCount(core::EmuMode::GBA, ar3) == 4u &&
+        gba_mem.read32(0x02000040u) == 0x12345678u && gba_mem.read16(0x02000050u) == 0xAAu &&
+        gba_mem.read16(0x02000052u) == 0xACu && gba_mem.read16(0x02000054u) == 0xAEu,
+        "standard-key AR v3 decrypts and executes 32-bit writes, conditions and 16-bit slides");
+
+    const std::string ar3_raw =
+        "AR3RAW\n"
+        "00200060 0000017F\n" // fill two bytes
+        "02200062 00001357\n"
+        "08200060 00000000\n" // false: skip the whole slide, including its payload
+        "00000000 84200068\n"
+        "04200070 01010001\n" // payload would be a RAM write if interpreted as a command
+        "88200060 00000000\n" // false block with an else
+        "04200074 FFFFFFFF\n"
+        "00000000 60000000\n"
+        "04200074 76543210\n"
+        "00000000 40000000";
+    core::CheatEngine::Apply(core::EmuMode::GBA, {{"Decrypted AR3", ar3_raw, true}}, gba_mem);
+    t.Expect(core::CheatEngine::ParseLineCount(core::EmuMode::GBA, ar3_raw) == 10u &&
+        gba_mem.read32(0x02000060u) == 0x13577F7Fu && gba_mem.read32(0x02000068u) == 0u &&
+        gba_mem.read32(0x02000070u) == 0u && gba_mem.read32(0x02000074u) == 0x76543210u,
+        "decrypted v3 fills RAM, skips slide payloads and executes else blocks");
+
+    const std::string collision = "0302B7A2 775983B9";
+    auto iwram = make_mem(0x03020000u);
+    core::CheatEngine::Apply(core::EmuMode::GBA, {{"Literal IWRAM", collision, true}}, iwram);
+    t.Expect(iwram.read32(0x0302B7A0u) == 0x775983B9u, "untagged 03 with an eight-digit value is a raw word write");
+    core::CheatEngine::Apply(core::EmuMode::GBA,
+        {{"Explicit AR3", "AR3\n" + collision, true}, {"Literal EWRAM", "02000084 89ABCDEF", true}}, gba_mem);
+    t.Expect(gba_mem.read32(0x02000080u) == 0xB3u && gba_mem.read32(0x02000084u) == 0x89ABCDEFu,
+        "AR3 resolves the raw-address collision and untagged 02 stays a raw word write");
+
     // DS Action Replay: 32-bit write, 32-bit equal conditional, pointer deref (B), loop (C/D1), E-patch block
     std::fill(ram.begin(), ram.end(), 0u);
     auto ds_mem = make_mem(0x02000000u);
@@ -1020,6 +1059,10 @@ void TestRewindAndCheats(TestContext& t) {
     t.Expect(ram[0xA000u] == 0x11u && ram[0xDFFFu] == 0x22u, "both ends of that range work");
     t.Expect(refused(core::EmuMode::GBA, 0x02000000u, "82006002 A55A garbage") && refused(core::EmuMode::GBA, 0x02000000u, "82006002"),
         "GBA lines with something after the value, or without one, are refused");
+    t.Expect(refused(core::EmuMode::GBA, 0x02000000u, "AR3RAW\n00000000 82200050") &&
+        refused(core::EmuMode::GBA, 0x02000000u, "AR3\n6F628B60 D5A3DFE4\n3A173D17 4BAEA59G") &&
+        refused(core::EmuMode::GBA, 0x02000000u, "AR3RAW\n04A00070 DEADBEEF"),
+        "GBA v3 refuses incomplete slides, malformed payloads and reserved address bits");
     t.Expect(refused(core::EmuMode::DS, 0x02000000u, "02006004"), "an Action Replay line without a value is refused");
     t.Expect(refused(core::EmuMode::DS, 0x02000000u, "E2000300 00000010\nAABBCCDD 11223344") && refused(core::EmuMode::DS, 0x02000000u, "E2000300 FFFFFFFF") &&
         refused(core::EmuMode::DS, 0x02000000u, "E2000300 00000010\nAABBCCDD 11223344\n55667788") &&
@@ -1040,6 +1083,11 @@ void TestRewindAndCheats(TestContext& t) {
     t.Expect(ram[0x6777u] == 0xAAu && ram[0x0016u] == 0xAAu &&
         ram[0x40u] == 0x10u && ram[0x42u] == 0x11u && ram[0x44u] == 0x12u,
         "GBA master codes do not corrupt RAM and 42xxxxxx slide codes execute cleanly");
+    const std::string legacy = "DEADFACE 00000000\n320000A0 0067\n720000A0 AA67\n220000A4 00345678";
+    core::CheatEngine::Apply(core::EmuMode::GBA, {{"CodeBreaker", legacy, true}}, gba_mem);
+    t.Expect(core::CheatEngine::ParseLineCount(core::EmuMode::GBA, legacy) == 4u &&
+        gba_mem.read16(0x020000A0u) == 0xAA67u && gba_mem.read32(0x020000A4u) == 0x00345678u,
+        "CodeBreaker retains seed, byte write, comparison and eight-digit value handling");
 
     // GBC banked WRAM GameShark (9xVVAAAA) switches SVBK around the write and restores it.
     uint8_t svbk = 1u;
@@ -1057,6 +1105,13 @@ void TestRewindAndCheats(TestContext& t) {
     core::CheatEngine::Apply(core::EmuMode::GB, {{"Banked", "920FEDD4", true}}, gbc_mem);
     t.Expect(banked_d4ed[2] == 0x0Fu && banked_d4ed[1] == 0u && svbk == 1u,
         "GBC 9x GameShark writes the requested WRAM bank and restores SVBK");
+    const std::string game_genie = "A51-23F\n00A17BC49\n01A500C0\nC001:22\n00A-17B-CB9\n000-007";
+    t.Expect(core::CheatEngine::ParseLineCount(core::EmuMode::GB, game_genie) == 4u,
+        "GB counts valid Game Genie, GameShark and raw codes and rejects bad checks and addresses");
+    const auto patches = core::CheatEngine::GbRomPatches({{"GB mixed", game_genie, true}});
+    t.Expect(patches.size() == 2u && patches[0].address == 0x0123u && patches[0].value == 0xA5u &&
+        !patches[0].has_compare && patches[1].address == 0x4A17u && patches[1].value == 0u &&
+        patches[1].has_compare && patches[1].compare == 0xC8u, "six-digit and nine-digit Game Genie decoding");
 
     // .cht file persistence
     const auto dir = FreshFolder("cheats-test");
@@ -1067,6 +1122,14 @@ void TestRewindAndCheats(TestContext& t) {
         core::CheatEngine::LoadFile(dir / "game.cht", loaded, error) &&
         loaded.size() == 2u && loaded[0].name == "Widescreen" && loaded[0].enabled && !loaded[1].enabled,
         "cheat files save and load cleanly");
+    const auto dsi_title = dir / core::CheatEngine::DsiTitleFileName(0x0003000441424344ull);
+    const auto dsi_other = dir / core::CheatEngine::DsiTitleFileName(0x00030015484E4245ull);
+    t.Expect(dsi_title.filename() == "DSi-0003000441424344.cht" &&
+        core::CheatEngine::SaveFile(dsi_title, saved, error) &&
+        core::CheatEngine::LoadFile(dsi_other, loaded, error) && loaded.empty() &&
+        core::CheatEngine::LoadFile(dsi_title, loaded, error) && loaded.size() == 2u &&
+        core::CheatEngine::LoadFile(dir / "DSi menu.cht", loaded, error) && loaded.empty(),
+        "switching DSi cheat files clears old cheats, including when the destination file is absent");
     std::filesystem::remove_all(dir);
 }
 

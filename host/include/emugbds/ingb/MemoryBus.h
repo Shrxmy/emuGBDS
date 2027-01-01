@@ -1,5 +1,6 @@
 #pragma once
 
+#include "emugbds/core/Types.h"
 #include "emugbds/ingb/Cartridge.h"
 #include "emugbds/ingb/Timers.h"
 #include "emugbds/ingb/Ppu.h"
@@ -12,6 +13,8 @@
 
 namespace emugbds::ingb {
 
+using RomPatch = core::GbRomPatch;
+
 class MemoryBus {
 public:
     void Reset();
@@ -22,6 +25,8 @@ public:
     Apu& apu() noexcept { return apu_; }
     const Apu& apu() const noexcept { return apu_; }
     bool LoadBootRom(const std::vector<uint8_t>& bytes, std::string& error);
+    void SetRomPatches(std::vector<RomPatch> patches) { rom_patches_ = std::move(patches); }
+    void ClearRomPatches() noexcept { rom_patches_.clear(); }
     uint8_t Read8(uint16_t address) const noexcept;
     void Write8(uint16_t address, uint8_t value);
     uint8_t CpuRead8(uint16_t address);
@@ -71,6 +76,7 @@ private:
     std::array<uint8_t, 127> hram_{};
     std::array<uint8_t, 128> io_{};
     std::vector<uint8_t> boot_rom_;
+    std::vector<RomPatch> rom_patches_;
     std::function<void(uint8_t)> serial_capture_;
     uint64_t m_cycles_ = 0;
     uint16_t dma_index_ = 160, serial_clock_ = 0;

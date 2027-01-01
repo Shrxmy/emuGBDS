@@ -1423,6 +1423,7 @@ void TestNandFat16Title(TestContext& t) {
         t.Expect(got_app == want_app, "direct boot populates ARM7 Device List AppFileName at +3C0h");
         t.Expect(machine->nand_title_path() == expected && machine->arm9().r[15] == 0x02010000 && machine->arm7().r[15] == 0x02020000,
             "NAND executable starts at both header entrypoints");
+        t.Expect(!machine->active_nand_title_id(), "the DSi Home Menu has no per-title cheat ID");
         t.Expect(bus.arm7().Read8(0x02FFD7BC) == id.cid[0] && bus.arm7().Read8(0x02000600) == normal[0x88] &&
             bus.arm7().Read8(0x02FFFD68) == serial[0x88] && bus.arm7().Read16(0x02FFFC40) == 3 &&
             bus.arm7().Read16(0x04004000) == 0x101, "documented CID, HWINFO, NAND boot indicator and BIOS locks");
@@ -1466,12 +1467,14 @@ void TestNandFat16Title(TestContext& t) {
         warm_write(0x70, 1); warm_write(0x11, 1);
         t.Expect(machine->RunFrame(error) && machine->nand_title_path() == "/title/00030004/41424344/content/00000042.app" &&
             machine->RunFrame(error) && machine->arm9().r[0] == 19, "BPTWL reset boots TLNC-selected second NAND executable: " + error);
+        t.Expect(machine->active_nand_title_id() == 0x0003000441424344ull, "warmboot reports the installed NAND title ID");
         t.Expect(bus.arm7().Read32(0x02000300) == 0x434E4C54 && bus.arm7().Read8(0x02FFFDFA) == 0x81 && BptwlRead(bus.arm7(), 0x70) == 1,
             "warmboot retains TLNC and reports warm boot to guest");
         // Invalid autoload data returns to Launcher, rather than selecting the unchecked ID.
         bus.arm7().Write8(0x02000310, 0x55); warm_write(0x11, 1);
         t.Expect(machine->RunFrame(error) && machine->nand_title_path() == expected && machine->RunFrame(error) && machine->arm9().r[0] == 9,
             "bad TLNC CRC falls back to Launcher on BPTWL reset: " + error);
+        t.Expect(!machine->active_nand_title_id(), "returning to the Launcher clears the per-title cheat ID");
 
         // Exercise Milestone 4 BootPolicy + RuntimeKernel + InHouseDsCoreAdapter DSi menu direct boot.
         t.Expect(boot::CheckSystemFile(path, boot::SystemFile::DsiNand).error.empty(),

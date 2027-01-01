@@ -49,6 +49,8 @@ public:
     bool LoadNandTitle(const std::string& path, std::string& error);
     bool BootDsiMenuDirect(std::string& error) { return LoadNandTitle({}, error); }
     const std::string& nand_title_path() const noexcept;
+    // Empty for the Home Menu, Slot-1 games, and sessions without a running NAND title.
+    std::optional<uint64_t> active_nand_title_id() const noexcept;
     bool LoadPrimaryRom(const std::filesystem::path& rom_path, std::string& error);
     bool LoadSlot2Rom(const std::filesystem::path& rom_path, std::string& error);
     bool RunFrame(std::string& error);
@@ -165,7 +167,7 @@ private:
     void UpdateInfraredLink();
 
     // Allocated only when explicitly selecting a NAND title. DS allocates nothing extra.
-    struct NandTitleBoot { std::string path; uint64_t hash = 0; };
+    struct NandTitleBoot { std::string path; uint64_t hash = 0; uint64_t id = 0; };
     std::unique_ptr<NandTitleBoot> nand_title_boot_;
     MemoryBus bus_{};
     std::unique_ptr<UdpWifiLink> wifi_link_; // after bus_: the wifi model points at it

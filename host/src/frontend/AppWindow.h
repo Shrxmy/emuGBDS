@@ -444,6 +444,9 @@ private:
     void DrawSlotPopup();
     std::filesystem::path CheatFilePath() const;
     void LoadCheats();
+    std::optional<uint64_t> ActiveCheatTitle() const;
+    void SyncCheatTitle();
+    void UpdateGbRomPatches();
     void SaveCheats();
     void ApplyCheats();
     void DrawCheatsWindow();
@@ -586,6 +589,7 @@ private:
     uint32_t rewind_frame_tick_ = 0u;
     bool show_cheats_ = false;
     std::vector<core::CheatEntry> cheats_;
+    std::optional<uint64_t> cheat_title_;
     std::array<char, 128> cheat_name_{};
     std::array<char, 4096> cheat_code_{};
     uint64_t executed_frames_ = 0;

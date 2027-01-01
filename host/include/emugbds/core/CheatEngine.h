@@ -2,8 +2,8 @@
 
 // Clean-room cheat code engine supporting:
 //   - Nintendo DS / DSi: Action Replay DS (ARDS) 64-bit code lines (0-E opcodes)
-//   - Game Boy Advance:  Raw / CodeBreaker / unencrypted GameShark RAM writes & conditionals
-//   - Game Boy / GBC:    GameShark (01XXYYYY) and raw AAAA:VV RAM writes
+//   - Game Boy Advance:  Raw RAM, CodeBreaker, and Action Replay/GameShark v3
+//   - Game Boy / GBC:    Game Genie ROM patches, GameShark and raw RAM writes
 
 #include "emugbds/core/Types.h"
 
@@ -34,6 +34,8 @@ class CheatEngine {
 public:
     // Applies all enabled cheats in `entries` for the given console mode.
     static void Apply(EmuMode mode, const std::vector<CheatEntry>& entries, const CheatMemory& mem);
+    static std::vector<GbRomPatch> GbRomPatches(const std::vector<CheatEntry>& entries);
+    static std::string DsiTitleFileName(uint64_t title_id);
 
     // Parses and validates a cheat's code text for the given mode; returns number of valid code lines.
     static size_t ParseLineCount(EmuMode mode, const std::string& code);

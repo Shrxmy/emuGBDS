@@ -2,6 +2,14 @@
 
 ## 0.9.0
 
+Cheats
+- GB and GBC accept six- and nine-digit **Game Genie** codes. Compare codes check the original ROM byte in the selected bank. Turning
+  a code off restores regular ROM reads on the next frame.
+- GBA accepts standard-key **Action Replay / GameShark v3** codes for RAM writes, conditionals and slides. Untagged pairs that match existing
+  raw RAM or CodeBreaker forms keep their previous meaning, including eight-digit values at `02xxxxxx` and `03xxxxxx`.
+  Start an entry with `AR3` to force encrypted v3 or `AR3RAW` for decrypted v3 pairs.
+- DSi NAND titles use their own `cheats/DSi-<title-id>.cht` files. The Home Menu uses `cheats/DSi menu.cht`.
+
 Multiplayer
 - Added **LAN / direct-IP multiplayer** for the GB and GBA link cables, DS wireless and DS infrared: **Settings > General** takes the IPv4
   addresses of the other PCs and a player slot. Without an address everything stays on this PC as before. Host names are refused and never

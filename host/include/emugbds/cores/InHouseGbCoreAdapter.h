@@ -27,6 +27,7 @@ public:
     bool GetVideoFrame(runtime::VideoFrame& out) const noexcept;
     bool GetAudioChunk(runtime::AudioChunk& out) const noexcept;
     bool rumble_active() const noexcept { return loaded_ && core_->rumble_active(); }
+    ingb::Core& core() noexcept { return *core_; }
     const ingb::Core& core() const noexcept { return *core_; }
     const ingb::GbCartridgeHeaderInfo& header() const noexcept { return core_->bus().cartridge().header(); }
 

@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cctype>
 #include <fstream>
+#include <iomanip>
 #include <sstream>
 #include <utility>
 
@@ -36,7 +37,153 @@ struct CodePair {
     uint32_t b = 0u;
     size_t b_digits = 0u;
     bool valid = true; // false: malformed, but it keeps its place, so a condition before it does not skip the wrong line
+    size_t a_digits = 0u;
+    std::optional<GbRomPatch> gb_patch;
+    bool ar3 = false;
+    size_t payload = 0u;
 };
+
+std::optional<GbRomPatch> ParseGameGenie(std::string code) {
+    if ((code.size() == 7u || code.size() == 11u) && code[3] == '-' &&
+        (code.size() == 7u || code[7] == '-')) {
+        if (code.size() == 11u) code.erase(7u, 1u);
+        code.erase(3u, 1u);
+    }
+    if (code.size() != 6u && code.size() != 9u) return std::nullopt;
+    uint32_t digits = 0u;
+    if (!ParseHex32(code.substr(0u, 6u), digits)) return std::nullopt;
+    const uint32_t address = ((digits >> 4u) & 0x0FFFu) | (((digits & 0xFu) ^ 0xFu) << 12u);
+    if (address >= 0x8000u) return std::nullopt;
+    GbRomPatch patch{static_cast<uint16_t>(address), static_cast<uint8_t>(digits >> 16u), 0u, code.size() == 9u};
+    if (patch.has_compare) {
+        uint32_t tail = 0u;
+        if (!ParseHex32(code.substr(6u), tail)) return std::nullopt;
+        // The hardware rejects G xor H in the interval 1..7; commercial codes normally use 8.
+        const uint32_t check = (tail >> 8u) ^ ((tail >> 4u) & 0xFu);
+        if (check > 0u && check < 8u) return std::nullopt;
+        const uint32_t encoded = ((tail >> 4u) & 0xF0u) | (tail & 0xFu);
+        patch.compare = static_cast<uint8_t>(((encoded >> 2u) | (encoded << 6u)) ^ 0xBAu);
+    }
+    return patch;
+}
+
+enum class GbaFormat { Auto, EncryptedAr3, RawAr3 };
+
+void DecodeAr3(CodePair& pair) {
+    // GBATEK, Pro Action Replay V3: the standard initial seeds and 32 rounds.
+    constexpr uint32_t step = 0x9E3779B9u;
+    const auto mix = [](uint32_t word, uint32_t sum, uint32_t left, uint32_t right) {
+        return ((word << 4u) + left) ^ (word + sum) ^ ((word >> 5u) + right);
+    };
+    for (uint32_t sum = 32u * step; sum != 0u; sum -= step) {
+        pair.b -= mix(pair.a, sum, 0xC0EFAAD5u, 0x42712C57u);
+        pair.a -= mix(pair.b, sum, 0x7AA9648Fu, 0x7FAE6994u);
+    }
+}
+
+bool IsLegacyGba(const CodePair& pair) {
+    switch (pair.a >> 24u) {
+    case 0x00: case 0x01: case 0x02: case 0x03: case 0x04:
+    case 0x22: case 0x23: case 0x32: case 0x33:
+    case 0x42: case 0x43: case 0x72: case 0x73:
+    case 0x82: case 0x83: case 0xD0:
+        return true;
+    default:
+        return pair.a == 0xDEADFACEu;
+    }
+}
+
+uint32_t Ar3Address(uint32_t word) {
+    return ((word & 0x00300000u) << 4u) | (word & 0x000FFFFFu);
+}
+
+bool IsGbaRam(uint32_t address) {
+    return (address >> 24u) == 0x02u || (address >> 24u) == 0x03u;
+}
+
+bool IsAr3Slide(const CodePair& pair) {
+    const uint32_t type = pair.b >> 24u;
+    return pair.a == 0u && (type == 0x80u || type == 0x82u || type == 0x84u);
+}
+
+bool IsAr3DevicePatch(const CodePair& pair) {
+    // These cartridge-device operations use a second pair even in the absence of the device.
+    const uint32_t type = pair.b >> 24u;
+    return pair.a == 0u && type >= 0x10u && type <= 0x1Eu && (type & 1u) == 0u;
+}
+
+bool IsAr3Control(const CodePair& pair) {
+    return pair.a == 0u && (pair.b == 0u || pair.b == 0x40000000u || pair.b == 0x60000000u);
+}
+
+bool IsAr3Metadata(const CodePair& pair) {
+    if (pair.b == 0x001DC0DEu) {
+        bool game_id = true;
+        for (unsigned shift = 0u; shift < 32u; shift += 8u) {
+            const uint8_t ch = static_cast<uint8_t>(pair.a >> shift);
+            game_id &= (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9');
+        }
+        if (game_id) return true;
+    }
+    return ((pair.a >> 24u) == 0xC4u && pair.b <= 0xFFFFu) ||
+        (pair.a == 0xDEADFACEu && pair.b <= 0xFFFFu);
+}
+
+bool IsAr3RamCode(const CodePair& pair) {
+    if (!IsGbaRam(Ar3Address(pair.a)) || (pair.a & 0x01C00000u) != 0u) return false;
+    const unsigned type = (pair.a >> 27u) & 7u;
+    const unsigned size = (pair.a >> 25u) & 3u;
+    const unsigned sub = pair.a >> 30u;
+    return type != 0u || (size < 3u && sub < 3u);
+}
+
+void PrepareGba(std::vector<CodePair>& pairs, GbaFormat format) {
+    for (size_t i = 0u; i < pairs.size(); ++i) {
+        CodePair& pair = pairs[i];
+        if (!pair.valid) continue;
+        const bool wide = pair.a_digits == 8u && pair.b_digits == 8u;
+        // An untagged pair matching an existing RAM or CodeBreaker form keeps that meaning.
+        // AR3 and AR3RAW select one format for the whole entry, including slide data.
+        if (format == GbaFormat::Auto && IsLegacyGba(pair)) {
+            if ((pair.a >> 28u) == 4u) {
+                if (i + 1u < pairs.size()) pair.payload = 1u;
+                if (!pair.payload || !pairs[i + 1u].valid) pair.valid = false;
+                i += pair.payload;
+            }
+            continue;
+        }
+        pair.valid = wide;
+        if (!wide) continue;
+        pair.ar3 = true;
+        if (format != GbaFormat::RawAr3) DecodeAr3(pair);
+        if (format != GbaFormat::RawAr3 && pair.a == 0xDEADFACEu && pair.b <= 0xFFFFu) {
+            // Following codes use new seeds. Only the standard initial seeds are supported.
+            std::for_each(pairs.begin() + static_cast<std::ptrdiff_t>(i), pairs.end(),
+                [](CodePair& line) { line.valid = false; });
+            break;
+        }
+        if (IsAr3DevicePatch(pair)) {
+            pair.valid = false;
+            if (i + 1u < pairs.size()) {
+                pair.payload = 1u;
+                pairs[++i].valid = false;
+            }
+        } else if (IsAr3Slide(pair)) {
+            if (i + 1u < pairs.size()) pair.payload = 1u;
+            pair.valid = IsGbaRam(Ar3Address(pair.b)) && (pair.b & 0x01C00000u) == 0u;
+            if (!pair.payload) {
+                pair.valid = false;
+                continue;
+            }
+            CodePair& data = pairs[++i];
+            data.valid = data.valid && data.a_digits == 8u && data.b_digits == 8u && pair.valid;
+            pair.valid = data.valid;
+            if (data.valid && format != GbaFormat::RawAr3) DecodeAr3(data);
+        } else {
+            pair.valid = IsAr3Control(pair) || IsAr3Metadata(pair) || IsAr3RamCode(pair);
+        }
+    }
+}
 
 // An Action Replay patch block (E) is only usable with all the data lines it announces.
 void RejectBrokenPatches(std::vector<CodePair>& pairs) {
@@ -55,6 +202,7 @@ void RejectBrokenPatches(std::vector<CodePair>& pairs) {
 
 std::vector<CodePair> ParsePairs(EmuMode mode, const std::string& code) {
     std::vector<CodePair> pairs;
+    GbaFormat gba_format = GbaFormat::Auto;
     std::istringstream in(code);
     std::string line;
     while (std::getline(in, line)) {
@@ -63,6 +211,17 @@ std::vector<CodePair> ParsePairs(EmuMode mode, const std::string& code) {
         if (const size_t slash = line.find("//"); slash != std::string::npos) line.resize(slash);
         line = Trim(line);
         if (line.empty()) continue;
+
+        if (mode == EmuMode::GBA && pairs.empty() && (line == "AR3" || line == "AR3RAW")) {
+            gba_format = line == "AR3" ? GbaFormat::EncryptedAr3 : GbaFormat::RawAr3;
+            continue;
+        }
+        if (mode == EmuMode::GB) {
+            if (auto patch = ParseGameGenie(line)) {
+                pairs.emplace_back().gb_patch = patch;
+                continue;
+            }
+        }
 
         // Support "AAAA:VV" or "AAAAAAAA VVVVVVVV" or single 8-hex "01XXYYYY" (GB GameShark)
         std::replace(line.begin(), line.end(), ':', ' ');
@@ -73,11 +232,14 @@ std::vector<CodePair> ParsePairs(EmuMode mode, const std::string& code) {
         const bool hex1 = ParseHex32(tok1, a);
         const bool hex2 = ParseHex32(tok2, b);
         if (!hex1 && !(tok1.size() >= 8u && hex2)) continue; // a title or other text, not a code with a typo
-        CodePair pair{a, 0u, 0u};
+        CodePair pair{};
+        pair.a = a;
+        pair.a_digits = tok1.size();
         if (!tok2.empty()) {
             pair.valid = hex1 && hex2 && extra.empty();
             pair.b = b;
             pair.b_digits = tok2.size();
+            if (mode == EmuMode::GB) pair.valid = pair.valid && a <= 0xFFFFu && tok2.size() <= 2u;
         } else {
             // GameShark 01XXYYYY (WRAM/cart RAM) or GBC banked WRAM 90..97XXYYYY. Only the GB has codes of one part.
             const uint8_t type = static_cast<uint8_t>(a >> 24u);
@@ -89,12 +251,13 @@ std::vector<CodePair> ParsePairs(EmuMode mode, const std::string& code) {
         pairs.push_back(pair);
     }
     if (mode == EmuMode::DS) RejectBrokenPatches(pairs);
+    if (mode == EmuMode::GBA) PrepareGba(pairs, gba_format);
     return pairs;
 }
 
 void ApplyGb(const std::vector<CodePair>& pairs, const CheatMemory& mem) {
     for (const CodePair& p : pairs) {
-        if (!p.valid) continue;
+        if (!p.valid || p.gb_patch) continue;
         if (p.b_digits == 0u) {
             // GameShark GB/GBC: 01XXYYYY or GBC banked WRAM 9xXXYYYY (low 16 bits = little-endian addr)
             const uint8_t type = static_cast<uint8_t>((p.a >> 24u) & 0xFFu);
@@ -116,10 +279,113 @@ void ApplyGb(const std::vector<CodePair>& pairs, const CheatMemory& mem) {
     }
 }
 
+uint32_t ReadGbaRam(const CheatMemory& mem, uint32_t address, unsigned width) {
+    if (width == 1u) return mem.read8(address);
+    if (width == 2u) return mem.read16(address & ~1u);
+    return mem.read32(address & ~3u);
+}
+
+void WriteGbaRam(const CheatMemory& mem, uint32_t address, unsigned width, uint32_t value) {
+    if (!IsGbaRam(address)) return;
+    if (width == 1u) mem.write8(address, static_cast<uint8_t>(value));
+    else if (width == 2u) mem.write16(address & ~1u, static_cast<uint16_t>(value));
+    else mem.write32(address & ~3u, value);
+}
+
+bool TestAr3Condition(const CodePair& pair, const CheatMemory& mem) {
+    const unsigned size = (pair.a >> 25u) & 3u;
+    if (size == 3u) return false;
+    constexpr uint32_t masks[] = {0xFFu, 0xFFFFu, 0xFFFFFFFFu};
+    const uint32_t value = ReadGbaRam(mem, Ar3Address(pair.a), 1u << size);
+    const uint32_t expected = pair.b & masks[size];
+    const uint32_t sign = (masks[size] >> 1u) + 1u;
+    switch ((pair.a >> 27u) & 7u) {
+    case 1: return value == expected;
+    case 2: return value != expected;
+    case 3: return (value ^ sign) < (expected ^ sign);
+    case 4: return (value ^ sign) > (expected ^ sign);
+    case 5: return value < expected;
+    case 6: return value > expected;
+    case 7: return (value & expected) != 0u;
+    default: return false;
+    }
+}
+
+void WriteAr3(const CodePair& pair, const CodePair* payload, const CheatMemory& mem) {
+    if (payload) {
+        const unsigned width = 1u << ((pair.b >> 25u) & 3u);
+        uint32_t address = Ar3Address(pair.b);
+        uint32_t value = payload->a;
+        const uint32_t stride = (payload->b & 0xFFFFu) * width;
+        const uint32_t increment = payload->b >> 24u;
+        const unsigned count = (payload->b >> 16u) & 0xFFu;
+        for (unsigned n = 0u; n < count; ++n, address += stride, value += increment) {
+            WriteGbaRam(mem, address, width, value);
+        }
+        return;
+    }
+
+    uint32_t address = Ar3Address(pair.a);
+    const unsigned width = 1u << ((pair.a >> 25u) & 3u);
+    const uint32_t extra = width < 4u ? pair.b >> (width * 8u) : 0u;
+    switch (pair.a >> 30u) {
+    case 0: {
+        // RAM is mirrored within each region, so a fill can visit at most one physical RAM bank.
+        const unsigned bytes = (address >> 24u) == 0x02u ? 0x40000u : 0x8000u;
+        const uint32_t count = std::min(extra + 1u, bytes / width);
+        for (uint32_t n = 0u; n < count; ++n, address += width) {
+            WriteGbaRam(mem, address, width, pair.b);
+        }
+        break;
+    }
+    case 1:
+        WriteGbaRam(mem, mem.read32(address & ~3u) + extra * width, width, pair.b);
+        break;
+    case 2:
+        WriteGbaRam(mem, address, width, ReadGbaRam(mem, address, width) + pair.b);
+        break;
+    }
+}
+
 void ApplyGba(const std::vector<CodePair>& pairs, const CheatMemory& mem) {
+    struct ConditionalBlock { bool parent_passed; bool passed; bool in_else; };
+    std::vector<ConditionalBlock> blocks;
+    size_t skip = 0u;
     for (size_t i = 0u; i < pairs.size(); ++i) {
         const CodePair& p = pairs[i];
+        i += p.payload;
+        if (skip != 0u) {
+            --skip;
+            continue;
+        }
         if (!p.valid) continue;
+        const bool active = blocks.empty() || (blocks.back().parent_passed && blocks.back().passed);
+        if (p.ar3) {
+            if (IsAr3Control(p)) {
+                if (p.b == 0u) break;
+                if (blocks.empty()) continue;
+                if (p.b == 0x40000000u) blocks.pop_back();
+                else if (!blocks.back().in_else) {
+                    blocks.back().passed = !blocks.back().passed;
+                    blocks.back().in_else = true;
+                }
+            } else if (IsAr3Metadata(p)) {
+                // ID, hook and seed records never write emulated RAM.
+                continue;
+            } else if (!p.payload && ((p.a >> 27u) & 7u) != 0u) {
+                const unsigned action = p.a >> 30u;
+                const bool pass = active && TestAr3Condition(p, mem);
+                if (action == 2u) blocks.push_back({active, pass, false});
+                else if (active && !pass) {
+                    if (action == 3u) break;
+                    skip = action + 1u;
+                }
+            } else if (active) {
+                WriteAr3(p, p.payload ? &pairs[i] : nullptr, mem);
+            }
+            continue;
+        }
+        if (!active) continue;
         if (p.a == 0xDEADFACEu) continue; // CodeBreaker encryption seed (no-op for decrypted codes)
         const uint8_t op = static_cast<uint8_t>(p.a >> 24u);
         const uint32_t addr = 0x02000000u | (p.a & 0x01FFFFFFu);
@@ -139,29 +405,24 @@ void ApplyGba(const std::vector<CodePair>& pairs, const CheatMemory& mem) {
         } else if (op == 0x04u || op == 0x22u || op == 0x23u) {
             const uint32_t target = (op == 0x04u) ? addr : ((op & 0x0Fu) << 24u) | (p.a & 0x00FFFFFFu);
             mem.write32(target & ~3u, p.b);
-        } else if ((op >> 4u) == 0x4u) {
+        } else if (op == 0x42u || op == 0x43u) {
             // CodeBreaker 2-line 16-bit slide code: 4AAAAAAA YYYY / XXXXCCCC IIII
-            if (i + 1u < pairs.size() && pairs[i + 1u].valid) {
-                const CodePair& p2 = pairs[i + 1u];
-                if (op == 0x42u || op == 0x43u) {
-                    uint32_t target = ((op & 0x0Fu) << 24u) | (p.a & 0x00FFFFFFu);
-                    uint16_t value = static_cast<uint16_t>(p.b);
-                    const uint16_t inc = static_cast<uint16_t>(p2.a >> 16u);
-                    const uint32_t count = std::min<uint32_t>(p2.a & 0xFFFFu, 2048u);
-                    const uint32_t stride = p2.b & 0xFFFFu;
-                    for (uint32_t k = 0u; k < count; ++k) {
-                        mem.write16(target & ~1u, value);
-                        target += stride;
-                        value = static_cast<uint16_t>(value + inc);
-                    }
-                }
+            const CodePair& data = pairs[i];
+            uint32_t target = ((op & 0x0Fu) << 24u) | (p.a & 0x00FFFFFFu);
+            uint16_t value = static_cast<uint16_t>(p.b);
+            const uint16_t inc = static_cast<uint16_t>(data.a >> 16u);
+            const uint32_t count = std::min<uint32_t>(data.a & 0xFFFFu, 2048u);
+            const uint32_t stride = data.b & 0xFFFFu;
+            for (uint32_t k = 0u; k < count; ++k) {
+                mem.write16(target & ~1u, value);
+                target += stride;
+                value = static_cast<uint16_t>(value + inc);
             }
-            if (i + 1u < pairs.size()) ++i; // always consume the second slide line so it is never misread as a write
         } else if (op == 0xD0u || op == 0x72u || op == 0x73u) {
             // 16-bit equality conditional: skip next line if [target] != p.b
             const uint32_t target = (op == 0xD0u) ? (0x02000000u | (p.a & 0x01FFFFFFu)) : ((op & 0x0Fu) << 24u) | (p.a & 0x00FFFFFFu);
             if (mem.read16(target & ~1u) != static_cast<uint16_t>(p.b)) {
-                ++i;
+                skip = 1u;
             }
         }
     }
@@ -306,6 +567,23 @@ void ApplyDsAr(const std::vector<CodePair>& pairs, const CheatMemory& mem) {
 }
 
 } // namespace
+
+std::vector<GbRomPatch> CheatEngine::GbRomPatches(const std::vector<CheatEntry>& entries) {
+    std::vector<GbRomPatch> patches;
+    for (const CheatEntry& entry : entries) {
+        if (!entry.enabled) continue;
+        for (const CodePair& p : ParsePairs(EmuMode::GB, entry.code)) {
+            if (p.gb_patch) patches.push_back(*p.gb_patch);
+        }
+    }
+    return patches;
+}
+
+std::string CheatEngine::DsiTitleFileName(uint64_t title_id) {
+    std::ostringstream name;
+    name << "DSi-" << std::uppercase << std::hex << std::setfill('0') << std::setw(16) << title_id << ".cht";
+    return name.str();
+}
 
 void CheatEngine::Apply(EmuMode mode, const std::vector<CheatEntry>& entries, const CheatMemory& mem) {
     if (!mem.read8 || !mem.read16 || !mem.read32 || !mem.write8 || !mem.write16 || !mem.write32) {

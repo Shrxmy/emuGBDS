@@ -5,11 +5,13 @@ namespace emugbds::ingb {
 
 bool Core::LoadRom(const std::filesystem::path& path, std::string& error) {
     if (!bus_.cartridge().Load(path, error)) { return false; }
+    ClearRomPatches();
     loaded_ = true; Reset(); return true;
 }
 
 bool Core::LoadRom(const std::vector<uint8_t>& bytes, std::string& error) {
     if (!bus_.cartridge().Load(bytes, error)) { return false; }
+    ClearRomPatches();
     loaded_ = true; Reset(); return true;
 }
 

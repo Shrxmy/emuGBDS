@@ -69,7 +69,12 @@ uint8_t MemoryBus::Read8(uint16_t address) const noexcept {
         if (boot_mapped_ && (address < 0x100 || (boot_rom_.size() == 2304 && address >= 0x200 && address < 0x900))) {
             return boot_rom_[address];
         }
-        return cartridge_.Read8(address);
+        const uint8_t original = cartridge_.Read8(address);
+        // Check the mapped cartridge byte even when an earlier patch hit the same address.
+        for (auto patch = rom_patches_.rbegin(); patch != rom_patches_.rend(); ++patch) {
+            if (patch->address == address && (!patch->has_compare || patch->compare == original)) return patch->value;
+        }
+        return original;
     }
     if (address < 0xA000) { return vram_[vram_bank_ * 0x2000 + address - 0x8000]; }
     if (address < 0xC000) { return cartridge_.Read8(address); }
