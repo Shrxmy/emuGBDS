@@ -24,6 +24,7 @@ void Check(VkResult result) {
     X(EnumeratePhysicalDevices) \
     X(GetPhysicalDeviceProperties) \
     X(GetPhysicalDeviceQueueFamilyProperties) \
+    X(GetPhysicalDeviceSurfaceCapabilitiesKHR) \
     X(GetPhysicalDeviceSurfaceSupportKHR) \
     X(CreateDevice) \
     X(DestroyDevice) \
@@ -605,13 +606,25 @@ bool VideoVulkan::Render(ImDrawData* data, VsyncMode vsync, const std::array<Scr
         if ((SDL_GetWindowFlags(v.window) & SDL_WINDOW_MINIMIZED) != 0) {
             return true;
         }
+        VkSurfaceCapabilitiesKHR caps{};
+        Check(v.GetPhysicalDeviceSurfaceCapabilitiesKHR(v.physical, v.swap.Surface, &caps));
+        if (caps.currentExtent.width == 0 || caps.currentExtent.height == 0) {
+            return true;
+        }
         int width = 0, height = 0;
         SDL_GetWindowSizeInPixels(v.window, &width, &height);
+        if (caps.currentExtent.width != UINT32_MAX) {
+            width = static_cast<int>(caps.currentExtent.width);
+            height = static_cast<int>(caps.currentExtent.height);
+        }
         if (width <= 0 || height <= 0) {
             return true;
         }
         if (v.rebuild || width != v.swap.Width || height != v.swap.Height || vsync != v.mode) {
             v.Resize(width, height, vsync);
+        }
+        if (v.swap.Width <= 0 || v.swap.Height <= 0 || !v.swap.Swapchain) {
+            return true;
         }
         auto& sem = v.swap.FrameSemaphores[v.swap.SemaphoreIndex];
         VkResult result = v.AcquireNextImageKHR(v.device, v.swap.Swapchain, UINT64_MAX, sem.ImageAcquiredSemaphore,
@@ -684,12 +697,13 @@ bool VideoVulkan::Render(ImDrawData* data, VsyncMode vsync, const std::array<Scr
         submit.pWaitDstStageMask = &stage;
         submit.commandBufferCount = 1;
         submit.pCommandBuffers = &frame.CommandBuffer;
+        VkSemaphore& render_done = v.swap.FrameSemaphores[v.swap.FrameIndex].RenderCompleteSemaphore;
         submit.signalSemaphoreCount = 1;
-        submit.pSignalSemaphores = &sem.RenderCompleteSemaphore;
+        submit.pSignalSemaphores = &render_done;
         Check(v.QueueSubmit(v.queue, 1, &submit, frame.Fence));
         VkPresentInfoKHR present{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
         present.waitSemaphoreCount = 1;
-        present.pWaitSemaphores = &sem.RenderCompleteSemaphore;
+        present.pWaitSemaphores = &render_done;
         present.swapchainCount = 1;
         present.pSwapchains = &v.swap.Swapchain;
         present.pImageIndices = &v.swap.FrameIndex;

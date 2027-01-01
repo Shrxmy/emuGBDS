@@ -49,12 +49,12 @@ Hit `Ctrl+,` anytime for **Settings** (graphics backend, GPU selection, filters,
 | Start / Select | `Enter` / `Right Shift` |
 | DS touchscreen / microphone | Click the touch screen / hold `V` to blow |
 | Pause / step one frame | `P` / `N` while paused |
-| Fast-forward | Hold `Tab` or the right trigger |
+| Fast-forward / rewind | Hold `Tab` (or right trigger) / hold `Backspace` |
 | Save / load slot 1 | `F5` / `F7` |
 | All 12 save slots | `F6` |
 | Swap DS screens | `F8` |
 | Fullscreen / screenshot | `F11` / `F12` |
-| Mute / show speed | `M` / `F3` |
+| Mute / speed / CPU & IO | `M` / `F3` / `F1` |
 | Restart | `Ctrl+R` |
 | Gyro and tilt cartridges | Right stick, or hold mouse button on the screen and drag from the center |
 | Boktai sunlight sensor | **Game → Sunlight** (starts at Dark, just like the game asks), also for a DS game with Boktai in Slot-2 |
