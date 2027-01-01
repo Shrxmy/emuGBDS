@@ -46,6 +46,7 @@ struct BootConfig {
     std::optional<std::filesystem::path> dsi_firmware_path;
     std::optional<std::filesystem::path> dsi_nand_path;
     bool dsi_sd_card = true;
+    bool dldi_enabled = false;
     std::string dsi_sd_image;
     bool dsi_sd_write_back = false; // guest writes go into dsi_sd_image when the game is closed
     core::DsBootMode ds_boot_mode = core::DsBootMode::Auto;
@@ -125,6 +126,9 @@ struct InputSnapshot {
     // the right, y: towards the player).
     int32_t motion_x = 0;
     int32_t motion_y = 0;
+    std::optional<uint16_t> paddle_position;
+    int32_t slide_dx = 0;
+    int32_t slide_dy = 0;
     // DS microphone: PC microphone samples since the last input (signed 16-bit, mono).
     std::vector<int16_t> microphone;
 };

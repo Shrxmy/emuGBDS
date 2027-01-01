@@ -120,6 +120,7 @@ struct Settings {
     std::string dsi_firmware;
     std::string dsi_nand;
     bool dsi_sd_card = true;
+    bool dldi_enabled = false;
     std::string dsi_sd_image;
     bool dsi_sd_write_back = false; // opt-in: games change dsi_sd_image itself
     std::string last_directory;

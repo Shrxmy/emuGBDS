@@ -13,7 +13,8 @@ namespace {
 // in use, nor a copy, whose first sector is encrypted and so lacks the 55 AA that ends an MBR or a FAT boot sector.
 bool SdImageMayChange(const runtime::BootConfig& config) {
     const std::filesystem::path image = std::filesystem::u8path(config.dsi_sd_image);
-    for (const auto* dump : {&config.dsi_nand_path, &config.dsi_firmware_path, &config.dsi_bios7_path, &config.dsi_bios9_path}) {
+    for (const auto* dump : {&config.dsi_nand_path, &config.dsi_firmware_path, &config.dsi_bios7_path, &config.dsi_bios9_path,
+             &config.nds_bios7_path, &config.nds_bios9_path, &config.nds_firmware_path, &config.nds_rom_path, &config.slot2_rom_path}) {
         std::error_code error;
         if (*dump && std::filesystem::equivalent(**dump, image, error)) {
             return false;
@@ -63,7 +64,8 @@ std::unique_ptr<Session> Session::Start(runtime::BootConfig config, std::string&
     config.firmware_save_in_memory = config.dsi_mode || (ds && config.nds_firmware_path && !locks.Claim(*config.nds_firmware_path, keep));
     if (config.dsi_sd_write_back) {
         // The lock is named after the whole file name: card.img must not take the save of a card.nds beside it.
-        config.dsi_sd_write_back = config.dsi_mode && config.dsi_sd_card && !config.dsi_sd_image.empty() && SdImageMayChange(config) &&
+        const bool uses_sd = ds && (config.dsi_mode ? config.dsi_sd_card : config.nds_rom_path.has_value());
+        config.dsi_sd_write_back = uses_sd && !config.dsi_sd_image.empty() && SdImageMayChange(config) &&
             locks.Claim(std::filesystem::u8path(config.dsi_sd_image + ".sd"), keep);
     }
     std::unique_ptr<Session> session(new Session(

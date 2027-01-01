@@ -313,6 +313,7 @@ core::BootRequest RuntimeKernel::BuildCoreRequest(const BootConfig& config) cons
     request.dsi_firmware_path = config.dsi_firmware_path;
     request.dsi_nand_path = config.dsi_nand_path;
     request.dsi_sd_card = config.dsi_sd_card;
+    request.dldi_enabled = config.dldi_enabled;
     request.dsi_sd_image = config.dsi_sd_image;
     request.dsi_sd_write_back = config.dsi_sd_write_back;
     request.ds_boot_mode = config.ds_boot_mode;

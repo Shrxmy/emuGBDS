@@ -2055,6 +2055,145 @@ void TestIndsDefaultFirmware(TestContext& t) {
     std::filesystem::remove_all(dir);
 }
 
+void TestIndsDldi(TestContext& t) {
+    constexpr uint32_t kDldiRom = 0x500u;
+    constexpr uint32_t kDldiRam = 0x02000100u;
+    static constexpr uint32_t kBuffer = 0x021001FFu; // unaligned, crosses a memory boundary
+    constexpr uint32_t kBootSector = 2048u;
+    const auto dir = MakeTempRoot() / "inds-dldi";
+    const auto retail = BuildDualCpuNdsRom({0xEAFFFFFEu}, {0xEAFFFFFEu});
+    auto rom = retail;
+    const std::array<uint8_t, 12> magic = {0xED, 0xA5, 0x8D, 0xBF, ' ', 'C', 'h', 'i', 's', 'h', 'm', 0};
+    std::copy(magic.begin(), magic.end(), rom.begin() + kDldiRom);
+    rom[kDldiRom + 0x0Cu] = 1u;
+    rom[kDldiRom + 0x0Du] = 8u;
+    rom[kDldiRom + 0x0Fu] = 8u;
+    WriteLe32(rom, kDldiRom + 0x40u, kDldiRam);
+    WriteLe32(rom, kDldiRom + 0x60u, 0x49444C44u); // "DLDI"
+    for (unsigned operation = 0; operation < 6; ++operation) WriteLe32(rom, kDldiRom + 0x68u + operation * 4u, kDldiRam + 0x80u);
+    WriteLe32(rom, kDldiRom + 0x80u, 0xE3A00000u); // placeholder startup returns false
+    WriteLe32(rom, kDldiRom + 0x84u, 0xE12FFF1Eu);
+    WriteFile(dir / "homebrew.nds", rom);
+    auto small = rom;
+    small[kDldiRom + 0x0Fu] = 7u;
+    WriteFile(dir / "small.nds", small);
+    WriteFile(dir / "retail.nds", retail);
+
+    emugbds::inds::Core core;
+    std::string error;
+    core.set_save_in_memory(true);
+    if (!BootSyntheticDs(t, core, dir / "homebrew.nds")) return;
+    auto& bus = const_cast<emugbds::inds::MemoryBus&>(core.memory());
+    auto& arm9 = bus.arm9();
+    auto& cpu = const_cast<emugbds::arm::ArmCpu&>(core.arm9_cpu());
+    const auto call = [&](uint32_t operation, uint32_t sector = 0, uint32_t count = 0, uint32_t address = kBuffer) {
+        auto& r = cpu.state().r;
+        r[0] = sector; r[1] = count; r[2] = address; r[14] = 0x02000000u;
+        r[15] = arm9.Read32(kDldiRam + 0x68u + operation * 4u);
+        return cpu.Step(error) && cpu.Step(error) && r[15] == r[14] ? r[0] : 0xFFFFFFFFu;
+    };
+    t.Expect(!bus.dldi_patched() && call(0) == 0u, "the default without an image leaves the DLDI placeholder intact");
+    core.ConfigureDldi(true, {}, false);
+    t.Expect(core.LoadPrimaryRom(dir / "small.nds", error) && !bus.dldi_patched() && call(0) == 0u,
+        "a 128-byte reservation cannot hold the driver");
+    const bool patched = core.LoadPrimaryRom(dir / "homebrew.nds", error) && bus.dldi_patched();
+    t.Expect(patched, "patch a version 1 DLDI placeholder: " + error);
+    if (!patched) return;
+    t.Expect(arm9.Read32(kDldiRam) == 0xBF8DA5EDu && arm9.Read32(kDldiRam + 0x64u) == 0x23u &&
+        arm9.Read8(kDldiRam + 0x0Fu) == 8u && bus.io().card().RomByte(kDldiRom + 0x64u) == 0x23u &&
+        bus.nds_rom()[kDldiRom + 0x64u] == 0u, "ARM9 and Slot-1 see the patched interface while the source ROM stays intact");
+    t.Expect(call(0) == 1u && call(1) == 1u && call(4) == 1u && call(5) == 1u, "the four no-argument functions return true");
+    t.Expect(call(2, kBootSector, 1) == 1u && arm9.Read8(kBuffer + 82u) == 'F' &&
+        arm9.Read8(kBuffer + 510u) == 0x55u && arm9.Read8(kBuffer + 511u) == 0xAAu, "read the virtual SD FAT32 boot sector");
+    t.Expect(call(2, 131071u, 2) == 0u && call(2, 0, 1, 0x03FFFF00u) == 0u &&
+        call(3, 0, 2, 0x02FFFD00u) == 0u, "out-of-range sectors and non-RAM buffers return false");
+
+    arm9.Write8(kBuffer, 0x37u);
+    arm9.Write8(kBuffer + 900u, 0xA6u);
+    t.Expect(call(3, 100, 2) == 1u, "two unaligned sectors write to the overlay");
+    arm9.Write8(kBuffer, 0u);
+    arm9.Write8(kBuffer + 900u, 0u);
+    t.Expect(call(2, 100, 2) == 1u && arm9.Read8(kBuffer) == 0x37u && arm9.Read8(kBuffer + 900u) == 0xA6u,
+        "reading back returns bytes from both sectors");
+    std::vector<uint8_t> state;
+    t.Expect(core.SaveState(state, error) && core.Reset(error) && call(0) == 1u, "reset reuses the patched ROM and mounted card");
+    arm9.Write8(kBuffer, 0xC7u);
+    t.Expect(call(3, 100, 1) == 1u && core.LoadState(state, error) &&
+        call(2, 100, 2) == 1u && arm9.Read8(kBuffer) == 0x37u, "a state restores the earlier sector overlay: " + error);
+
+    std::vector<uint8_t> image(512u * 1024u, 0u);
+    image[510] = 0x55u; image[511] = 0xAAu;
+    WriteFile(dir / "card.img", image);
+    core.ConfigureDldi(false, dir / "card.img", true);
+    t.Expect(core.LoadPrimaryRom(dir / "homebrew.nds", error) && bus.dldi_patched(), "an explicit image activates DLDI");
+    arm9.Write8(kBuffer, 0x42u);
+    t.Expect(call(3, 2, 1) == 1u, "write to the selected image");
+    const auto on_disk = [&] {
+        std::ifstream file(dir / "card.img", std::ios::binary);
+        file.seekg(2 * 512);
+        return file.get();
+    };
+    t.Expect(on_disk() == 0 && core.FlushDsiSd(error) && on_disk() == 0x42, "opt-in write-back reaches the disk only on flush");
+    core.ConfigureDldi(true, dir / "missing.img", false);
+    t.Expect(core.LoadPrimaryRom(dir / "retail.nds", error) && !bus.dldi_patched() && arm9.Read32(0x02000000u) == 0xEAFFFFFEu &&
+        std::equal(retail.begin(), retail.end(), bus.nds_rom().data()), "ROMs without DLDI magic remain unchanged, even with an image configured");
+}
+
+void TestIndsSlot2Slide(TestContext& t) {
+    const auto dir = MakeTempRoot() / "inds-slot2-slide";
+    WriteFile(dir / "game.nds", BuildDualCpuNdsRom({0xEAFFFFFEu}, {0xEAFFFFFEu}));
+    emugbds::core::BootRequest request;
+    request.slot2_accessory = emugbds::core::Slot2Accessory::Slide;
+    request.save_in_memory = true;
+    emugbds::cores::InHouseDsCoreAdapter ds;
+    std::string error;
+    const bool loaded = ds.Configure(request, error) && ds.LoadPrimaryRom(dir / "game.nds", error);
+    t.Expect(loaded, "boot with a Slot-2 Slide Controller: " + error);
+    if (!loaded) return;
+    auto& bus = const_cast<emugbds::inds::MemoryBus&>(ds.core().memory());
+    auto& arm9 = bus.arm9();
+    constexpr uint32_t kLatch = 0x08000000u, kData = 0x08100000u;
+    const auto select = [&](uint8_t index) {
+        arm9.Write16(kLatch, 0x000Cu); // power, write direction
+        for (int bit = 7; bit >= 0; --bit) {
+            const uint16_t pins = 0x000Cu | ((index >> bit) & 1u);
+            arm9.Write16(kLatch, pins);
+            arm9.Write16(kLatch, pins | 2u);
+        }
+        arm9.Write16(kLatch, 4u); // release the data line
+    };
+    const auto get = [&](int count) {
+        uint8_t value = 0;
+        for (int i = 0; i < count; ++i) {
+            arm9.Write16(kLatch, 6u);
+            value = static_cast<uint8_t>((value << 1u) | (arm9.Read16(kData) & 1u));
+            arm9.Write16(kLatch, 4u);
+        }
+        return value;
+    };
+    const auto read = [&](uint8_t index) { select(index); return get(8); };
+    t.Expect(read(0) == 0x03u && read(1) == 0x20u && read(2) == 0u, "serial product and revision IDs and idle status");
+    emugbds::runtime::InputSnapshot input;
+    input.slide_dx = 17; input.slide_dy = -5;
+    ds.ApplyInput(input);
+    input.slide_dx = 2; input.slide_dy = -1;
+    ds.ApplyInput(input);
+    t.Expect(read(2) == 0x80u && read(3) == 19u && read(3) == 0u && read(4) == 0xFAu &&
+        read(4) == 0u && read(2) == 0u, "motion accumulates between polls and reading each axis clears its signed delta");
+    input.slide_dx = 999; input.slide_dy = -999;
+    ds.ApplyInput(input);
+    t.Expect(read(2) == 0x98u && read(3) == 127u, "status reports overflow and positive motion saturates");
+    select(4);
+    t.Expect(get(4) == 8u, "first half of the negative saturated delta");
+    std::vector<uint8_t> state;
+    t.Expect(ds.SaveState(state, error) && get(4) == 0u && ds.LoadState(state, error) && get(4) == 0u,
+        "a save state resumes an in-progress serial read");
+    arm9.Write16(kLatch, 0x0104u);
+    t.Expect(bus.rumble_active() && bus.arm7().Read16(kData) == 0u, "the latch controls rumble and the slot owner reads the sensor");
+    arm9.Write16(kLatch, 0u);
+    t.Expect(!bus.rumble_active() && read(2) == 0u, "power cycling clears motion and the motor output");
+}
+
 void TestIndsSlot2Accessories(TestContext& t) {
     emugbds::inds::MemoryBus bus;
     auto& arm9 = bus.arm9();
@@ -2099,6 +2238,10 @@ void TestIndsSlot2Accessories(TestContext& t) {
         "Paddle Controller exposes 12-bit rotary position");
 
     // DS Motion Pak: 12-bit accelerometer X/Y/Z at 0x0A000000..5.
+    bus.SetSlot2Paddle(0x0FFFu);
+    t.Expect(arm9.Read8(0x0A000000u) == 0xFFu && arm9.Read8(0x0A000001u) == 0x0Fu, "the last paddle position is FFFh");
+    bus.SetSlot2Paddle(static_cast<uint16_t>(bus.slot2_paddle() + 1u));
+    t.Expect(arm9.Read8(0x0A000000u) == 0u && arm9.Read8(0x0A000001u) == 0u, "the paddle wraps from FFFh to zero");
     bus.SetSlot2Accessory(emugbds::core::Slot2Accessory::MotionPak);
     bus.SetSlot2Motion(50, -50);
     t.Expect(arm9.Read16(0x0A000000u) == (0x0800u + 400u) && arm9.Read16(0x0A000002u) == (0x0800u - 400u) &&
@@ -2239,6 +2382,8 @@ std::vector<NamedTest> DsDevicesTests() {
         {"inds_sound", &TestIndsSound},
         {"inds_slot2_cartridge", &TestIndsSlot2Cartridge},
         {"inds_slot2_accessories", &TestIndsSlot2Accessories},
+        {"inds_slot2_slide", &TestIndsSlot2Slide},
+        {"inds_dldi", &TestIndsDldi},
         {"inds_slot2_solar_sensor", &TestIndsSlot2SolarSensor},
         {"inds_math_unit", &TestIndsMathUnit},
         {"inds_rtc", &TestIndsRtc},

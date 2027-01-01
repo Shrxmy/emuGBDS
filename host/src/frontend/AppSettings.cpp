@@ -588,12 +588,14 @@ void App::DrawDsPage() {
     int accessory = static_cast<int>(settings_.slot2_accessory);
     ImGui::SetNextItemWidth(Px(260.0f));
     if (ImGui::Combo("Slot-2 accessory", &accessory,
-            "Auto\0None\0Rumble Pak\0Memory Expansion Pak (8 MiB)\0Guitar Grip (keys 1-4)\0Taito Paddle Controller (mouse)\0DS Motion Pak\0Easy Piano (keys A to K)\0")) {
+            "Auto\0None\0Rumble Pak\0Memory Expansion Pak (8 MiB)\0Guitar Grip (keys 1-4)\0Taito Paddle Controller\0DS Motion Pak\0Easy Piano (keys A to K)\0Slide Controller\0")) {
         settings_.slot2_accessory = static_cast<Slot2Accessory>(accessory);
         SaveSettings();
         ShowStatus("Takes effect when the game is restarted");
     }
-    HintTooltip("Auto keeps an inserted GBA cartridge, otherwise offers a Rumble Pak. Explicit accessories replace the GBA cartridge. DSi has no Slot-2.\nThe piano is A S D F G H J K with W E T Y U as black keys; they are not DS buttons while it is in.");
+    HintTooltip("Auto keeps an inserted GBA cartridge, otherwise offers a Rumble Pak. Explicit accessories replace the GBA cartridge. DSi has no Slot-2.\n"
+        "Turn the paddle with the mouse wheel, a horizontal left-button drag, or Q/E. Move the mouse to use the Slide Controller.\n"
+        "The piano is A S D F G H J K with W E T Y U as black keys; they are not DS buttons while it is in.");
     if (ImGui::Checkbox("Use PC webcam for DSi Camera", &settings_.use_webcam)) {
         webcam_failed_ = false;
         SaveSettings();
@@ -612,12 +614,16 @@ void App::DrawDsPage() {
         SaveSettings();
     }
     HintTooltip("Uses your DSi BIOS, firmware and NAND from Settings > BIOS files when available. Your original NAND image is opened read-only and never modified.");
-    ImGui::SeparatorText("DSi SD card");
+    ImGui::SeparatorText("Virtual SD card");
+    if (ImGui::Checkbox("DLDI homebrew SD card patching", &settings_.dldi_enabled)) {
+        SaveSettings();
+        ShowStatus("Takes effect when the game is restarted");
+    }
+    HintTooltip("Use a temporary FAT32 card with DLDI-compatible DS homebrew. Selecting an image below also enables DLDI patching in DS mode.");
     if (ImGui::Checkbox("Enable virtual DSi SD card", &settings_.dsi_sd_card)) {
         SaveSettings();
         ShowStatus("Takes effect when the game is restarted");
     }
-    ImGui::BeginDisabled(!settings_.dsi_sd_card);
     if (!sd_path_editing_) CopyToBuffer(settings_.dsi_sd_image, sd_path_edit_.data(), sd_path_edit_.size());
     ImGui::SetNextItemWidth(-Px(90.0f));
     ImGui::InputTextWithHint("##dsi_sd_image", "Optional SD image (.img / .bin)", sd_path_edit_.data(), sd_path_edit_.size());
@@ -628,7 +634,7 @@ void App::DrawDsPage() {
     }
     ImGui::SameLine();
     if (ImGui::Button("Browse...##dsi_sd")) {
-        OpenFilePicker(Browse::DsiSd, "DSi SD card image", std::filesystem::u8path(settings_.dsi_sd_image).parent_path(),
+        OpenFilePicker(Browse::DsiSd, "Virtual SD card image", std::filesystem::u8path(settings_.dsi_sd_image).parent_path(),
             {{"SD card images", "*.img;*.bin"}, {"All files", "*.*"}}, {".img", ".bin"});
     }
     ImGui::BeginDisabled(settings_.dsi_sd_image.empty());
@@ -643,7 +649,6 @@ void App::DrawDsPage() {
         CreateSdImage();
     }
     HintTooltip("Makes a new FAT32 card in the dsi-sd folder next to emugbds.exe and selects it.");
-    ImGui::EndDisabled();
     ImGui::SeparatorText("Save chip");
     const std::optional<std::filesystem::path> save = DsSavePath();
     if (!save.has_value()) {

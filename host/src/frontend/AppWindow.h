@@ -598,6 +598,9 @@ private:
 
     uint32_t held_mask_ = 0u;
     uint16_t piano_keys_ = 0u;
+    double paddle_motion_ = 0;
+    double slide_dx_ = 0;
+    double slide_dy_ = 0;
     uint32_t previous_mask_ = 0u;
     bool mouse_down_ = false;
     int mouse_x_ = 0;

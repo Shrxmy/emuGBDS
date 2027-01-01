@@ -26,12 +26,14 @@ constexpr uint32_t kEmptySlotData = 0xFFFFFFFFu;
 
 void GameCard::Reset() noexcept {
     const core::RomImage* rom = rom_;
+    auto dldi_patches = std::move(dldi_patches_);
     const std::vector<uint8_t>* bios7 = bios7_;
     WifiLink* const ir_link = ir_link_;
     Backup backup = std::move(backup_);
     backup.Deselect();
     *this = GameCard{};
     rom_ = rom;
+    dldi_patches_ = std::move(dldi_patches);
     bios7_ = bios7;
     ir_link_ = ir_link;
     backup_ = std::move(backup);
@@ -367,7 +369,11 @@ uint32_t GameCard::NextWord() noexcept {
 
 
 uint8_t GameCard::RomByte(uint32_t address) const noexcept {
-    return address < rom_->size() ? (*rom_)[address] : 0xFFu; // Unused space past the image reads FFh
+    for (const auto& patch : dldi_patches_) {
+        const uint32_t offset = address - patch.offset;
+        if (offset < patch.bytes.size()) return patch.bytes[offset];
+    }
+    return rom_ && address < rom_->size() ? (*rom_)[address] : 0xFFu;
 }
 
 

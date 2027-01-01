@@ -44,6 +44,12 @@ public:
 
     // The cartridge ROM image (kept across Reset); empty = no card inserted.
     void AttachRom(const core::RomImage* rom) noexcept { rom_ = rom; }
+    struct DldiPatch {
+        uint32_t offset = 0;
+        std::array<uint8_t, 0xB0> bytes{};
+    };
+    void SetDldiPatches(std::vector<DldiPatch> patches) noexcept { dldi_patches_ = std::move(patches); }
+    uint8_t RomByte(uint32_t address) const noexcept;
     // The ARM7 BIOS, whose KEY1 key table the card needs to understand encrypted commands.
     void AttachKeyTable(const std::vector<uint8_t>* bios7) noexcept { bios7_ = bios7; }
     // Direct boot: the card is left where the BIOS boot leaves it, in main data mode.
@@ -101,7 +107,6 @@ private:
     void StartKey1Command(uint64_t command) noexcept;
     void FinishTransfer() noexcept;
     uint32_t NextWord() noexcept;
-    uint8_t RomByte(uint32_t address) const noexcept;
     void ExchangeInfrared(std::vector<WifiPacket>& sent);
     uint8_t SpiTransfer(uint8_t out, uint64_t now);
     void SpiDeselect(uint64_t now);
@@ -118,6 +123,7 @@ private:
     uint64_t save_busy_until_ = 0; // the save chip writes
     bool transfer_irq_ = false;
     const core::RomImage* rom_ = nullptr;
+    std::vector<DldiPatch> dldi_patches_;
     Backup backup_{}; // kept across Reset
     uint32_t ir_position_ = 0; // bytes so far in this AUXSPI session (IR carts)
     uint8_t ir_command_ = 0;

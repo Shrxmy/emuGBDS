@@ -13,6 +13,7 @@
 #include "emugbds/inds/Engine2d.h"
 #include "emugbds/inds/Gpu3d.h"
 #include "emugbds/inds/Io.h"
+#include "emugbds/inds/SlideController.h"
 #include "emugbds/inds/VideoMemory.h"
 #include "emugbds/ingba/Backup.h"
 #include "emugbds/ingba/SolarSensor.h"
@@ -85,6 +86,10 @@ public:
     bool LoadBios9(const std::filesystem::path& bios_path, std::string& error);
     bool ConfigureDsiSd(bool enabled, const std::filesystem::path& path, std::string& error, bool write_back = false);
     DsiSdCard* dsi_sd() noexcept { return dsi_ ? &dsi_->sd : nullptr; }
+    void ConfigureDldi(bool enabled, std::filesystem::path path, bool write_back);
+    bool FlushSd(std::string& error);
+    bool dldi_patched() const noexcept { return dldi_sd_ != nullptr; }
+    bool HandleDldiSwi(uint32_t pc, std::array<uint32_t, 16>& registers);
     bool LoadDsiNand(const std::filesystem::path& path, std::string& error);
     DsiNand* dsi_nand() noexcept { return dsi_ ? &dsi_->nand : nullptr; }
     const DsiNand* dsi_nand() const noexcept { return dsi_ ? &dsi_->nand : nullptr; }
@@ -109,10 +114,15 @@ public:
         return slot2_accessory_ == core::Slot2Accessory::Auto
             ? (slot2_rom_.empty() ? core::Slot2Accessory::RumblePak : core::Slot2Accessory::None) : slot2_accessory_;
     }
-    bool rumble_active() const noexcept { return slot2_accessory() == core::Slot2Accessory::RumblePak && rumble_frames_ != 0; }
+    bool rumble_active() const noexcept {
+        return (slot2_accessory() == core::Slot2Accessory::RumblePak && rumble_frames_ != 0) ||
+            (slot2_accessory() == core::Slot2Accessory::Slide && slide_.rumble_active());
+    }
     void AdvanceSlot2Rumble() noexcept { if (rumble_frames_) --rumble_frames_; }
     void SetSlot2GuitarFrets(uint8_t frets) noexcept { guitar_frets_ = frets & 0x0Fu; }
     void SetSlot2Paddle(uint16_t pos) noexcept { paddle_pos_ = pos & 0x0FFFu; }
+    uint16_t slot2_paddle() const noexcept { return paddle_pos_; }
+    void AddSlot2SlideMotion(int x, int y) noexcept { slide_.Move(x, y); }
     void SetSlot2Motion(int x, int y) noexcept { slot2_motion_x_ = x; slot2_motion_y_ = y; }
     // The 13 keys of the Easy Piano, bit 0 = the low C up to bit 12 = the high C.
     void SetSlot2PianoKeys(uint16_t keys) noexcept { piano_keys_ = keys & 0x1FFFu; }
@@ -323,12 +333,17 @@ private:
     std::vector<uint8_t> itcm_;
     std::vector<uint8_t> dtcm_;
     core::RomImage nds_rom_;
+    bool dldi_enabled_ = false;
+    bool dldi_write_back_ = false;
+    std::filesystem::path dldi_image_;
+    std::unique_ptr<DsiSdCard> dldi_sd_;
     core::Slot2Accessory slot2_accessory_ = core::Slot2Accessory::None;
     bool slot2_ram_unlocked_ = false;
     bool rumble_latch_ = false;
     uint8_t rumble_frames_ = 0;
     uint8_t guitar_frets_ = 0;
     uint16_t paddle_pos_ = 0x0800u;
+    SlideController slide_;
     int slot2_motion_x_ = 0;
     int slot2_motion_y_ = 0;
     std::vector<uint8_t> slot2_ram_;

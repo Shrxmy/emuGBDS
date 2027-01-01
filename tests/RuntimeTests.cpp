@@ -20,15 +20,20 @@ std::vector<uint8_t> WithChecksum(std::vector<uint8_t> state) {
 }
 
 
+size_t FindTag(const std::vector<uint8_t>& state, const std::string& tag) {
+    return static_cast<size_t>(std::search(state.begin(), state.end(), tag.begin(), tag.end()) - state.begin());
+}
+
 // `state` without its checksum, as a file of another layout version.
 std::vector<uint8_t> Relabel(std::vector<uint8_t> state, uint32_t version) {
+    const size_t peripherals = FindTag(state, "DSPH");
+    if (version < 23u && peripherals < state.size()) {
+        const auto start = state.begin() + static_cast<ptrdiff_t>(peripherals);
+        state.erase(start, start + 20u); // fixture has no mounted DLDI card
+    }
     state[4] = static_cast<uint8_t>(version);
     state.resize(state.size() + 8u);
     return WithChecksum(std::move(state));
-}
-
-size_t FindTag(const std::vector<uint8_t>& state, const std::string& tag) {
-    return static_cast<size_t>(std::search(state.begin(), state.end(), tag.begin(), tag.end()) - state.begin());
 }
 
 void TestSaveStates(TestContext& t) {
@@ -601,6 +606,10 @@ void TestVersion14States(TestContext& t) {
             core.SaveState(again, error) && again == state, "a version 14 DS state loads, and saves in the current layout: " + error);
         t.Expect(core.LoadState(Relabel(WithoutVersion21(state), 20u), error) && core.SaveState(again, error) && again == state,
             "and so does a version 20 one: " + error);
+        for (uint32_t version : {21u, 22u}) {
+            t.Expect(core.LoadState(Relabel({state.begin(), state.end() - 8}, version), error) &&
+                core.SaveState(again, error) && again == state, "the version " + std::to_string(version) + " DS state loads: " + error);
+        }
     }
 }
 

@@ -52,6 +52,7 @@ bool InHouseDsCoreAdapter::Configure(const core::BootRequest& request, std::stri
     ds_menu_ = request.ds_menu;
     dsi_mode_ = request.dsi_mode;
     dsi_sd_card_ = request.dsi_sd_card;
+    dldi_enabled_ = request.dldi_enabled;
     dsi_sd_image_ = request.dsi_sd_image;
     dsi_sd_write_back_ = request.dsi_sd_write_back;
     dsi_menu_ = request.dsi_menu;
@@ -105,6 +106,7 @@ bool InHouseDsCoreAdapter::Initialize(std::string& error) {
         return false;
     }
     if (dsi_mode_ && !core_->ConfigureDsiSd(dsi_sd_card_, std::filesystem::u8path(dsi_sd_image_), error, dsi_sd_write_back_)) return false;
+    if (!dsi_mode_) core_->ConfigureDldi(dldi_enabled_, std::filesystem::u8path(dsi_sd_image_), dsi_sd_write_back_);
     if (!dsi_mode_ && !core_->Initialize(error)) {
         return false;
     }
@@ -184,6 +186,9 @@ void InHouseDsCoreAdapter::Shutdown() noexcept {
     if (initialized_ && !core_->FlushSave(error)) {
         std::cerr << "[inds] " << error << "\n";
     }
+    if (initialized_ && !core_->FlushDsiSd(error)) {
+        std::cerr << "[inds] " << error << "\n";
+    }
     core_.reset(); // frees the ROM image and the console's memory
     configured_ = false;
     initialized_ = false;
@@ -227,6 +232,8 @@ void InHouseDsCoreAdapter::ApplyInput(const runtime::InputSnapshot& input) noexc
     core_->SetKeys(held_keys_);
     core_->SetSunlight(input.sunlight);
     core_->SetTouch(input.touch_down, input.touch_x, input.touch_y);
+    if (input.paddle_position) core_->SetSlot2Paddle(*input.paddle_position);
+    if (input.slide_dx || input.slide_dy) core_->AddSlot2SlideMotion(input.slide_dx, input.slide_dy);
     core_->SetMicrophoneBlow((held_keys_ & input::GbaKeyMask(input::GbaKey::Microphone)) != 0u);
     if (!input.microphone.empty()) {
         core_->PushMicrophoneSamples(input.microphone.data(), input.microphone.size());

@@ -1,6 +1,7 @@
 #include "AppWindow.h"
 #include "emugbds/input/GbaKeys.h"
 
+#include <cmath>
 #include <string_view>
 
 namespace emugbds::frontend {
@@ -41,6 +42,7 @@ void App::HandleEvent(const SDL_Event& event) {
         };
         if (event.type == SDL_EVENT_WINDOW_FOCUS_LOST) {
             piano_keys_ = 0u;
+            paddle_motion_ = slide_dx_ = slide_dy_ = 0;
             held_mask_ = 0u; // keys released while unfocused never send KEYUP
             pad_mask_ = 0u;
             stick_mask_ = 0u;
@@ -223,6 +225,26 @@ void App::HandleEvent(const SDL_Event& event) {
             mouse_x_ = static_cast<int>(event.motion.x);
             mouse_y_ = static_cast<int>(event.motion.y);
             mouse_time_ = Clock::now();
+            if (!io.WantCaptureMouse && ShowingDs()) {
+                const auto accessory = session_->ds().core().memory().slot2_accessory();
+                if (accessory == core::Slot2Accessory::Paddle && mouse_down_ && SDL_GetMouseFocus() == window_) {
+                    int width = 0, height = 0;
+                    SDL_GetWindowSize(window_, &width, &height);
+                    if (mouse_x_ >= 0 && mouse_x_ < width && mouse_y_ >= 0 && mouse_y_ < height) {
+                        paddle_motion_ += event.motion.xrel * 8.0;
+                    }
+                } else if (accessory == core::Slot2Accessory::Slide) {
+                    slide_dx_ += event.motion.xrel;
+                    slide_dy_ += event.motion.yrel;
+                }
+            }
+        }
+        break;
+    case SDL_EVENT_MOUSE_WHEEL:
+        if (event.wheel.windowID == SDL_GetWindowID(window_) && !io.WantCaptureMouse && ShowingDs() &&
+            session_->ds().core().memory().slot2_accessory() == core::Slot2Accessory::Paddle) {
+            const double direction = event.wheel.direction == SDL_MOUSEWHEEL_FLIPPED ? -1.0 : 1.0;
+            paddle_motion_ += direction * event.wheel.y * 96.0;
         }
         break;
     default:
@@ -616,7 +638,8 @@ void App::SendInput() {
         ReadMotion(input);
     }
     if (ShowingDs()) {
-        const auto acc = session_->ds().core().memory().slot2_accessory();
+        const auto& bus = session_->ds().core().memory();
+        const auto acc = bus.slot2_accessory();
         if (acc == core::Slot2Accessory::GuitarGrip) {
             const bool* kb = SDL_GetKeyboardState(nullptr);
             uint8_t frets = 0u;
@@ -628,10 +651,21 @@ void App::SendInput() {
             }
             session_->ds().SetSlot2GuitarFrets(frets);
         } else if (acc == core::Slot2Accessory::Paddle) {
-            int win_w = 1;
-            SDL_GetWindowSize(window_, &win_w, nullptr);
-            const uint16_t pos = static_cast<uint16_t>(std::clamp(mouse_x_ * 0x0FFF / std::max(win_w, 1), 0, 0x0FFF));
-            session_->ds().SetSlot2Paddle(pos);
+            if (SDL_GetKeyboardFocus() == window_ && !ImGui::GetIO().WantCaptureKeyboard && !DialogHasKeys() && !Capturing()) {
+                const bool* keys = SDL_GetKeyboardState(nullptr);
+                if (keys) paddle_motion_ += (int{keys[SDL_SCANCODE_E]} - int{keys[SDL_SCANCODE_Q]}) * 32;
+            }
+            const int delta = static_cast<int>(std::fmod(paddle_motion_, 4096.0));
+            paddle_motion_ -= std::trunc(paddle_motion_);
+            if (delta) input.paddle_position = static_cast<uint16_t>((bus.slot2_paddle() + delta) & 0x0FFF);
+        } else if (acc == core::Slot2Accessory::Slide) {
+            const auto take_delta = [](double& motion) {
+                const int delta = static_cast<int>(std::clamp(motion, -32768.0, 32767.0));
+                motion -= std::trunc(motion);
+                return delta;
+            };
+            input.slide_dx = take_delta(slide_dx_);
+            input.slide_dy = take_delta(slide_dy_);
         } else if (acc == core::Slot2Accessory::MotionPak) {
             runtime::InputSnapshot m{};
             ReadMotion(m);
@@ -640,7 +674,8 @@ void App::SendInput() {
             session_->ds().SetSlot2PianoKeys(piano_keys_);
         }
     }
-    if (input.gba_press_mask != 0u || input.gba_release_mask != 0u || touch_changed || !input.microphone.empty() || HasSolarSensor() || HasMotionSensor()) {
+    if (input.gba_press_mask || input.gba_release_mask || touch_changed || !input.microphone.empty() || HasSolarSensor() ||
+        HasMotionSensor() || input.paddle_position || input.slide_dx || input.slide_dy) {
         std::string error;
         if (!session_->kernel().InjectInput(input, error)) {
             ShowError("Input failed: " + error);

@@ -23,10 +23,10 @@ constexpr std::array<const char*, 3> kBackendNames = {"opengl", "vulkan", "softw
 constexpr std::array<const char*, 7> kFilterNames = {
     "nearest", "bilinear", "sharp_bilinear", "lcd_grid", "subpixel_lcd", "crt_scanlines", "edge_smooth"};
 constexpr std::array<const char*, 4> kLayoutNames = {"vertical", "horizontal", "hybrid", "single"};
-constexpr std::array<const char*, 8> kSlot2Names = {"auto", "none", "rumble", "ram", "guitar", "paddle", "motion", "piano"};
+constexpr std::array<const char*, 9> kSlot2Names = {"auto", "none", "rumble", "ram", "guitar", "paddle", "motion", "piano", "slide"};
 constexpr std::array<const char*, 3> kVsyncNames = {"off", "on", "adaptive"};
 
-constexpr std::array<std::pair<const char*, bool Settings::*>, 24> kFlags = {{
+constexpr std::array<std::pair<const char*, bool Settings::*>, 25> kFlags = {{
     {"ds_swap", &Settings::ds_swap},
     {"ds_3d_texture_filter", &Settings::ds_3d_texture_filter},
     {"ds_widescreen", &Settings::ds_widescreen},
@@ -40,6 +40,7 @@ constexpr std::array<std::pair<const char*, bool Settings::*>, 24> kFlags = {{
     {"rewind_enabled", &Settings::rewind_enabled},
     {"gba_via_ds_firmware", &Settings::gba_via_ds_firmware},
     {"dsi_sd_card", &Settings::dsi_sd_card},
+    {"dldi_enabled", &Settings::dldi_enabled},
     {"dsi_sd_write_back", &Settings::dsi_sd_write_back},
     {"prefer_dsi_mode", &Settings::prefer_dsi_mode},
     {"muted", &Settings::muted},

@@ -1129,6 +1129,24 @@ void TestRewindAndCheats(TestContext& t) {
     std::filesystem::remove_all(dir);
 }
 
+void TestDsPeripheralsSettings(TestContext& t) {
+    const auto path = FreshFolder("ds-peripherals-settings") / "emugbds.ini";
+    frontend::Settings settings;
+    t.Expect(!settings.dldi_enabled, "default settings leave DLDI patching off without an image");
+    settings.dldi_enabled = true;
+    settings.dsi_sd_card = false;
+    settings.dsi_sd_image = "virtual cards/homebrew.img";
+    settings.dsi_sd_write_back = true;
+    std::string error;
+    for (const auto accessory : {core::Slot2Accessory::Paddle, core::Slot2Accessory::Slide}) {
+        settings.slot2_accessory = accessory;
+        frontend::Settings loaded;
+        t.Expect(settings.Save(path, error) && loaded.Load(path, error) && loaded.slot2_accessory == accessory &&
+            loaded.dldi_enabled && !loaded.dsi_sd_card && loaded.dsi_sd_image == settings.dsi_sd_image &&
+            loaded.dsi_sd_write_back, "the accessory and shared SD settings survive an INI round-trip");
+    }
+}
+
 } // namespace
 
 std::vector<NamedTest> FrontendTests() {
@@ -1136,6 +1154,7 @@ std::vector<NamedTest> FrontendTests() {
         {"gb_session", &TestGbSession},
         {"rewind_and_cheats", &TestRewindAndCheats},
         {"frontend_settings", &TestFrontendSettings},
+        {"ds_peripherals_settings", &TestDsPeripheralsSettings},
         {"controller_profiles", &TestControllerProfiles},
         {"save_slots", &TestSaveSlots},
         {"save_ownership", &TestSaveOwnership},

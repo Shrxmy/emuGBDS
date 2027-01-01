@@ -71,6 +71,11 @@ void StartCpu(arm::ArmCpu& cpu, uint32_t entry, const BootStacks& stacks) {
 
 bool Core::CpuHost::OnSoftwareInterrupt(uint8_t swi_imm, uint32_t next_pc, bool from_thumb, std::string& error) {
     arm::ArmCpu& cpu = arm9_ ? core_.arm9_ : core_.arm7_;
+    if (arm9_ && !from_thumb && swi_imm >= 0xF0u && swi_imm <= 0xF5u &&
+        core_.bus_.HandleDldiSwi(next_pc - 4u, cpu.state().r)) {
+        cpu.state().r[15] = next_pc;
+        return true;
+    }
     if (arm9_ ? !core_.bus_.HasBios9() : !core_.bus_.HasBios7()) {
         return HleBios::HandleSwi(arm9_, cpu, core_.bus_, swi_imm, next_pc, from_thumb, error);
     }
@@ -179,7 +184,7 @@ bool Core::Initialize(std::string& error) {
 }
 
 bool Core::LoadPrimaryRom(const std::filesystem::path& rom_path, std::string& error) {
-    if (!FlushSave(error)) {
+    if (!FlushSave(error) || (!bus_.dsi_sd() && !bus_.FlushSd(error))) {
         return false; // Keep the previous game's unsaved changes rather than dropping them.
     }
     if (!rom_path.empty()) {
@@ -1013,8 +1018,9 @@ bool Core::DirectBootBinary(const core::RomImage& rom, const nds::NdsCartridgeHe
             for (uint32_t i = 0; i < size; ++i) bus.Write8(ram_address + i, bytes[i]);
             return true;
         }
+        const bool patched = bus_.dldi_patched() && &bus == &bus_.arm9();
         for (uint32_t i = 0u; i < size; ++i) {
-            bus.Write8(ram_address + i, rom[rom_offset + i]);
+            bus.Write8(ram_address + i, patched ? bus_.io().card().RomByte(rom_offset + i) : rom[rom_offset + i]);
         }
         return true;
     };

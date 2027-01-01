@@ -43,7 +43,8 @@ public:
         std::string& error);
     bool Initialize(std::string& error);
     bool ConfigureDsiSd(bool enabled, const std::filesystem::path& path, std::string& error, bool write_back = false) { return bus_.ConfigureDsiSd(enabled, path, error, write_back); }
-    bool FlushDsiSd(std::string& error) { return !bus_.dsi_sd() || bus_.dsi_sd()->Flush(error); }
+    void ConfigureDldi(bool enabled, std::filesystem::path path, bool write_back) { bus_.ConfigureDldi(enabled, std::move(path), write_back); }
+    bool FlushDsiSd(std::string& error) { return bus_.FlushSd(error); }
     bool LoadDsiNand(const std::filesystem::path& path, std::string& error) { return bus_.LoadDsiNand(path, error); }
     // Explicit executable direct boot; does not execute or replace firmware bootloaders.
     bool LoadNandTitle(const std::string& path, std::string& error);
@@ -70,6 +71,7 @@ public:
     void SetSlot2Accessory(core::Slot2Accessory accessory) noexcept { bus_.SetSlot2Accessory(accessory); }
     void SetSlot2GuitarFrets(uint8_t frets) noexcept { bus_.SetSlot2GuitarFrets(frets); }
     void SetSlot2Paddle(uint16_t pos) noexcept { bus_.SetSlot2Paddle(pos); }
+    void AddSlot2SlideMotion(int x, int y) noexcept { bus_.AddSlot2SlideMotion(x, y); }
     void SetSlot2Motion(int x, int y) noexcept { bus_.SetSlot2Motion(x, y); }
     void SetSlot2PianoKeys(uint16_t keys) noexcept { bus_.SetSlot2PianoKeys(keys); }
     void SetSunlight(uint32_t percent) noexcept { bus_.SetSunlight(percent); } // for a Boktai cartridge in Slot-2

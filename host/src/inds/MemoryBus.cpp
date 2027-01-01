@@ -2,6 +2,7 @@
 #include "emugbds/core/StateStream.h"
 #include "emugbds/inds/DefaultFirmware.h"
 #include "emugbds/inds/HleBios.h"
+#include "emugbds/nds/NdsCartridgeHeader.h"
 
 #include "emugbds/core/SaveFile.h"
 
@@ -14,6 +15,80 @@ namespace emugbds::inds {
 namespace {
 
 constexpr uint32_t kIoRegion = 0x04u;
+constexpr std::array<uint8_t, 12> kDldiMagic = {0xED, 0xA5, 0x8D, 0xBF, ' ', 'C', 'h', 'i', 's', 'h', 'm', 0};
+constexpr uint32_t kDldiSwi = 0xEFD1D1F0u;
+constexpr uint32_t kBxLr = 0xE12FFF1Eu;
+
+uint32_t ReadLe32(const uint8_t* bytes) noexcept {
+    return uint32_t{bytes[0]} | (uint32_t{bytes[1]} << 8u) | (uint32_t{bytes[2]} << 16u) | (uint32_t{bytes[3]} << 24u);
+}
+
+// GBATEK "DS Cart DLDI Driver". Replace the interface and code in a sparse ROM
+// overlay that both the BIOS cartridge path and direct boot see.
+std::vector<GameCard::DldiPatch> BuildDldiPatches(const core::RomImage& rom, const nds::NdsCartridgeHeaderInfo& header) {
+    std::vector<GameCard::DldiPatch> patches;
+    constexpr size_t first = 0x200u;
+    if (rom.size() <= first) return patches;
+    const uint8_t* end = rom.data() + rom.size();
+    const uint8_t* cursor = rom.data() + first;
+    while ((cursor = std::find(cursor, end, kDldiMagic.front())) != end) {
+        GameCard::DldiPatch patch;
+        if (static_cast<size_t>(end - cursor) < patch.bytes.size()) break;
+        const uint8_t* stub = cursor++;
+        const auto offset = static_cast<uint32_t>(stub - rom.data());
+        if ((offset & 3u) || !std::equal(kDldiMagic.begin(), kDldiMagic.end(), stub) || stub[0x0C] != 1u) continue;
+        const unsigned allocated_size = stub[0x0F];
+        if (allocated_size < 8u || allocated_size > 15u) continue;
+        const uint32_t reserved = 1u << allocated_size;
+        if (static_cast<size_t>(end - stub) < reserved) continue;
+        const uint64_t stub_end = uint64_t{offset} + reserved;
+        if (offset < uint64_t{header.arm7_rom_offset} + header.arm7_size && stub_end > header.arm7_rom_offset) continue;
+        const uint64_t arm9_end = uint64_t{header.arm9_rom_offset} + header.arm9_size;
+        const bool in_arm9 = offset >= header.arm9_rom_offset && offset < arm9_end;
+        uint32_t text = ReadLe32(stub + 0x40);
+        if (!text) {
+            const uint32_t startup = ReadLe32(stub + 0x68) & ~1u;
+            if (startup >= 0x80u) text = startup - 0x80u;
+        }
+        if (in_arm9) {
+            const uint64_t address = uint64_t{header.arm9_ram_address} + offset - header.arm9_rom_offset;
+            if (stub_end > arm9_end) continue;
+            // The declared address can differ from the initial load address
+            // when ARM9 startup code copies the driver to its final location.
+            if (!text && address < 0x04000000u) text = static_cast<uint32_t>(address);
+        } else if ((ReadLe32(stub + 0x68) & ~1u) != uint64_t{text} + 0x80u) {
+            continue;
+        }
+        if ((text & 3u) || text < 0x02000000u || text > 0x04000000u - reserved) continue;
+
+        patch.offset = offset;
+        auto& bytes = patch.bytes;
+        const auto put = [&](size_t field, uint32_t value) {
+            for (unsigned i = 0; i < 4; ++i) bytes[field + i] = static_cast<uint8_t>(value >> (8u * i));
+        };
+        std::copy(kDldiMagic.begin(), kDldiMagic.end(), bytes.begin());
+        bytes[0x0C] = 1u;
+        bytes[0x0D] = 8u; // The driver occupies less than 256 bytes.
+        bytes[0x0F] = static_cast<uint8_t>(allocated_size);
+        constexpr char name[] = "emuGBDS virtual SD";
+        std::copy(std::begin(name), std::end(name), bytes.begin() + 0x10);
+        put(0x40, text);
+        // Empty glue, GOT and BSS. The stub code contains no absolute references.
+        for (size_t field = 0x44; field < 0x60; field += 4) put(field, text + static_cast<uint32_t>(bytes.size()));
+        put(0x60, 0x53424745u); // "EGBS"
+        put(0x64, 0x23u); // FEATURE_SLOT_NDS | FEATURE_MEDIUM_CANREAD | FEATURE_MEDIUM_CANWRITE
+        for (uint32_t operation = 0; operation < 6; ++operation) {
+            const uint32_t entry = 0x80u + operation * 8u;
+            put(0x68u + operation * 4u, text + entry);
+            put(entry, kDldiSwi + operation);
+            put(entry + 4u, kBxLr);
+        }
+        patches.push_back(patch);
+        cursor = stub + reserved;
+    }
+    rom.ReleasePages();
+    return patches;
+}
 
 // Byte-lane mask of an aligned access of `size` bytes within its 32-bit word.
 uint32_t LaneMask(uint32_t address, uint32_t size) {
@@ -401,6 +476,63 @@ bool MemoryBus::ConfigureDsiSd(bool enabled, const std::filesystem::path& path, 
     return dsi_->sd.Open(path, error, write_back);
 }
 
+void MemoryBus::ConfigureDldi(bool enabled, std::filesystem::path path, bool write_back) {
+    dldi_enabled_ = !dsi_ && (enabled || !path.empty());
+    dldi_image_ = std::move(path);
+    dldi_write_back_ = write_back;
+}
+
+bool MemoryBus::FlushSd(std::string& error) {
+    DsiSdCard* card = dsi_ ? &dsi_->sd : dldi_sd_.get();
+    return !card || card->Flush(error);
+}
+
+bool MemoryBus::HandleDldiSwi(uint32_t pc, std::array<uint32_t, 16>& registers) {
+    if (!dldi_sd_ || pc >= 0x04000000u) return false;
+    const uint8_t* instruction = cp15_.itcm_enabled() && !cp15_.itcm_load_mode() && pc < cp15_.itcm_size()
+        ? &itcm_[pc & (Cp15::kItcmPhysicalSize - 1u)] : Arm9Pointer(pc, false, false);
+    if (!instruction) return false;
+    const uint32_t operation = ReadLe32(instruction) - kDldiSwi;
+    if (operation >= 6u) return false;
+
+    const bool write = operation == 3u;
+    if (operation != 2u && !write) {
+        registers[0] = 1u; // startup, inserted, clear status and shutdown
+        return true;
+    }
+    const uint32_t sector = registers[0], count = registers[1], buffer = registers[2];
+    registers[0] = 0u;
+    static constexpr uint32_t sector_size = static_cast<uint32_t>(DsiSdCard::Sector{}.size());
+    const uint64_t bytes = uint64_t{count} * sector_size;
+    if (sector > dldi_sd_->sector_count() || count > dldi_sd_->sector_count() - sector ||
+        (count && (!buffer || uint64_t{buffer} + bytes > 0x04000000u))) return true;
+
+    // RAM and TCM mappings are aligned to at least 512 bytes. Validate every
+    // mapped chunk before touching the card or overwriting any guest memory.
+    const auto chunk = [](uint32_t address) { return sector_size - (address & (sector_size - 1u)); };
+    for (uint64_t offset = 0; offset < bytes;) {
+        const uint32_t address = buffer + static_cast<uint32_t>(offset);
+        if (!Arm9Pointer(address, !write, true)) return true;
+        offset += chunk(address);
+    }
+    DsiSdCard::Sector data{};
+    uint32_t address = buffer;
+    for (uint32_t i = 0; i < count; ++i) {
+        if (!write && !dldi_sd_->ReadSectors(sector + i, 1, data.data())) return true;
+        for (uint32_t done = 0; done < sector_size;) {
+            const uint32_t length = std::min(chunk(address), sector_size - done);
+            uint8_t* ram = Arm9Pointer(address, !write, true);
+            if (write) std::memcpy(data.data() + done, ram, length);
+            else std::memcpy(ram, data.data() + done, length);
+            done += length;
+            address += length;
+        }
+        if (write && !dldi_sd_->WriteSectors(sector + i, 1, data.data())) return true;
+    }
+    registers[0] = 1u;
+    return true;
+}
+
 bool MemoryBus::LoadDsiNand(const std::filesystem::path& path, std::string& error) {
     if (!dsi_) { error = "NAND requires DSi mode"; return false; }
     return dsi_->nand.Open(path, error);
@@ -440,11 +572,30 @@ void MemoryBus::LoadDefaultFirmware() {
 }
 
 bool MemoryBus::LoadNdsRom(const std::filesystem::path& rom_path, std::string& error) {
-    return nds_rom_.Load(rom_path, error);
+    core::RomImage rom;
+    if (!rom.Load(rom_path, error)) return false;
+    std::vector<GameCard::DldiPatch> patches;
+    if (dldi_enabled_) {
+        nds::NdsCartridgeHeaderInfo header;
+        std::string header_error;
+        if (nds::InspectNdsCartridgeHeader(rom.data(), rom.size(), header, header_error)) {
+            patches = BuildDldiPatches(rom, header);
+        }
+    }
+    std::unique_ptr<DsiSdCard> card;
+    if (!patches.empty()) {
+        card = std::make_unique<DsiSdCard>();
+        if (!dldi_image_.empty() && !card->Open(dldi_image_, error, dldi_write_back_)) return false;
+    }
+    nds_rom_ = std::move(rom);
+    io_.card().SetDldiPatches(std::move(patches));
+    dldi_sd_ = std::move(card);
+    return true;
 }
 
 void MemoryBus::SetSlot2Accessory(core::Slot2Accessory accessory) {
     slot2_accessory_ = dsi_ ? core::Slot2Accessory::None : accessory;
+    slide_ = {};
     slot2_ram_unlocked_ = false;
     rumble_latch_ = false;
     rumble_frames_ = 0;
@@ -474,6 +625,8 @@ bool MemoryBus::LoadSlot2Rom(const std::filesystem::path& rom_path, std::string&
 
 void MemoryBus::ClearNdsRom() {
     nds_rom_ = {};
+    io_.card().SetDldiPatches({});
+    dldi_sd_.reset();
 }
 
 void MemoryBus::ClearSlot2Rom() {
@@ -517,6 +670,7 @@ void MemoryBus::ResetMemory(bool warm) {
     rumble_latch_ = false;
     slot2_ram_unlocked_ = false;
     ResetSlot2Gpio();
+    slide_ = {};
     if (!warm) std::fill(slot2_ram_.begin(), slot2_ram_.end(), 0u);
     arm7_main_ram_accessed_ = false;
     for (auto* region : {&main_ram_, &shared_wram_, &arm7_wram_, &itcm_, &dtcm_}) {
@@ -775,6 +929,10 @@ uint32_t MemoryBus::Read(bool arm9, uint32_t address, uint32_t size, bool use_tc
             return value;
         }
         const auto accessory = slot2_accessory();
+        if (accessory == core::Slot2Accessory::Slide) {
+            const uint32_t halfwords = slide_.Read(address & ~1u) | (uint32_t{slide_.Read((address & ~1u) + 2u)} << 16u);
+            return (halfwords >> ((address & 1u) * 8u)) & (0xFFFFFFFFu >> ((4u - size) * 8u));
+        }
         if (accessory == core::Slot2Accessory::MemoryExpansion) {
             uint32_t value = 0;
             // Read-only option-pak identification; normal ROM space is pulled high.
@@ -879,7 +1037,11 @@ void MemoryBus::Write(bool arm9, uint32_t address, uint32_t value, uint32_t size
             return;
         }
         const auto accessory = slot2_accessory();
-        if (accessory == core::Slot2Accessory::RumblePak) {
+        if (accessory == core::Slot2Accessory::Slide) {
+            for (uint32_t lane = 0; lane < size; lane += 2u) {
+                slide_.Write(static_cast<uint16_t>(value >> (lane * 8u)));
+            }
+        } else if (accessory == core::Slot2Accessory::RumblePak) {
             // AD1 drives a spring actuator: changes produce pulses, a steady level does not.
             for (uint32_t lane = 0; lane < size; lane += 2) {
                 const bool next = ((value >> (lane * 8)) & 2u) != 0;
@@ -935,7 +1097,9 @@ void MemoryBus::SyncState(core::StateStream& s) {
     if (s.version() >= core::StateStream::kSlot2AccessoryVersion) {
         s.Tag("SL2A");
         s.Value(slot2_accessory_);
-        s.Require(slot2_accessory_ >= core::Slot2Accessory::Auto && slot2_accessory_ <= core::Slot2Accessory::EasyPiano);
+        const auto last = s.version() >= core::StateStream::kDsPeripheralsVersion
+            ? core::Slot2Accessory::Slide : core::Slot2Accessory::EasyPiano;
+        s.Require(slot2_accessory_ >= core::Slot2Accessory::Auto && slot2_accessory_ <= last);
         s.Value(slot2_ram_unlocked_);
         s.Value(rumble_latch_);
         s.Value(rumble_frames_);
@@ -955,6 +1119,18 @@ void MemoryBus::SyncState(core::StateStream& s) {
         solar_.SyncState(s);
     } else if (s.loading()) {
         ResetSlot2Gpio();
+    }
+    if (!dsi_ && s.version() >= core::StateStream::kDsPeripheralsVersion) {
+        s.Tag("DSPH");
+        s.Value(paddle_pos_);
+        s.Require(paddle_pos_ <= 0x0FFFu);
+        slide_.SyncState(s);
+        bool patched = dldi_patched();
+        s.Value(patched);
+        s.Require(patched == dldi_patched());
+        if (patched && s.ok()) dldi_sd_->SyncState(s);
+    } else if (s.loading()) {
+        slide_ = {};
     }
     if (dsi_) {
         s.Tag("TWLM");

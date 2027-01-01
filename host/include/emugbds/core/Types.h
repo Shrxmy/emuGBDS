@@ -33,7 +33,7 @@ enum class DsBootMode {
     Direct,
 };
 
-enum class Slot2Accessory { Auto, None, RumblePak, MemoryExpansion, GuitarGrip, Paddle, MotionPak, EasyPiano };
+enum class Slot2Accessory { Auto, None, RumblePak, MemoryExpansion, GuitarGrip, Paddle, MotionPak, EasyPiano, Slide };
 
 struct BootRequest {
     int ds_3d_scale = 1;
@@ -55,6 +55,7 @@ struct BootRequest {
     std::optional<std::filesystem::path> dsi_firmware_path;
     std::optional<std::filesystem::path> dsi_nand_path;
     bool dsi_sd_card = true;
+    bool dldi_enabled = false;
     std::string dsi_sd_image;
     bool dsi_sd_write_back = false; // guest writes go into dsi_sd_image when the game is closed
     DsBootMode ds_boot_mode = DsBootMode::Auto;
