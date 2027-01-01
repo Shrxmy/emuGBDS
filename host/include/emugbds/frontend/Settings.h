@@ -165,6 +165,8 @@ struct Settings {
     bool pause_on_focus_loss = false;
     bool use_microphone = false; // the PC microphone feeds the DS microphone
     bool local_wireless = false; // opt-in: DS wifi and the GB and GBA link cables reach other emulator windows
+    bool ds_wfc_enabled = false; // opt-in virtual AP; takes precedence over DS local wireless
+    std::string ds_wfc_dns; // numeric IPv4 only; empty advertises the virtual gateway
     bool gba_wireless_adapter = false; // Link Cable by default; RFU can also detect its documented wake sequence
     std::string lan_peer_ip;     // and those on the PCs with these IPv4 addresses; empty: this PC only
     int lan_player_slot = 0;     // 1..4, or 0 for the first free one

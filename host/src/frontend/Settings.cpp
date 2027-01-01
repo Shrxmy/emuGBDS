@@ -2,6 +2,7 @@
 
 #include "emugbds/core/SaveFile.h"
 #include "emugbds/frontend/Text.h"
+#include "emugbds/inds/WfcAccessPoint.h"
 
 #include <algorithm>
 #include <cctype>
@@ -26,7 +27,7 @@ constexpr std::array<const char*, 4> kLayoutNames = {"vertical", "horizontal", "
 constexpr std::array<const char*, 9> kSlot2Names = {"auto", "none", "rumble", "ram", "guitar", "paddle", "motion", "piano", "slide"};
 constexpr std::array<const char*, 3> kVsyncNames = {"off", "on", "adaptive"};
 
-constexpr std::array<std::pair<const char*, bool Settings::*>, 26> kFlags = {{
+constexpr std::array<std::pair<const char*, bool Settings::*>, 27> kFlags = {{
     {"ds_swap", &Settings::ds_swap},
     {"ds_3d_texture_filter", &Settings::ds_3d_texture_filter},
     {"ds_widescreen", &Settings::ds_widescreen},
@@ -47,6 +48,7 @@ constexpr std::array<std::pair<const char*, bool Settings::*>, 26> kFlags = {{
     {"pause_on_focus_loss", &Settings::pause_on_focus_loss},
     {"use_microphone", &Settings::use_microphone},
     {"local_wireless", &Settings::local_wireless},
+    {"ds_wfc_enabled", &Settings::ds_wfc_enabled},
     {"gba_wireless_adapter", &Settings::gba_wireless_adapter},
     {"super_game_boy", &Settings::super_game_boy},
     {"show_status_bar", &Settings::show_status_bar},
@@ -381,6 +383,8 @@ bool Settings::Load(const std::filesystem::path& path, std::string& error, bool*
             }
         } else if (key == "lan_peer_ip") {
             lan_peer_ip = value;
+        } else if (key == "ds_wfc_dns") {
+            if (inds::WfcAccessPoint::ParseDns(value)) ds_wfc_dns = value;
         } else if (key == "lan_player_slot") {
             ReadNumber(value, 0, 4, lan_player_slot);
         } else if (key == "gpu_device") {
@@ -478,6 +482,7 @@ bool Settings::Save(const std::filesystem::path& path, std::string& error) const
            << "graphics_backend=" << kBackendNames[static_cast<size_t>(graphics_backend)] << "\n"
            << "gpu_device=" << gpu_device << "\n"
            << "lan_peer_ip=" << lan_peer_ip << "\n"
+           << "ds_wfc_dns=" << (inds::WfcAccessPoint::ParseDns(ds_wfc_dns) ? ds_wfc_dns : "") << "\n"
            << "lan_player_slot=" << lan_player_slot << "\n"
            << "video_filter=" << kFilterNames[static_cast<size_t>(video_filter)] << "\n"
            << "filter_strength=" << filter_strength << "\n"

@@ -5,10 +5,10 @@ gets usage statistics, crash reports or a list of your games.
 
 This page describes version 0.9.0.
 
-## It does not go online
+## Online features are off by default
 
-emuGBDS never connects to the internet by itself. It does not look for new versions, and nothing is downloaded or sent. The one thing
-that can leave your PC is multiplayer with the addresses you enter yourself, described below.
+emuGBDS never connects to the internet by itself. It does not look for new versions. Network traffic requires enabling multiplayer
+or DS Online Wi-Fi as described below. Both are off by default.
 
 **Release page** in **Tools → About emuGBDS** opens the project's page on GitHub in your browser, and only when you press it. From there the
 browser's own rules and the
@@ -32,6 +32,29 @@ network connections while a game runs, and sends to those ports on the addresses
 - An address outside your own network is used just the same: the packets then go over the internet.
 - If any part of the field is not a valid address, all of it is ignored and nothing leaves this PC.
 - The addresses are kept in `emugbds.ini`. The diagnostic report leaves them out.
+
+## DS Online Wi-Fi (WFC indirect AP)
+
+**Off by default**, independently of multiplayer. Turn it on in **Settings → General → DS Online Wi-Fi (WFC indirect AP)**,
+then restart the DS game. In the game's WFC Connection Setup, select the virtual open **emuGBDS** AP (channel 1).
+It takes precedence over DS local wireless when both switches are on. GB/GBA multiplayer is independent.
+
+- Disabled WFC emits no AP frames and opens no host sockets. Even when enabled, beacons, authentication, association,
+  ARP, DHCP and gateway ping stay inside the emulator and open no sockets.
+- Once associated, DS software can send UDP and TCP to numeric IPv4 destinations, including the internet or services on your
+  own PC/network. emuGBDS opens nonblocking outbound sockets on demand, with no incoming listener or automatic server discovery.
+  Payloads, such as game data or player names, go to the destinations selected by the DS software. The AP adds no encryption.
+- **WFC DNS server (IPv4)** advertises the numeric address you enter to the DS. DS DNS packets may reach that server;
+  the emulator never calls host DNS lookup APIs or inherits your PC's DNS servers. Empty advertises the virtual gateway
+  `10.64.0.1`, with no upstream DNS service. Queries addressed to the gateway are forwarded only when you configure a DNS address.
+- The AP is `10.64.0.1`, and DHCP assigns `10.64.0.2` with netmask `255.255.255.0`. These are virtual guest addresses;
+  your operating system sees ordinary outbound connections from emuGBDS.
+- The switch and DNS address are saved in `emugbds.ini`. Restarting/resetting the guest, loading a save state, powering down
+  Wi-Fi, leaving the AP or closing the game disconnects current WFC sockets. Idle flows expire and resource counts are bounded.
+- Host socket operations for WFC remain in `host/src/inds/UdpWifiLink.cpp`, the existing privacy-check allowlist entry.
+  Automated forwarding tests use only local `127.0.0.1` servers and never contact internet hosts.
+
+See [DS WFC notes](docs/DS_WFC.md) for setup, protocol limits and clean-room provenance.
 
 ## Microphone
 
@@ -86,5 +109,5 @@ for this query and for Vulkan rendering. Device information stays on your PC; th
 
 ## Checking this
 
-The source is open. `python tools/privacy-check.py --exe emugbds.exe` checks that nothing but local wireless, infrared and the link cable uses the network,
+The source is open. `python tools/privacy-check.py --exe emugbds.exe` checks that nothing but opt-in DS WFC, local wireless, infrared and the link cable uses the network,
 which addresses are built in and which libraries the program loads. It runs with the other tests.

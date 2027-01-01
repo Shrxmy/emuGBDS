@@ -152,6 +152,7 @@ set(EMUGBDS_INHOUSE_DS_SOURCES
     host/src/inds/Backup.cpp
     host/src/inds/Wifi.cpp
     host/src/inds/UdpWifiLink.cpp
+    host/src/inds/WfcAccessPoint.cpp
     host/src/inds/Sound.cpp
     host/src/inds/Spi.cpp
     host/src/inds/MathUnit.cpp

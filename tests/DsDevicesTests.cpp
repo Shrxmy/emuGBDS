@@ -1,9 +1,295 @@
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#undef small
+#endif
 #include "TestSupport.h"
 #include "emugbds/core/ConsoleClock.h"
 #include "emugbds/core/StateStream.h"
+#include "emugbds/inds/WfcAccessPoint.h"
+#include <thread>
 
 namespace emugbds::tests {
 namespace {
+
+// Synthetic 802.11 guest. All network destinations in this test are numeric loopback.
+struct WfcGuest {
+    using Bytes = std::vector<uint8_t>;
+    using Ap = emugbds::inds::WfcAccessPoint;
+    using Packet = emugbds::inds::WifiPacket;
+    emugbds::inds::MacAddress mac{0x02, 0, 0, 0, 0, 2};
+    uint16_t sequence = 0;
+    static uint16_t R16(const Bytes& b, size_t at) { return static_cast<uint16_t>((b[at] << 8) | b[at + 1]); }
+    static uint32_t R32(const Bytes& b, size_t at) { return (static_cast<uint32_t>(R16(b, at)) << 16) | R16(b, at + 2); }
+    static void W16(Bytes& b, size_t at, uint32_t n) { b[at] = static_cast<uint8_t>(n >> 8); b[at + 1] = static_cast<uint8_t>(n); }
+    static void W32(Bytes& b, size_t at, uint32_t n) { W16(b, at, n >> 16); W16(b, at + 2, n); }
+    static uint16_t Check(const Bytes& b) {
+        uint32_t sum = 0;
+        for (size_t i = 0; i < b.size(); i += 2) sum += (static_cast<uint32_t>(b[i]) << 8) | (i + 1 < b.size() ? b[i + 1] : 0);
+        while (sum > 65535) sum = (sum & 65535) + (sum >> 16);
+        return static_cast<uint16_t>(~sum);
+    }
+    static uint16_t Transport(uint32_t src, uint32_t dst, uint8_t proto, const Bytes& segment) {
+        Bytes pseudo(12, 0); W32(pseudo, 0, src); W32(pseudo, 4, dst); pseudo[9] = proto; W16(pseudo, 10, static_cast<uint32_t>(segment.size()));
+        pseudo.insert(pseudo.end(), segment.begin(), segment.end()); return Check(pseudo);
+    }
+    Bytes Frame(uint16_t fc, const Bytes& body = {}) {
+        Bytes b(24, 0); b[0] = static_cast<uint8_t>(fc); b[1] = static_cast<uint8_t>(fc >> 8);
+        std::copy(Ap::kBssid.begin(), Ap::kBssid.end(), b.begin() + 4);
+        std::copy(mac.begin(), mac.end(), b.begin() + 10);
+        std::copy(Ap::kBssid.begin(), Ap::kBssid.end(), b.begin() + 16);
+        const uint16_t seq = static_cast<uint16_t>(sequence++ << 4);
+        b[22] = static_cast<uint8_t>(seq); b[23] = static_cast<uint8_t>(seq >> 8);
+        b.insert(b.end(), body.begin(), body.end()); return b;
+    }
+    std::vector<Packet> Exchange(Ap& ap, Bytes frame = {}) {
+        std::vector<Packet> sent, received;
+        std::vector<emugbds::inds::MacAddress> peers;
+        if (!frame.empty()) sent.push_back({10, 0, 1, std::move(frame)});
+        ap.Exchange(mac, sent, received, peers); return received;
+    }
+    bool Associate(Ap& ap) {
+        Exchange(ap);
+        auto auth = Exchange(ap, Frame(0xB0, {0, 0, 1, 0, 0, 0}));
+        auto assoc = Exchange(ap, Frame(0x00, {0x21, 0, 1, 0, 0, 7, 'e', 'm', 'u', 'G', 'B', 'D', 'S', 1, 2, 0x82, 0x84}));
+        return auth.size() == 1 && auth[0].frame.size() == 30 && auth[0].frame[26] == 2 && auth[0].frame[28] == 0
+            && assoc.size() == 1 && assoc[0].frame.size() >= 30 && assoc[0].frame[26] == 0 && assoc[0].frame[28] == 1 && assoc[0].frame[29] == 0xC0;
+    }
+    Bytes Llc(uint16_t ether, const Bytes& payload) {
+        Bytes b{0xAA, 0xAA, 3, 0, 0, 0, static_cast<uint8_t>(ether >> 8), static_cast<uint8_t>(ether)};
+        b.insert(b.end(), payload.begin(), payload.end()); return Frame(0x0108, b);
+    }
+    Bytes Ip(uint8_t proto, uint32_t src, uint32_t dst, const Bytes& payload) {
+        Bytes b(20, 0); b[0] = 0x45; b[8] = 64; b[9] = proto; W16(b, 2, static_cast<uint32_t>(20 + payload.size()));
+        W32(b, 12, src); W32(b, 16, dst); W16(b, 10, Check(b)); b.insert(b.end(), payload.begin(), payload.end()); return Llc(0x0800, b);
+    }
+    Bytes Udp(uint32_t src, uint32_t dst, uint16_t sport, uint16_t dport, const Bytes& payload) {
+        Bytes b(8, 0); W16(b, 0, sport); W16(b, 2, dport); W16(b, 4, static_cast<uint32_t>(8 + payload.size()));
+        b.insert(b.end(), payload.begin(), payload.end()); const uint16_t c = Transport(src, dst, 17, b); W16(b, 6, c ? c : 65535);
+        return Ip(17, src, dst, b);
+    }
+    Bytes Tcp(uint16_t port, uint32_t seq, uint32_t ack, uint8_t flags, const Bytes& payload = {}, uint16_t window = 4096) {
+        Bytes b(20, 0); W16(b, 0, 49152); W16(b, 2, port); W32(b, 4, seq); W32(b, 8, ack); b[12] = 0x50; b[13] = flags; W16(b, 14, window);
+        b.insert(b.end(), payload.begin(), payload.end()); W16(b, 16, Transport(Ap::kClient, 0x7F000001, 6, b));
+        return Ip(6, Ap::kClient, 0x7F000001, b);
+    }
+    static bool ValidIp(const Bytes& frame, uint8_t proto) {
+        if (frame.size() < 52 || frame[0] != 8 || frame[1] != 2 || frame[30] != 8 || frame[31] != 0 || frame[41] != proto) return false;
+        const Bytes ip(frame.begin() + 32, frame.end());
+        if (R16(ip, 2) != ip.size() || Check(Bytes(ip.begin(), ip.begin() + 20)) != 0) return false;
+        const Bytes segment(ip.begin() + 20, ip.end());
+        return proto == 1 ? Check(segment) == 0 : Transport(R32(ip, 12), R32(ip, 16), proto, segment) == 0;
+    }
+};
+
+void TestIndsWfcProtocols(TestContext& t) {
+    using G = WfcGuest; using Ap = G::Ap; using Bytes = G::Bytes;
+    G guest; Ap off;
+    for (unsigned i = 0; i < 500; ++i) t.Expect(guest.Exchange(off, guest.Frame(0x40, {0, 0})).empty(), "disabled WFC emits no frames");
+    t.Expect(!off.enabled() && off.active_sockets() == 0 && off.sockets_opened() == 0, "disabled WFC opens zero sockets");
+    t.Expect(guest.Exchange(off, guest.Udp(Ap::kClient, 0x7F000001, 40000, 5000, {1})).empty()
+        && guest.Exchange(off, guest.Tcp(5000, 1000, 0, 2)).empty() && off.sockets_opened() == 0,
+        "disabled WFC cannot forward UDP or initiate TCP");
+    t.Expect(Ap::ParseDns("") == Ap::kGateway && Ap::ParseDns("127.0.0.1") == 0x7F000001u, "DNS accepts empty or numeric IPv4");
+    for (const char* bad : {"localhost", "1.2.3", "1.2.3.256", "01.2.3.4", "127.0.0.1,127.0.0.2", "0.0.0.0", "224.0.0.1", "255.255.255.255"})
+        t.Expect(!Ap::ParseDns(bad), "DNS refuses names, malformed and non-unicast addresses");
+    Ap invalid(true, "localhost"); t.Expect(!invalid.enabled() && guest.Exchange(invalid).empty(), "invalid DNS fails closed without socket activity");
+    Ap ap(true, "127.0.0.1");
+    auto frames = guest.Exchange(ap);
+    t.Expect(frames.size() == 1 && frames[0].channel == 1 && frames[0].frame[0] == 0x80 && frames[0].frame[36] == 0
+        && frames[0].frame[37] == 7 && std::memcmp(frames[0].frame.data() + 38, "emuGBDS", 7) == 0
+        && (frames[0].frame[34] & 0x11) == 1, "beacon advertises open emuGBDS on channel 1");
+    bool periodic = false;
+    for (unsigned i = 0; i < 400; ++i) if (!guest.Exchange(ap).empty()) periodic = true;
+    t.Expect(periodic, "beacons repeat every 100 TU of emulated time");
+    frames = guest.Exchange(ap, guest.Frame(0x40, {0, 0}));
+    t.Expect(frames.size() == 1 && frames[0].frame[0] == 0x50, "wildcard probe receives probe response");
+    t.Expect(guest.Exchange(ap, guest.Frame(0x40, {0, 3, 'b', 'a', 'd'})).empty(), "another SSID is ignored");
+    t.Expect(guest.Exchange(ap, guest.Udp(Ap::kClient, 0x7F000001, 40000, 5000, {1})).empty()
+        && ap.sockets_opened() == 0, "unassociated guest data cannot open host sockets");
+    frames = guest.Exchange(ap, guest.Frame(0xB0, {1, 0, 1, 0, 0, 0}));
+    t.Expect(frames.size() == 1 && frames[0].frame[28] == 13, "shared-key authentication is refused");
+    t.Expect(guest.Associate(ap), "open authentication and association return success and AID 1");
+    t.Expect(ap.sockets_opened() == 0, "beacons, probes and association open no host sockets");
+    Bytes arp(28, 0); G::W16(arp, 0, 1); G::W16(arp, 2, 0x0800); arp[4] = 6; arp[5] = 4; G::W16(arp, 6, 1);
+    std::copy(guest.mac.begin(), guest.mac.end(), arp.begin() + 8); G::W32(arp, 14, Ap::kClient); G::W32(arp, 24, Ap::kGateway);
+    frames = guest.Exchange(ap, guest.Llc(0x0806, arp));
+    t.Expect(frames.size() == 1 && frames[0].frame.size() == 60 && G::R16(frames[0].frame, 38) == 2
+        && G::R32(frames[0].frame, 46) == Ap::kGateway && std::equal(Ap::kBssid.begin(), Ap::kBssid.end(), frames[0].frame.begin() + 40), "ARP resolves the gateway to AP MAC");
+    Bytes dhcp(240, 0); dhcp[0] = 1; dhcp[1] = 1; dhcp[2] = 6; G::W32(dhcp, 4, 0x12345678);
+    std::copy(guest.mac.begin(), guest.mac.end(), dhcp.begin() + 28); G::W32(dhcp, 236, 0x63825363);
+    dhcp.insert(dhcp.end(), {53, 1, 1, 255});
+    const auto lease = [&](uint8_t type) {
+        const auto result = guest.Exchange(ap, guest.Udp(0, 0xFFFFFFFF, 68, 67, dhcp));
+        if (result.size() != 1 || !G::ValidIp(result[0].frame, 17) || result[0].frame.size() < 360) return false;
+        const auto& b = result[0].frame;
+        if (G::R32(b, 64) != 0x12345678 || G::R32(b, 76) != Ap::kClient || b[302] != type) return false;
+        bool dns = false, mask = false, gateway = false;
+        for (size_t at = 300; at + 1 < b.size() && b[at] != 255; at += 2 + b[at + 1]) {
+            if (b[at] == 6) dns = G::R32(b, at + 2) == 0x7F000001;
+            if (b[at] == 1) mask = G::R32(b, at + 2) == 0xFFFFFF00;
+            if (b[at] == 3) gateway = G::R32(b, at + 2) == Ap::kGateway;
+        }
+        return dns && mask && gateway;
+    };
+    t.Expect(lease(2), "DHCP Discover/Offer gives client, mask, gateway and configured numeric DNS with valid checksums");
+    dhcp[242] = 3; dhcp.pop_back(); dhcp.insert(dhcp.end(), {50, 4, 10, 64, 0, 2, 54, 4, 10, 64, 0, 1, 255});
+    t.Expect(lease(5), "DHCP Request/ACK preserves transaction and assigns 10.64.0.2");
+    Bytes ping{8, 0, 0, 0, 0x12, 0x34, 0, 1, 'p', 'i', 'n', 'g'}; G::W16(ping, 2, G::Check(ping));
+    frames = guest.Exchange(ap, guest.Ip(1, Ap::kClient, Ap::kGateway, ping));
+    t.Expect(frames.size() == 1 && G::ValidIp(frames[0].frame, 1) && frames[0].frame[52] == 0
+        && G::R16(frames[0].frame, 56) == 0x1234, "gateway ping preserves identifier and payload, with valid ICMP and IP checksums");
+    auto malformed = guest.Udp(Ap::kClient, 0x7F000001, 5000, 5001, {1, 2, 3}); malformed.back() ^= 1;
+    t.Expect(guest.Exchange(ap, malformed).empty() && ap.sockets_opened() == 0, "bad UDP checksum cannot open a socket");
+    malformed = guest.Udp(Ap::kClient, 0x7F000001, 5000, 5001, {1, 2, 3}); malformed[42] ^= 1;
+    t.Expect(guest.Exchange(ap, malformed).empty() && ap.sockets_opened() == 0, "bad IPv4 checksum cannot open a socket");
+    malformed = guest.Udp(Ap::kClient, 0x7F000001, 5000, 5001, {1, 2, 3});
+    G::W16(malformed, 38, 0x2000); G::W16(malformed, 42, 0);
+    G::W16(malformed, 42, G::Check(Bytes(malformed.begin() + 32, malformed.begin() + 52)));
+    t.Expect(guest.Exchange(ap, malformed).empty() && ap.sockets_opened() == 0, "IPv4 fragments with valid header checksum cannot open sockets");
+    guest.Exchange(ap, guest.Frame(0xA0, {1, 0}));
+    t.Expect(guest.Exchange(ap, guest.Ip(1, Ap::kClient, Ap::kGateway, ping)).empty(), "disassociation stops guest data");
+    t.Expect(guest.Associate(ap), "client may associate again"); guest.Exchange(ap, guest.Frame(0xC0, {1, 0}));
+    t.Expect(ap.active_sockets() == 0 && guest.Exchange(ap, guest.Ip(1, Ap::kClient, Ap::kGateway, ping)).empty(), "deauthentication stops guest data and closes flows");
+}
+
+#ifdef _WIN32
+struct WfcLoopbackServer {
+    SOCKET socket = INVALID_SOCKET;
+    uint16_t port = 0;
+    explicit WfcLoopbackServer(bool tcp, bool listen = true) {
+        socket = ::socket(AF_INET, tcp ? SOCK_STREAM : SOCK_DGRAM, tcp ? IPPROTO_TCP : IPPROTO_UDP);
+        if (socket == INVALID_SOCKET) return;
+        sockaddr_in address{}; address.sin_family = AF_INET; address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        if (::bind(socket, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) != 0 || (tcp && listen && ::listen(socket, 1) != 0)) return;
+        int size = sizeof(address);
+        if (::getsockname(socket, reinterpret_cast<sockaddr*>(&address), &size) != 0) return;
+        port = ntohs(address.sin_port); u_long nonblocking = 1; ::ioctlsocket(socket, FIONBIO, &nonblocking);
+    }
+    ~WfcLoopbackServer() { if (socket != INVALID_SOCKET) ::closesocket(socket); }
+};
+#endif
+
+void TestIndsWfcLoopback(TestContext& t) {
+#ifdef _WIN32
+    using G = WfcGuest; using Ap = G::Ap; using Bytes = G::Bytes;
+    WSADATA startup{}; const bool started = WSAStartup(MAKEWORD(2, 2), &startup) == 0;
+    t.Expect(started, "loopback test network starts"); if (!started) return;
+    {
+        WfcLoopbackServer udp(false), tcp(true);
+        t.Expect(udp.port != 0 && tcp.port != 0, "UDP and TCP test servers bind only ephemeral 127.0.0.1 ports");
+        if (!udp.port || !tcp.port) { WSACleanup(); return; }
+        G guest; Ap ap(true); t.Expect(guest.Associate(ap), "loopback guest associates independently of local wireless");
+        const Bytes message{'l', 'o', 'c', 'a', 'l', '-', 'e', 'c', 'h', 'o'};
+        guest.Exchange(ap, guest.Udp(Ap::kClient, 0x7F000001, 40000, udp.port, message));
+        bool udp_reply = false;
+        for (unsigned i = 0; i < 2000 && !udp_reply; ++i) {
+            char b[128]; sockaddr_in from{}; int size = sizeof(from);
+            const int n = ::recvfrom(udp.socket, b, sizeof(b), 0, reinterpret_cast<sockaddr*>(&from), &size);
+            if (n >= 0) ::sendto(udp.socket, b, n, 0, reinterpret_cast<const sockaddr*>(&from), size);
+            for (const auto& p : guest.Exchange(ap)) if (G::ValidIp(p.frame, 17))
+                udp_reply = G::R32(p.frame, 44) == 0x7F000001 && G::R16(p.frame, 54) == 40000 && Bytes(p.frame.begin() + 60, p.frame.end()) == message;
+            if (!udp_reply) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        t.Expect(udp_reply && ap.active_sockets() == 1, "UDP guest datagram and checksum-valid echo traverse AP and numeric loopback socket");
+        guest.Exchange(ap, guest.Udp(Ap::kClient, 0x7F000001, 40000, udp.port, message));
+        t.Expect(ap.sockets_opened() == 1, "same UDP tuple reuses its socket");
+
+        uint32_t guest_seq = 1001, server_seq = 0;
+        auto replies = guest.Exchange(ap, guest.Tcp(tcp.port, 1000, 0, 2));
+        SOCKET accepted = INVALID_SOCKET;
+        bool synack = false;
+        for (unsigned i = 0; i < 2000 && (!synack || accepted == INVALID_SOCKET); ++i) {
+            if (accepted == INVALID_SOCKET) accepted = ::accept(tcp.socket, nullptr, nullptr);
+            for (const auto& p : replies) if (G::ValidIp(p.frame, 6) && p.frame[65] == 0x12 && G::R32(p.frame, 60) == guest_seq) { server_seq = G::R32(p.frame, 56) + 1; synack = true; }
+            replies = guest.Exchange(ap);
+            if (!synack || accepted == INVALID_SOCKET) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        t.Expect(synack && accepted != INVALID_SOCKET, "TCP nonblocking connect to loopback completes before SYN-ACK, with valid checksums");
+        if (accepted != INVALID_SOCKET && synack) {
+            u_long nonblocking = 1; ::ioctlsocket(accepted, FIONBIO, &nonblocking);
+            guest.Exchange(ap, guest.Tcp(tcp.port, guest_seq, server_seq, 0x10));
+            const auto data = guest.Tcp(tcp.port, guest_seq, server_seq, 0x18, message);
+            replies = guest.Exchange(ap, data);
+            auto duplicate = data; duplicate[1] |= 8; guest.Exchange(ap, duplicate);
+            guest_seq += static_cast<uint32_t>(message.size());
+            Bytes from_guest; bool echo = false;
+            for (unsigned i = 0; i < 2000 && !echo; ++i) {
+                char b[128]; const int n = ::recv(accepted, b, sizeof(b), 0);
+                if (n > 0) { from_guest.insert(from_guest.end(), b, b + n); ::send(accepted, b, n, 0); }
+                for (const auto& p : replies) if (G::ValidIp(p.frame, 6) && (p.frame[65] & 8)) {
+                    echo = G::R32(p.frame, 56) == server_seq && G::R32(p.frame, 60) == guest_seq
+                        && Bytes(p.frame.begin() + 72, p.frame.end()) == message;
+                }
+                replies = guest.Exchange(ap);
+                if (!echo) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            t.Expect(echo && from_guest == message, "TCP PSH/ACK forwards and echoes exact bytes; Wi-Fi retries do not duplicate host writes");
+            bool retransmitted = false;
+            const auto retry_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+            while (std::chrono::steady_clock::now() < retry_deadline && !retransmitted) {
+                for (const auto& p : guest.Exchange(ap)) if (G::ValidIp(p.frame, 6) && (p.frame[65] & 8))
+                    retransmitted = G::R32(p.frame, 56) == server_seq && Bytes(p.frame.begin() + 72, p.frame.end()) == message;
+                if (!retransmitted) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            t.Expect(retransmitted, "unacknowledged TCP host data is retransmitted with the same sequence and checksum");
+            server_seq += static_cast<uint32_t>(message.size());
+            guest.Exchange(ap, guest.Tcp(tcp.port, guest_seq, server_seq, 0x10, {}, 0));
+            const char marker = '!'; ::send(accepted, &marker, 1, 0);
+            bool zero_window_data = false;
+            for (unsigned i = 0; i < 10; ++i) {
+                for (const auto& p : guest.Exchange(ap)) if (G::ValidIp(p.frame, 6) && p.frame.size() > 72) zero_window_data = true;
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            t.Expect(!zero_window_data, "zero guest receive window prevents host payload delivery");
+            replies = guest.Exchange(ap, guest.Tcp(tcp.port, guest_seq, server_seq, 0x10));
+            bool resumed = false;
+            for (unsigned i = 0; i < 2000 && !resumed; ++i) {
+                for (const auto& p : replies) if (G::ValidIp(p.frame, 6) && p.frame.size() == 73 && p.frame[72] == '!')
+                    resumed = G::R32(p.frame, 56) == server_seq;
+                replies = guest.Exchange(ap);
+                if (!resumed) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            t.Expect(resumed, "TCP resumes when guest advertises an open receive window");
+            ++server_seq; guest.Exchange(ap, guest.Tcp(tcp.port, guest_seq, server_seq, 0x10));
+            replies = guest.Exchange(ap, guest.Tcp(tcp.port, guest_seq, server_seq, 0x11)); ++guest_seq;
+            bool eof = false, fin = false;
+            for (unsigned i = 0; i < 2000 && !fin; ++i) {
+                char b[128]; const int n = ::recv(accepted, b, sizeof(b), 0);
+                if (n == 0 && !eof) { eof = true; ::shutdown(accepted, SD_SEND); }
+                for (const auto& p : replies) if (G::ValidIp(p.frame, 6) && (p.frame[65] & 1)) {
+                    fin = G::R32(p.frame, 56) == server_seq && G::R32(p.frame, 60) == guest_seq;
+                }
+                replies = guest.Exchange(ap);
+                if (!fin) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            t.Expect(eof && fin, "TCP guest FIN reaches host EOF and host FIN returns to guest");
+            guest.Exchange(ap, guest.Tcp(tcp.port, guest_seq, server_seq + 1, 0x10));
+            t.Expect(ap.active_sockets() == 1, "final TCP ACK cleans the flow while keeping UDP alive");
+            ::closesocket(accepted);
+        } else if (accepted != INVALID_SOCKET) ::closesocket(accepted);
+        WfcLoopbackServer refused(true, false); // bound but deliberately never listening: deterministic local connect failure
+        t.Expect(refused.port != 0, "connection-refusal test reserves a loopback TCP port without listening");
+        if (refused.port) {
+            replies = guest.Exchange(ap, guest.Tcp(refused.port, 2000, 0, 2));
+            bool reset = false;
+            for (unsigned i = 0; i < 2500 && !reset; ++i) {
+                for (const auto& p : replies) if (G::ValidIp(p.frame, 6) && (p.frame[65] & 4)) reset = G::R32(p.frame, 60) == 2001;
+                replies = guest.Exchange(ap);
+                if (!reset) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            t.Expect(reset && ap.active_sockets() == 1, "failed nonblocking TCP connect returns RST-ACK and closes the flow");
+        }
+        ap.Leave(); t.Expect(ap.active_sockets() == 0, "leaving the AP closes every host socket");
+    }
+    WSACleanup();
+#else
+    (void)t; // The existing host transport is Windows-only; protocol tests run everywhere.
+#endif
+}
 
 void TestIndsEmptyCardSlot(TestContext& t) {
     emugbds::inds::MemoryBus bus;
@@ -2370,6 +2656,8 @@ std::vector<NamedTest> DsDevicesTests() {
         {"inds_microphone", &TestIndsMicrophone},
         {"inds_touch_pressure", &TestIndsTouchPressure},
         {"inds_wifi", &TestIndsWifi},
+        {"inds_wfc_protocols", &TestIndsWfcProtocols},
+        {"inds_wfc_loopback", &TestIndsWfcLoopback},
         {"inds_wifi_link", &TestIndsWifiLink},
         {"inds_backup_memory", &TestIndsBackupMemory},
         {"inds_card_infrared", &TestIndsCardInfrared},

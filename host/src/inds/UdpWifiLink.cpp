@@ -1,4 +1,5 @@
 #include "emugbds/inds/UdpWifiLink.h"
+#include "emugbds/inds/WfcHostSocket.h"
 
 #include <algorithm>
 #include <cstring>
@@ -379,6 +380,83 @@ void UdpWifiLink::Leave() {
         SendTo(peer.address, peer.port, message);
     }
     peers_.clear();
+}
+
+// WFC's only host-network boundary. Every instance is created on demand by an
+// explicitly enabled AP, after association and validation of a guest packet.
+std::unique_ptr<WfcHostSocket> WfcHostSocket::Connect(bool tcp, uint32_t address, uint16_t port) {
+#ifdef _WIN32
+    WSADATA data{};
+    if (WSAStartup(MAKEWORD(2, 2), &data) != 0) return {};
+    const SOCKET s = ::socket(AF_INET, tcp ? SOCK_STREAM : SOCK_DGRAM, tcp ? IPPROTO_TCP : IPPROTO_UDP);
+    if (s == INVALID_SOCKET) { WSACleanup(); return {}; }
+    u_long nonblocking = 1;
+    if (::ioctlsocket(s, FIONBIO, &nonblocking) != 0) {
+        ::closesocket(s); WSACleanup(); return {};
+    }
+    const sockaddr_in destination = SocketAddress(address, port);
+    const int result = ::connect(s, reinterpret_cast<const sockaddr*>(&destination), sizeof(destination));
+    if (result != 0 && (!tcp || WSAGetLastError() != WSAEWOULDBLOCK)) {
+        ::closesocket(s); WSACleanup(); return {};
+    }
+    auto out = std::unique_ptr<WfcHostSocket>(new WfcHostSocket());
+    out->socket_ = static_cast<uintptr_t>(s);
+    out->status_ = result == 0 ? Status::Ready : Status::Connecting;
+    return out;
+#else
+    (void)tcp; (void)address; (void)port;
+    return {};
+#endif
+}
+
+WfcHostSocket::~WfcHostSocket() {
+#ifdef _WIN32
+    if (socket_ != ~uintptr_t{0}) { ::closesocket(static_cast<SOCKET>(socket_)); WSACleanup(); }
+#endif
+}
+
+WfcHostSocket::Status WfcHostSocket::Poll() {
+#ifdef _WIN32
+    if (status_ == Status::Connecting) {
+        const SOCKET s = static_cast<SOCKET>(socket_);
+        fd_set writable, failed;
+        FD_ZERO(&writable); FD_ZERO(&failed);
+        FD_SET(s, &writable); FD_SET(s, &failed);
+        timeval timeout{};
+        const int ready = ::select(0, nullptr, &writable, &failed, &timeout);
+        if (ready == SOCKET_ERROR) status_ = Status::Failed;
+        else if (ready > 0) {
+            int error = 0, size = sizeof(error);
+            status_ = ::getsockopt(s, SOL_SOCKET, SO_ERROR, reinterpret_cast<char*>(&error), &size) == 0
+                && error == 0 && !FD_ISSET(s, &failed) ? Status::Ready : Status::Failed;
+        }
+    }
+#endif
+    return status_;
+}
+
+int WfcHostSocket::Send(const uint8_t* data, size_t size) {
+#ifdef _WIN32
+    const int result = ::send(static_cast<SOCKET>(socket_), reinterpret_cast<const char*>(data), static_cast<int>(size), 0);
+    return result >= 0 ? result : WSAGetLastError() == WSAEWOULDBLOCK ? -1 : -2;
+#else
+    (void)data; (void)size; return -2;
+#endif
+}
+
+int WfcHostSocket::Receive(uint8_t* data, size_t size) {
+#ifdef _WIN32
+    const int result = ::recv(static_cast<SOCKET>(socket_), reinterpret_cast<char*>(data), static_cast<int>(size), 0);
+    return result >= 0 ? result : WSAGetLastError() == WSAEWOULDBLOCK ? -1 : -2;
+#else
+    (void)data; (void)size; return -2;
+#endif
+}
+
+void WfcHostSocket::ShutdownSend() {
+#ifdef _WIN32
+    ::shutdown(static_cast<SOCKET>(socket_), SD_SEND);
+#endif
 }
 
 } // namespace emugbds::inds

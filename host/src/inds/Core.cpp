@@ -137,6 +137,7 @@ bool Core::Configure(
 }
 
 void Core::EnableLocalWireless(bool enabled, const std::string& peer_ips, int player) {
+    enabled = enabled && !wfc_link_;
     if (enabled && !wifi_link_) {
         peer_ips_ = peer_ips;
         player_ = player;
@@ -154,6 +155,17 @@ void Core::EnableLocalWireless(bool enabled, const std::string& peer_ips, int pl
         wifi_link_.reset();
     }
     UpdateInfraredLink();
+}
+
+void Core::EnableWfc(bool enabled, const std::string& dns) {
+    bus_.io().wifi().set_link(nullptr);
+    wfc_link_.reset();
+    if (enabled) {
+        EnableLocalWireless(false);
+        wfc_link_ = std::make_unique<WfcAccessPoint>(true, dns);
+        if (!wfc_link_->enabled()) std::cerr << "[inds] WFC off: invalid numeric DNS IPv4 address\n";
+    }
+    bus_.io().wifi().set_link(wfc_link_ ? static_cast<WifiLink*>(wfc_link_.get()) : wifi_link_.get());
 }
 
 

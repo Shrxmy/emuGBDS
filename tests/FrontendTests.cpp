@@ -613,17 +613,28 @@ void TestFrontendSettings(TestContext& t) {
 
     // Multiplayer is opt-in, and so are other PCs.
     Settings lan;
+    t.Expect(!lan.ds_wfc_enabled && lan.ds_wfc_dns.empty(), "WFC is strictly opt-in, with no DNS override");
+    lan.ds_wfc_enabled = true;
+    lan.ds_wfc_dns = "127.0.0.1";
     t.Expect(!lan.local_wireless && lan.lan_peer_ip.empty() && lan.lan_player_slot == 0, "multiplayer is off at first, and for this PC only");
     lan.local_wireless = true;
     lan.lan_peer_ip = "192.168.1.42, 192.168.1.43";
     lan.lan_player_slot = 2;
     t.Expect(lan.Save(path, error), "LAN settings save");
     Settings lan_loaded;
+    t.Expect(lan_loaded.Load(path, error) && lan_loaded.ds_wfc_enabled && lan_loaded.ds_wfc_dns == "127.0.0.1", "WFC enabled and numeric DNS settings round-trip");
     t.Expect(lan_loaded.Load(path, error) && lan_loaded.local_wireless && lan_loaded.lan_peer_ip == lan.lan_peer_ip && lan_loaded.lan_player_slot == 2,
         "and come back");
     std::ofstream(path, std::ios::trunc) << "lan_player_slot=5\n";
     Settings lan_odd;
     t.Expect(lan_odd.Load(path, error) && lan_odd.lan_player_slot == 0, "a player who cannot be is Auto");
+    std::ofstream(path, std::ios::trunc) << "ds_wfc_dns=example.invalid\n";
+    Settings invalid_wfc;
+    t.Expect(invalid_wfc.Load(path, error) && invalid_wfc.ds_wfc_dns.empty() && !invalid_wfc.ds_wfc_enabled, "a DNS name is rejected without a host lookup");
+    invalid_wfc.ds_wfc_dns = "127.0.0.1\nds_wfc_enabled=1";
+    t.Expect(invalid_wfc.Save(path, error), "an invalid DNS value cannot inject settings");
+    Settings safe_wfc;
+    t.Expect(safe_wfc.Load(path, error) && !safe_wfc.ds_wfc_enabled && safe_wfc.ds_wfc_dns.empty(), "invalid DNS is not persisted");
 
     // Development builds of 0.6.0 could update themselves. Their settings are dropped, the rest of the file is kept.
     std::ofstream(path) << "update_check=1\nupdate_download=1\nupdate_days=7\nupdate_checked=1234567890\nupdate_seen=1\nupdate_skip=0.6.1\nvolume=40\n";

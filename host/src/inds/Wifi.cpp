@@ -1123,6 +1123,7 @@ void Wifi::SyncState(core::StateStream& s) {
     s.Require(tx_.slot <= TxSlot::None && tx_last_slot_ <= TxSlot::None && cycle_remainder_ < kCyclesPerSecond);
     s.Require(pending_cycles_ < kBatchCycles && now_us_ < uint64_t{1} << 62);
     if (s.loading()) {
+        if (link_ != nullptr) link_->Leave(); // host sessions cannot be rewound with guest sequence numbers
         transmitted_.clear();
         sent_.clear();
         next_exchange_us_ = now_us_ + kQuantumUs; // now_us_ jumped, and the other consoles did not

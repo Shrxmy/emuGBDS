@@ -1,6 +1,7 @@
 #include "AppWindow.h"
 
 #include "emugbds/inds/UdpWifiLink.h"
+#include "emugbds/inds/WfcAccessPoint.h"
 
 namespace emugbds::frontend {
 namespace {
@@ -190,6 +191,26 @@ void App::DrawGeneralPage() {
     HintTooltip("Auto suits windows on one PC: the first one opened is player 1. Across two PCs, set Player 1 on one and Player 2 on the other, "
         "or both take the first place. Only one window per PC can use a given number.");
     ImGui::EndDisabled();
+    if (ImGui::Checkbox("DS Online Wi-Fi (WFC indirect AP)", &settings_.ds_wfc_enabled)) {
+        SaveSettings();
+        ShowStatus("Takes effect when the game is restarted");
+    }
+    HintTooltip("Creates a virtual open emuGBDS access point for DS WFC Connection Setup and custom WFC servers. "
+        "Off by default. When enabled, DS software can contact network addresses, including the internet. "
+        "Works with Multiplayer off; takes precedence over DS local wireless when both are on.");
+    if (!wfc_dns_editing_) CopyToBuffer(settings_.ds_wfc_dns, wfc_dns_edit_.data(), wfc_dns_edit_.size());
+    ImGui::SetNextItemWidth(Px(280.0f));
+    ImGui::InputTextWithHint("WFC DNS server (IPv4)", "e.g. 178.62.43.212 (optional)", wfc_dns_edit_.data(), wfc_dns_edit_.size());
+    wfc_dns_editing_ = ImGui::IsItemActive();
+    const bool valid_dns = inds::WfcAccessPoint::ParseDns(wfc_dns_edit_.data()).has_value();
+    if (ImGui::IsItemDeactivatedAfterEdit() && valid_dns) {
+        settings_.ds_wfc_dns = wfc_dns_edit_.data();
+        SaveSettings();
+        ShowStatus("Takes effect when the game is restarted");
+    }
+    HintTooltip("Advertised to the DS by DHCP. Empty uses 10.64.0.1, without an upstream DNS server. "
+        "Enter a numeric IPv4 address for your custom WFC service. Host names are never looked up by the emulator.");
+    if (!valid_dns) ImGui::TextColored(ErrorColor(), "Enter one numeric IPv4 address, or leave empty. This value has not been saved.");
     ImGui::SeparatorText("Debugging");
     if (ImGui::Checkbox("Show debug console", &settings_.show_console)) {
         if (!options_.hidden) {

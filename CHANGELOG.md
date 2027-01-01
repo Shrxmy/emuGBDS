@@ -35,6 +35,11 @@ Multiplayer
 - Multiplayer is now **off by default**. Settings saved by an older version keep what they had.
 
 Nintendo DS
+- Added opt-in **DS Online Wi-Fi (WFC indirect AP)** in **Settings > General**: a virtual open **emuGBDS** AP on channel 1,
+  with ARP, DHCP, gateway ping and outbound IPv4 UDP/TCP proxying. Off by default; no host sockets or AP traffic while disabled.
+  A numeric WFC DNS override can be advertised to the DS for custom WFC services. WFC works with multiplayer off and takes
+  precedence over DS local wireless when both are enabled. Automated forwarding tests use loopback only; retail WFC game
+  compatibility is not yet verified. See [setup and protocol limits](docs/DS_WFC.md).
 - DS homebrew with DLDI support can use the virtual SD card, including the temporary FAT32 card and optional image write-back.
 - Turn the Taito Paddle Controller with the mouse wheel, horizontal drag, or Q/E. Move the mouse to use the Slide Controller.
   Both accessories are in **Settings > Nintendo DS**.
