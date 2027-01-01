@@ -20,6 +20,8 @@ namespace {
 
 // Datagram: "EGWL", version, type, sequence (u32), MAC (6), frame count (u16), then per frame
 // rate (u16), AID (u8), channel (u8), length (u16), bytes. All little-endian.
+// Note: DS wireless expects lockstep exchanges ~3900 times/sec, so a wired LAN works great
+// while jittery Wi-Fi will probably feel sluggish. TODO: add Linux/macOS POSIX socket backend.
 constexpr uint8_t kMagic[4] = {'E', 'G', 'W', 'L'};
 constexpr uint8_t kVersion = 3u;
 constexpr uint8_t kQuantum = 1u;

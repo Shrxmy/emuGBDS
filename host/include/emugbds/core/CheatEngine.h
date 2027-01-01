@@ -1,9 +1,9 @@
 #pragma once
 
-// Clean-room cheat code engine supporting:
-//   - Nintendo DS / DSi: Action Replay DS (ARDS) 64-bit code lines (0-E opcodes)
-//   - Game Boy Advance:  Raw RAM, CodeBreaker, and Action Replay/GameShark v3
-//   - Game Boy / GBC:    Game Genie ROM patches, GameShark and raw RAM writes
+// Cheat engine for DS/DSi (Action Replay), GBA (raw RAM, CodeBreaker, AR/GS v3),
+// and GB/GBC (Game Genie ROM patches, GameShark, raw RAM).
+// Note: every cheat format from the 90s/2000s invented its own creative way to
+// scramble addresses, so half of CheatEngine.cpp is just untangling bit-twiddling haha.
 
 #include "emugbds/core/Types.h"
 

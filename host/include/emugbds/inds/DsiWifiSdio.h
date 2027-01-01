@@ -12,9 +12,10 @@ class StateStream;
 
 namespace emugbds::inds {
 
-// Clean-room Atheros AR6002 SDIO Wi-Fi card model attached to DSi SDIO port 0 (4004A00h).
-// Implements SDIO Function 0 CCCR/FBR/CIS, Function 1 MBOX0/control/window registers,
-// BMI bootloader handshake, and minimal HTC/WMI control bring-up per GBATEK.
+// Atheros AR6002 SDIO Wi-Fi card model on DSi SDIO port 0 (4004A00h).
+// Handles Function 0 CCCR/FBR/CIS, Function 1 MBOX0/window regs, BMI handshake,
+// and just enough HTC/WMI bring-up so the DSi launcher stops complaining on boot.
+// TODO: wire up actual data endpoints if we ever add DSi-mode Wi-Fi networking.
 class DsiWifiSdio {
 public:
     DsiWifiSdio() { Reset(); }

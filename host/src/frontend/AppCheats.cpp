@@ -113,7 +113,6 @@ void App::DrawCheatsWindow() {
         ImGui::PopTextWrapPos();
         ImGui::Separator();
 
-        // Existing cheat list
         ImGui::BeginChild("##cheat_list", ImVec2(0.0f, Px(190.0f)), ImGuiChildFlags_Borders);
         if (cheats_.empty()) {
             ImGui::TextDisabled("No cheats for this game yet.");

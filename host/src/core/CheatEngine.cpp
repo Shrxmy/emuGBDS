@@ -58,7 +58,8 @@ std::optional<GbRomPatch> ParseGameGenie(std::string code) {
     if (patch.has_compare) {
         uint32_t tail = 0u;
         if (!ParseHex32(code.substr(6u), tail)) return std::nullopt;
-        // The hardware rejects G xor H in the interval 1..7; commercial codes normally use 8.
+        // Note: Game Genie hardware rejects (G ^ H) in 1..7; commercial codes almost always use 8.
+        // Also yes, rotating right by 2 and XORing with 0xBA is genuinely what the real cart did haha.
         const uint32_t check = (tail >> 8u) ^ ((tail >> 4u) & 0xFu);
         if (check > 0u && check < 8u) return std::nullopt;
         const uint32_t encoded = ((tail >> 4u) & 0xF0u) | (tail & 0xFu);
@@ -70,7 +71,8 @@ std::optional<GbRomPatch> ParseGameGenie(std::string code) {
 enum class GbaFormat { Auto, EncryptedAr3, RawAr3 };
 
 void DecodeAr3(CodePair& pair) {
-    // GBATEK, Pro Action Replay V3: the standard initial seeds and 32 rounds.
+    // 32-round TEA decrypt for GBA AR v3 (standard initial seeds from GBATEK).
+    // TODO: support custom-seed AR v3 master codes if anyone actually runs into one in the wild.
     constexpr uint32_t step = 0x9E3779B9u;
     const auto mix = [](uint32_t word, uint32_t sum, uint32_t left, uint32_t right) {
         return ((word << 4u) + left) ^ (word + sum) ^ ((word >> 5u) + right);

@@ -25,8 +25,9 @@ void WatchFileDrags(SDL_Window* window);
 void UnwatchFileDrags(SDL_Window* window);
 bool FileDragOver() noexcept;
 
-// Keeps the app ticking while Windows holds the window thread inside a modal move or resize loop.
-// Call both on the window's thread.
+// Note: Win32 hijacks the main thread inside DefWindowProc's modal loop whenever you
+// drag the title bar or resize border. This timer hook keeps the game ticking & drawing
+// so moving the window doesn't freeze your run haha. Call both on the window's thread.
 void WatchSizeMove(SDL_Window* window, std::function<void()> on_enter, std::function<void()> on_tick,
                    std::function<void()> on_exit);
 void UnwatchSizeMove(SDL_Window* window);

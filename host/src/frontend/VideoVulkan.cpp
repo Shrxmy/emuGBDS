@@ -606,6 +606,9 @@ bool VideoVulkan::Render(ImDrawData* data, VsyncMode vsync, const std::array<Scr
         if ((SDL_GetWindowFlags(v.window) & SDL_WINDOW_MINIMIZED) != 0) {
             return true;
         }
+        // Note: SDL's cached window size can lag behind when another app calls ShowWindow(SW_MINIMIZE)
+        // on us, so ask Vulkan for the real surface extent first. Passing 0x0 to swapchain creation
+        // makes NVIDIA immediately lose the device — fun times debugging that one haha.
         VkSurfaceCapabilitiesKHR caps{};
         Check(v.GetPhysicalDeviceSurfaceCapabilitiesKHR(v.physical, v.swap.Surface, &caps));
         if (caps.currentExtent.width == 0 || caps.currentExtent.height == 0) {
@@ -700,6 +703,9 @@ bool VideoVulkan::Render(ImDrawData* data, VsyncMode vsync, const std::array<Scr
         submit.pWaitDstStageMask = &stage;
         submit.commandBufferCount = 1;
         submit.pCommandBuffers = &frame.CommandBuffer;
+        // Index the signal semaphore by the *acquired image*, not SemaphoreIndex, or validation
+        // rightfully yells VUID-vkQueueSubmit-pSignalSemaphores-00067 when the presentation engine
+        // still holds an earlier swapchain image.
         VkSemaphore& render_done = v.swap.FrameSemaphores[v.swap.FrameIndex].RenderCompleteSemaphore;
         submit.signalSemaphoreCount = 1;
         submit.pSignalSemaphores = &render_done;

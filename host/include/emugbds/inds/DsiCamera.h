@@ -1,9 +1,9 @@
 #pragma once
 
-// Clean-room Nintendo DSi Camera interface (0x04004200..0x04004218), after GBATEK "DSi Cameras":
-//   CAM_MCNT (4004200h), CAM_CNT (4004202h), CAM_DAT (4004204h),
-//   CAM_SOFS (4004210h), CAM_EOFS (4004214h), ARM9 NDMA mode 11 & IRQ 25.
-// The sensors behind it are I2C devices (see DsiI2c).
+// DSi Camera controller (4004200h..4004218h): CAM_MCNT, CAM_CNT, CAM_DAT,
+// CAM_SOFS, CAM_EOFS, plus ARM9 NDMA mode 11 and IRQ 25.
+// The actual Aptina sensors hang off I2C (see DsiI2c).
+// Note: the CAM_CNT bit layout is wildly unintuitive — double-check GBATEK before touching any mask here.
 
 #include <array>
 #include <cstddef>

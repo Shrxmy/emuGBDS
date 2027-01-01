@@ -8,9 +8,9 @@ namespace {
 // CAM_CNT
 constexpr uint16_t kOverrun = 1u << 4, kFlush = 1u << 5, kVsyncIrq = 3u << 8, kErrorIrq = 1u << 10, kIrqEnable = 1u << 11,
     kToRgb = 1u << 13, kTrimming = 1u << 14, kTransfer = 1u << 15;
-constexpr uint32_t kFifoWords = 512u; // the usual block of 256 x 4 pixels
-// shortcut: the sensor runs at two LCD frames per picture (30 Hz), one line per LCD line, whatever its clocks are set
-// to; derive this from PLL and MODE_SENSOR_* if a game turns out to depend on another rate.
+constexpr uint32_t kFifoWords = 512u; // standard 256 x 4 pixel burst
+// TODO: derive sensor timing from PLL + MODE_SENSOR_* if anything ever cares about non-30Hz capture.
+// Right now we just clock it at 2 LCD frames per picture (30 Hz) and call it a day.
 constexpr uint32_t kLinesPerFrame = 2u * 263u;
 constexpr uint32_t kBlankLines = 32u; // from V-sync to the first line
 }

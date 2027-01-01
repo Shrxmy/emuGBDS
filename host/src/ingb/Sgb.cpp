@@ -18,6 +18,8 @@ Sgb::Sgb() {
 }
 
 void Sgb::WriteJoypad(uint8_t before, uint8_t after) {
+    // Note: SGB sends 128-bit command packets by bit-banging the joypad P14/P15 select lines.
+    // Peak 1994 Nintendo hardware engineering — zero extra pins, pure chaos haha.
     before &= 0x30; after &= 0x30;
     if ((before & 0x20) == 0 && (after & 0x20) != 0) { player_ = (player_ + 1) & players_; }
     if (after == before) { return; }
