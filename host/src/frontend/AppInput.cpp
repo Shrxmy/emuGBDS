@@ -306,8 +306,8 @@ void App::SwapScreens() {
 
 void App::HandleHotkey(const SDL_KeyboardEvent& key) {
     if (key.scancode == SDL_SCANCODE_ESCAPE) {
-        if (DialogHasKeys()) {
-            return; // it closes that, see BeginDialog and the questions
+        if (DialogHasKeys() || debug_focus_) {
+            return; // it closes that, see BeginDialog, DrawDebugWindow and the questions
         }
         if (fullscreen_) {
             ToggleFullscreen(); // the first Esc only leaves fullscreen

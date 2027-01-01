@@ -184,10 +184,6 @@ Then inspect:
 Shortcuts and buttons can be changed in Settings > Controls. What went wrong is in `emugbds.log`
 next to the exe.
 
-## SDL2 Runtime Note
+## SDL3 Runtime Note
 
-If SDL2 is missing at runtime, place `SDL2.dll` near:
-
-- `build/Release/emugbds.exe`
-
-or make sure the DLL location is in `PATH`.
+SDL3 is linked statically (`tools/setup-sdl3.ps1` prepares it), so `build/Release/emugbds.exe` runs by itself and needs no `SDL3.dll`.

@@ -1308,6 +1308,149 @@ void SaveStates(const fs::path& gba, const fs::path& other) {
     Expect(Bytes(second) == damaged, "and its file is left alone");
 }
 
+// Esc belongs to the panel while it is in front; every other key still goes to the game.
+void DebugPanelEscape(const fs::path& gba) {
+    Ui ui;
+    App& app = ui.app;
+    for (const bool game : {false, true}) {
+        const std::string when = game ? " with a game" : " without a game";
+        if (game) {
+            ui.Drop(gba);
+        }
+        ui.Room();
+        ui.Press(SDL_SCANCODE_F1);
+        ui.Click("CPU / IO", "Performance monitor"); // gives it the focus
+        Expect(app.show_debug_ && app.debug_focus_, "the CPU / IO panel is in front" + when);
+        if (game) {
+            SDL_Event event{};
+            event.type = SDL_EVENT_KEY_DOWN;
+            event.key.windowID = SDL_GetWindowID(app.window_);
+            event.key.scancode = app.bindings_[0];
+            event.key.down = true;
+            SDL_PushEvent(&event);
+            ui.Frames(1);
+            Expect((app.held_mask_ & 1u) != 0u, "the game still gets its keys");
+            ui.Press(app.bindings_[0]);
+        }
+        ui.Press(SDL_SCANCODE_ESCAPE);
+        Expect(!app.show_debug_ && !app.quit_ && !app.ask_quit_ && !app.popup_open_, "Esc closes only the CPU / IO panel" + when);
+    }
+    ui.Press(SDL_SCANCODE_ESCAPE);
+    Expect(app.popup_open_ && !app.quit_, "the next Esc asks about leaving the game");
+}
+
+// What `emugbds --interactive --load-state <file>` does.
+void LoadStateOption(const fs::path& gba) {
+    fs::path state;
+    uint64_t saved_at = 0u;
+    {
+        Ui ui;
+        ui.Drop(gba);
+        ui.Frames(40);
+        ui.app.SaveGameState(1);
+        saved_at = ui.session->gba().core().frame_counter();
+        state = SlotPath(ui.app.StatePath(), 1);
+    }
+    const auto run = [&](const fs::path& file, bool game, std::string& error) {
+        AppOptions options = Ui::Options();
+        options.has_rom = game;
+        if (game) options.boot.gba_rom_path = gba;
+        options.frame_limit = 3u;
+        options.load_state = file;
+        std::unique_ptr<Session> session;
+        uint64_t frames = 0u;
+        error.clear();
+        const bool ok = RunApp(options, session, frames, error);
+        return std::make_pair(ok, ok && session ? session->gba().core().frame_counter() : 0u);
+    };
+    std::string error;
+    Expect(run({}, true, error) == std::make_pair(true, uint64_t{3u}), "without a state the game starts from the beginning");
+    Expect(saved_at > 30u && run(state, true, error) == std::make_pair(true, saved_at + 3u), "with one it goes on from there");
+    const auto fails = [&](const fs::path& file, bool game) { return !run(file, game, error).first && error.find("Could not load the state: ") == 0u; };
+    Expect(fails(g_home / "no-such.state", true), "a missing state ends the program with an error");
+    const fs::path broken = g_home / "broken.state";
+    Write(broken, std::vector<uint8_t>(64u, 0x42u));
+    Expect(fails(broken, true), "and so does a broken one");
+    Expect(fails(state, false), "or one without a game");
+    fs::remove(broken);
+    fs::remove(state);
+}
+
+// A sideways screen has the same scale as an upright one, so a filter is as strong.
+void RotatedFilters(const fs::path& nds) {
+    Ui ui;
+    App& app = ui.app;
+    ui.Drop(nds);
+    const Settings original = app.settings_;
+    app.paused_ = true;
+    app.settings_.ds_scale = 2;
+    app.settings_.filter_strength = 100;
+    for (const VideoFilter filter : {VideoFilter::SubpixelLcd, VideoFilter::CrtScanlines}) {
+        app.settings_.video_filter = filter;
+        std::array<int, 4> light{};
+        for (int turn = 0; turn < 4; ++turn) {
+            app.settings_.ds_rotation = turn * 90;
+            app.ResizeWindow();
+            ui.Frames(2);
+            app.picture_.assign(app.picture_.size(), 0xFFFFFFFFu);
+            app.UploadPicture();
+            std::array<SDL_Rect, 2> src{}, dst{};
+            app.Screens(src, dst);
+            for (int i = 0; i < 4; ++i) { // the four window pixels of one console pixel
+                for (const int c : PixelAt(ui, dst[0].x + 40 + i % 2, dst[0].y + 40 + i / 2)) light[static_cast<size_t>(turn)] += c;
+            }
+        }
+        const auto [low, high] = std::minmax_element(light.begin(), light.end());
+        Expect(*high < 12 * 255 && *high - *low <= 12, "filter " + std::to_string(static_cast<int>(filter)) + " is as strong at every rotation: " +
+            std::to_string(*low) + " to " + std::to_string(*high));
+    }
+    app.settings_ = original;
+}
+
+void PerGameVideo(const fs::path& gba) {
+    Ui ui;
+    App& app = ui.app;
+    ui.Drop(gba);
+    const Settings original = app.settings_;
+    app.paused_ = true;
+    app.settings_.lcd_ghosting = false;
+    app.settings_.games[app.game_key_].lcd_ghosting = true;
+    app.has_prev_ = true;
+    ui.Frames(2);
+    Expect(!app.has_prev_, "a game's own LCD ghosting settles while it is paused");
+
+    app.settings_.video_filter = VideoFilter::Nearest;
+    ui.Settings("Video");
+    const Item* intensity = ui.Find("/##page_", "Filter intensity");
+    Expect(intensity != nullptr && !intensity->enabled, "Nearest has no intensity");
+    app.settings_.games[app.game_key_].video_filter = VideoFilter::LcdGrid;
+    ui.Frames(1);
+    intensity = ui.Find("/##page_", "Filter intensity");
+    Expect(intensity != nullptr && intensity->enabled, "but the filter the game has for itself does");
+
+    app.show_settings_ = false;
+    SDL_SetWindowSize(app.window_, 512, 424);
+    ui.Frames(3);
+    app.show_settings_ = true; // takes its size from the window as it opens
+    ui.Frames(3);
+    const auto& windows = ImGui::GetCurrentContext()->Windows;
+    const auto page = std::find_if(windows.begin(), windows.end(), [](const ImGuiWindow* window) {
+        return window->WasActive && std::string(window->Name).find("/##page_") != std::string::npos; });
+    Expect(page != windows.end() && (*page)->ScrollbarX && (*page)->ScrollMax.x > 0.0f && (*page)->OuterRectClipped.Max.x <= 512.0f, "a small window can scroll Settings sideways");
+    app.show_settings_ = false;
+
+    // A window someone sees stays within the screen.
+    app.settings_.games.clear();
+    app.settings_.gba_scale = 50;
+    app.options_.hidden = false;
+    app.ResizeWindow();
+    app.options_.hidden = true;
+    SDL_Rect screen{};
+    Expect(SDL_GetDisplayUsableBounds(SDL_GetDisplayForWindow(app.window_), &screen) && ui.WindowSize().first <= screen.w &&
+        ui.WindowSize().second <= screen.h, "a window larger than the screen is made to fit");
+    app.settings_ = original;
+}
+
 void PerGameSettings(const fs::path& gba, const fs::path& other) {
     {
         Ui ui;
@@ -1421,6 +1564,12 @@ void ControllerProfiles() {
         ui.Type(" 2");
         ui.Press(SDL_SCANCODE_RETURN);
         Expect(app.settings_.profiles.count("Arcade 2") == 1u && app.settings_.profiles["Arcade 2"].keys[0] == "J", "Enter saves a second one");
+        ui.Click("/##page_", "Save as...");
+        ui.Type("Third");
+        Expect(std::string(app.profile_name_.data()) == "Third", "typing replaces the suggested name");
+        ui.Press(SDL_SCANCODE_ESCAPE);
+        ui.Press(SDL_SCANCODE_ESCAPE);
+        ui.Settings("Controls");
         ui.Click("/##page_", "##profile");
         ui.Click("##Combo", "Arcade");
         Expect(app.settings_.keys == keys && app.bindings_[0] == SDL_GetScancodeFromName(keys[0].c_str()), "picking a profile applies it at once");
@@ -2805,6 +2954,10 @@ int main(int argc, char** argv) {
             {"start_page_filter", [&] { StartPageFilter(roms / "ui.gba"); }},
             {"save_states", [&] { SaveStates(roms / "ui.gba", roms / "other.gba"); }},
             {"per_game_settings", [&] { PerGameSettings(roms / "ui.gba", roms / "other.gba"); }},
+            {"debug_panel_escape", [&] { DebugPanelEscape(roms / "ui.gba"); }},
+            {"load_state_option", [&] { LoadStateOption(roms / "ui.gba"); }},
+            {"rotated_filters", [&] { RotatedFilters(roms / "ds.nds"); }},
+            {"per_game_video", [&] { PerGameVideo(roms / "ui.gba"); }},
             {"video_filters", [&] { VideoFilters(roms / "ui.gba"); }},
             {"vulkan_workflow", [&] { VulkanWorkflow(roms / "ui.gba"); }},
             {"software_workflow", [&] { SoftwareWorkflow(roms / "ui.gba"); }},

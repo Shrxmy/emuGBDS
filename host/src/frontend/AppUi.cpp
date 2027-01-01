@@ -23,7 +23,7 @@ bool App::BeginDialog(const char* name, bool* open, const ImVec2& size) {
 
 
 void App::DrawUi() {
-    dialog_focus_ = false; // the dialogs below say otherwise
+    dialog_focus_ = debug_focus_ = false; // the windows below say otherwise
     menu_visible_ = !fullscreen_ || (mouse_y_ >= 0 && mouse_y_ < menu_height_) ||
         ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel);
     if (menu_visible_) {
@@ -511,14 +511,14 @@ void App::DrawDebugWindow() {
         return;
     }
     PrepareDialogWindow(ImVec2(430.0f, 520.0f));
-    if (!ImGui::Begin("CPU / IO", &show_debug_, ImGuiWindowFlags_NoCollapse)) {
+    const bool visible = ImGui::Begin("CPU / IO", &show_debug_, ImGuiWindowFlags_NoCollapse);
+    debug_focus_ = ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
+    if (debug_focus_ && !Capturing() && !popup_open_ && !ImGui::IsAnyItemActive() && ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
+        show_debug_ = false;
+    }
+    if (!visible) {
         ImGui::End();
         return;
-    }
-    if (ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) && !Capturing() && !popup_open_ &&
-        !ImGui::IsAnyItemActive() && ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
-        show_debug_ = false;
-        dialog_focus_ = true;
     }
     if (ImGui::CollapsingHeader("Performance monitor")) {
         DrawMonitor();
@@ -715,7 +715,9 @@ void App::DrawAbout() {
     }
     ImGui::BeginGroup();
     ImGui::TextUnformatted(kTitle);
-    ImGui::TextDisabled("Game Boy Advance and Nintendo DS");
+    ImGui::PushTextWrapPos(0.0f);
+    ImGui::TextDisabled("Game Boy, Game Boy Color, Game Boy Advance, Nintendo DS and (experimental) Nintendo DSi");
+    ImGui::PopTextWrapPos();
     ImGui::EndGroup();
     ImGui::Spacing();
     ImGui::TextWrapped("Written from hardware documentation alone. No accounts, no ads, no telemetry. It never goes online and does not update itself: new versions are on its release page.");

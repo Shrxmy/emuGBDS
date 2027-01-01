@@ -60,6 +60,23 @@ void App::SaveGameState(int slot) {
 }
 
 
+bool App::RestoreState(const std::vector<uint8_t>& state, std::string& error) {
+    if (!session_->kernel().active_core()->LoadState(state, error)) {
+        return false;
+    }
+    const bool slot2_rewound = session_->kernel().active_mode() == core::EmuMode::DS &&
+        session_->ds().core().memory().slot2_backup().file().rewound();
+    if ((session_->battery().rewound() || slot2_rewound) && !std::exchange(rewind_noted_, true)) {
+        ShowNotice(core::StateStream::HasSaves(state)
+            ? "This state brought back the in-game save it was made with. Your save file still has the later one. When the game saves again, "
+              "that one moves to Game > Save backups."
+            : "The in-game save that goes with this state is not known, as it comes from an earlier version. If the game hangs while saving or loses its save, "
+              "Game > Save backups has your save from before.");
+    }
+    return true;
+}
+
+
 void App::LoadGameState(int slot, bool allow_legacy) {
     core::IEmuCore* core = session_ ? session_->kernel().active_core() : nullptr;
     if (core == nullptr) {
@@ -79,18 +96,9 @@ void App::LoadGameState(int slot, bool allow_legacy) {
         AskAboutSlot(SlotAction::LoadLegacy, slot);
         return;
     }
-    if (!read || !core->LoadState(state, error)) {
+    if (!read || !RestoreState(state, error)) {
         ShowError("Could not load the state: " + error + ".\n\nThe game goes on as it was.");
         return;
-    }
-    const bool slot2_rewound = session_->kernel().active_mode() == core::EmuMode::DS &&
-        session_->ds().core().memory().slot2_backup().file().rewound();
-    if ((session_->battery().rewound() || slot2_rewound) && !std::exchange(rewind_noted_, true)) {
-        ShowNotice(core::StateStream::HasSaves(state)
-            ? "This state brought back the in-game save it was made with. Your save file still has the later one. When the game saves again, "
-              "that one moves to Game > Save backups."
-            : "The in-game save that goes with this state is not known, as it comes from an earlier version. If the game hangs while saving or loses its save, "
-              "Game > Save backups has your save from before.");
     }
     ShowStatus(slot == 1 ? "State loaded" : "State loaded from slot " + std::to_string(slot));
 }

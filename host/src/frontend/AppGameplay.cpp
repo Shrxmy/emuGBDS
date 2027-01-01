@@ -61,6 +61,9 @@ void App::RunEmulation(Clock::time_point frame_begin) {
             audio_gain_ = 0.0f;
             audio_fed_ = false;
         }
+        if (++rewind_frame_tick_ % (RewindStride() / 4u) != 0u) {
+            return; // four times normal speed, however far apart the snapshots are
+        }
         std::vector<uint8_t> snap;
         if (core::IEmuCore* core = session_->kernel().active_core(); core != nullptr && rewind_.Pop(snap)) {
             std::string error;
@@ -112,7 +115,7 @@ bool App::TickOnce(bool queue_audio) {
     }
     ++executed_frames_;
     ++fps_frames_;
-    if (settings_.rewind_enabled && !rewind_hold_ && !options_.hidden && (++rewind_frame_tick_ % 4u) == 0u) {
+    if (settings_.rewind_enabled && !rewind_hold_ && !options_.hidden && (++rewind_frame_tick_ % RewindStride()) == 0u) {
         if (core::IEmuCore* core = session_->kernel().active_core(); core != nullptr) {
             std::vector<uint8_t> snap;
             std::string snap_err;
@@ -476,7 +479,7 @@ void App::Render(bool new_picture) {
         return;
     }
     new_picture = std::exchange(owed_, false) || new_picture;
-    const bool settle_ghost = settings_.lcd_ghosting && has_prev_;
+    const bool settle_ghost = InEffect(&GameOverrides::lcd_ghosting, settings_.lcd_ghosting) && has_prev_;
     if (!InterfaceChanged() && !new_picture && !settle_ghost && behind_ && !show_slots_ && now - presented_ < std::chrono::seconds(1) &&
         ImGui::GetPlatformIO().Viewports.Size <= 1) {
         shown_ = now; // as good as drawn
@@ -702,7 +705,16 @@ void App::ResizeWindow() {
     const int points = session_ ? Scale() : std::max(2, Scale()); // the start page needs some room
     const int scale = std::max(1, static_cast<int>(std::round(static_cast<float>(points) * ui_scale_)));
     const auto [width, height] = ContentSize();
-    SDL_SetWindowSize(window_, width * scale, height * scale + menu_height_ + StatusBarHeight());
+    int window_width = width * scale;
+    int window_height = height * scale + menu_height_ + StatusBarHeight();
+    SDL_Rect screen{};
+    if (!options_.hidden && SDL_GetDisplayUsableBounds(SDL_GetDisplayForWindow(window_), &screen)) {
+        int top = 0, left = 0, bottom = 0, right = 0; // all stay 0 where the system does not say
+        SDL_GetWindowBordersSize(window_, &top, &left, &bottom, &right);
+        window_width = std::clamp(window_width, 1, std::max(1, screen.w - left - right));
+        window_height = std::clamp(window_height, 1, std::max(1, screen.h - top - bottom));
+    }
+    SDL_SetWindowSize(window_, window_width, window_height);
 }
 
 

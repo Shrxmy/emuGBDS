@@ -69,7 +69,7 @@ void App::DrawSettingsWindow() {
         ImGui::EndChild();
         ImGui::SameLine();
         ImGui::PushStyleColor(ImGuiCol_ChildBg, Rgb(light_ ? 0xFFFFFFu : 0x1E2024u));
-        ImGui::BeginChild("##page", ImVec2(0.0f, 0.0f), ImGuiChildFlags_Borders);
+        ImGui::BeginChild("##page", ImVec2(0.0f, 0.0f), ImGuiChildFlags_Borders, ImGuiWindowFlags_HorizontalScrollbar);
         switch (settings_page_) {
         case Page::General: DrawGeneralPage(); break;
         case Page::Video: DrawVideoPage(); break;
@@ -256,7 +256,8 @@ void App::DrawVideoPage() {
     video_changed |= ImGui::Combo("Video filter", &filter,
         "Nearest\0Bilinear\0Sharp Bilinear\0LCD Grid\0Subpixel LCD\0CRT Scanlines\0Edge Smooth (xBR)\0");
     settings_.video_filter = static_cast<VideoFilter>(filter);
-    ImGui::BeginDisabled(filter < 3 || filter > 5);
+    const VideoFilter shown_filter = InEffect(&GameOverrides::video_filter, settings_.video_filter); // the running game may have its own
+    ImGui::BeginDisabled(shown_filter < VideoFilter::LcdGrid || shown_filter > VideoFilter::CrtScanlines);
     ImGui::SetNextItemWidth(Px(220.0f));
     ImGui::SliderInt("Filter intensity", &settings_.filter_strength, 0, 100, "%d%%", ImGuiSliderFlags_AlwaysClamp);
     if (ImGui::IsItemDeactivatedAfterEdit()) {
@@ -435,7 +436,7 @@ void App::DrawProfiles() {
         }
         ImGui::SetNextItemWidth(Px(200.0f));
         bool confirmed = ImGui::InputTextWithHint("##profile_name", "Profile name", profile_name_.data(), profile_name_.size(),
-            ImGuiInputTextFlags_EnterReturnsTrue);
+            ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_AutoSelectAll);
         const std::string name = CleanProfileName(profile_name_.data());
         ImGui::SameLine();
         ImGui::BeginDisabled(name.empty());

@@ -654,13 +654,15 @@ bool VideoVulkan::Render(ImDrawData* data, VsyncMode vsync, const std::array<Scr
                 const auto& s = quads[i].src;
                 const auto& d = quads[i].dst;
                 const float sx = data->FramebufferScale.x, sy = data->FramebufferScale.y;
+                // The filters work along the source's axes, which lie across the window's on a sideways screen.
+                const bool sideways = quads[i].rotation == 90 || quads[i].rotation == 270;
                 Push push{
                     {2 * d.x * sx / width - 1, 2 * d.y * sy / height - 1, 2 * d.w * sx / width, 2 * d.h * sy / height},
                     {float(s.x) / v.current.w, float(s.y) / v.current.h, float(s.w) / v.current.w,
                      float(s.h) / v.current.h},
                     {float(v.current.w), float(v.current.h)},
                     {float(s.w), float(s.h)},
-                    {d.w * sx, d.h * sy},
+                    {sideways ? d.h * sy : d.w * sx, sideways ? d.w * sx : d.h * sy},
                     int(params.filter),
                     params.strength,
                     int(params.color_correction),

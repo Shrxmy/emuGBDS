@@ -67,7 +67,7 @@ void PrintUsage() {
         << "emuGBDS " EMUGBDS_VERSION " - unified DS/GBA host prototype\n"
         << "Usage:\n"
         << "  emugbds [--mode auto|ds|gba|gb] [--gba-core auto|internal] [--gb <rom.gb|rom.gbc>] [--gb-boot <boot.bin>] [--gbc-boot <boot.bin>] [--no-bios-gb] [--save-state <file>] [--dump-frame <file.ppm>] [--nds <rom.nds>] [--gba <rom.gba>] [--slot2 <rom.gba>] [--bios-gba <bios.bin>] [--no-bios-gba] [--bios-nds7 <biosnds7.bin>] [--bios-nds9 <biosnds9.bin>] [--firmware-nds <firmware.bin>] [--dsi] [--dsi-menu] [--bios-dsi7 <biosdsi7.bin>] [--bios-dsi9 <biosdsi9.bin>] [--firmware-dsi <dsifirmware.bin>] [--nand-dsi <dsinand.bin>] [--sd-dsi <card.img>] [--no-sd-dsi] [--boot-mode auto|ds-firmware|direct] [--ds-menu] [--trace-transition] [--frames N] [--load-state <file>] [--script <input.txt>] [--script-out <folder>] [--script-from N] [--interactive] [--uncapped] [--debug-stats] [--frame-stats <out.json>] [--version] [rom.gb|rom.gbc|rom.gba|rom.nds]\n"
-        << "Without --frames the window opens (with --frames N it runs N frames headless, unless --interactive; --load-state starts a headless run from a state; --script plays recorded input headless, see docs/TESTING.md; --frame-stats writes window pacing statistics, or per-frame emulation times with --script).\n";
+        << "Without --frames the window opens (with --frames N it runs N frames headless, unless --interactive; --load-state starts from a state; --script plays recorded input headless, see docs/TESTING.md; --frame-stats writes window pacing statistics, or per-frame emulation times with --script).\n";
 }
 
 bool ParseMode(const std::string& text, emugbds::core::ModeHint& out_mode) {
@@ -446,6 +446,7 @@ static int Main(const std::vector<std::string>& argv) {
         app.no_gba_bios = options.no_gba_bios;
         app.no_gb_bios = options.no_gb_bios;
         app.frame_limit = options.frames_explicit ? options.frames : 0u;
+        app.load_state = options.load_state.value_or(std::filesystem::path());
         app.uncapped = options.uncapped;
         app.show_console = options.show_console;
         app.frame_stats = options.frame_stats;

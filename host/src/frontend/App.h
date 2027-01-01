@@ -20,6 +20,7 @@ struct AppOptions {
     bool no_gba_bios = false;
     bool no_gb_bios = false;
     uint64_t frame_limit = 0; // 0 = run until the window closes
+    std::filesystem::path load_state; // continue from this state; empty: from the start
     bool uncapped = false;
     bool show_console = false; // --console: open debug console for this run without changing emugbds.ini
     // For the UI tests: where settings, states and screenshots go (empty: next to the executable), and no visible window.

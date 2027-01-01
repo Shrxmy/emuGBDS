@@ -18,6 +18,7 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include <psapi.h>
 #endif
 
 namespace emugbds::tests {
@@ -874,6 +875,17 @@ void TestGbSession(TestContext& t) {
     std::filesystem::remove_all(dir);
 }
 
+// What the system says this process has allocated; 0 where it is not asked.
+uint64_t PrivateBytes() {
+#ifdef _WIN32
+    PROCESS_MEMORY_COUNTERS_EX memory{};
+    GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&memory), sizeof(memory));
+    return memory.PrivateUsage;
+#else
+    return 0u;
+#endif
+}
+
 void TestRewindAndCheats(TestContext& t) {
     // 1. Lossless XOR-RLE RewindBuffer
     frontend::RewindBuffer rw;
@@ -889,6 +901,36 @@ void TestRewindAndCheats(TestContext& t) {
     t.Expect(rw.Pop(out) && out == s1, "first rewind pop restores s1 exactly");
     t.Expect(rw.Pop(out) && out == s0, "second rewind pop restores s0 exactly");
     t.Expect(!rw.Pop(out), "rewinding past oldest snapshot returns false");
+
+    // The cap is about allocated memory: 250 nearly equal 4 MiB states need about 32 KiB each, and all of them fit.
+    constexpr size_t kCap = 16u * 1024u * 1024u;
+    rw.Clear();
+    rw.Configure(1000u, kCap);
+    std::vector<uint8_t> big(4u * 1024u * 1024u, 0x5Au);
+    const uint64_t private_before = PrivateBytes();
+    size_t most = 0u;
+    for (uint32_t i = 0u; i < 250u; ++i) {
+        big[i * 4001u] ^= 0xFFu;
+        rw.Push(big);
+        most = std::max(most, rw.memory_bytes());
+    }
+    t.Expect(rw.count() == 249u && most <= kCap, "small deltas do not hold on to spare capacity");
+    t.Expect(PrivateBytes() <= private_before + 2u * kCap, "and the process does not grow past the cap either");
+    uint32_t noise = 1u;
+    std::vector<uint8_t> before_last;
+    for (uint32_t i = 0u; i < 250u; ++i) {
+        before_last = big;
+        for (size_t at = 0u; at < 1200000u; ++at) {
+            noise = noise * 1664525u + 1013904223u;
+            big[at] = static_cast<uint8_t>(noise >> 24u);
+        }
+        rw.Push(big);
+        most = std::max(most, rw.memory_bytes());
+    }
+    t.Expect(most <= kCap && rw.count() >= 5u && rw.count() < 249u, "large deltas push out the oldest ones within the cap");
+    t.Expect(rw.Pop(out) && out == before_last, "and rewinding is still exact");
+    rw.Clear();
+    t.Expect(rw.memory_bytes() == 0u, "a cleared buffer keeps no memory");
 
     // 2. CheatEngine: GB GameShark, GBA CodeBreaker, and DS Action Replay (0/1/2/5/B/C/D/E opcodes)
     std::vector<uint8_t> ram(0x10000u, 0u);
@@ -949,6 +991,34 @@ void TestRewindAndCheats(TestContext& t) {
         ds_mem.read16(0x02000204u) == 0xBEEFu &&
         ds_mem.read8(0x02000300u) == 0xDDu && ds_mem.read8(0x02000305u) == 0xEEu,
         "DS Action Replay executes 0/5/B/1/D2/E opcodes cleanly");
+
+    // Malformed codes change nothing and are not counted as valid lines.
+    const auto refused = [&](core::EmuMode mode, uint32_t base, const std::string& code) {
+        std::fill(ram.begin(), ram.end(), 0u);
+        core::CheatEngine::Apply(mode, {{"Bad", code, true}}, make_mem(base));
+        return core::CheatEngine::ParseLineCount(mode, code) == 0u &&
+            std::all_of(ram.begin(), ram.end(), [](uint8_t byte) { return byte == 0u; });
+    };
+    t.Expect(refused(core::EmuMode::GB, 0u, "FFA501C0") && refused(core::EmuMode::GB, 0u, "01A50080") && refused(core::EmuMode::GB, 0u, "01A500E0"),
+        "GameShark codes of another type or outside cartridge and work RAM are refused");
+    std::fill(ram.begin(), ram.end(), 0u);
+    core::CheatEngine::Apply(core::EmuMode::GB, {{"Edges", "011100A0\n0122FFDF", true}}, make_mem(0u));
+    t.Expect(ram[0xA000u] == 0x11u && ram[0xDFFFu] == 0x22u, "both ends of that range work");
+    t.Expect(refused(core::EmuMode::GBA, 0x02000000u, "82006002 A55A garbage") && refused(core::EmuMode::GBA, 0x02000000u, "82006002"),
+        "GBA lines with something after the value, or without one, are refused");
+    t.Expect(refused(core::EmuMode::DS, 0x02000000u, "02006004"), "an Action Replay line without a value is refused");
+    t.Expect(refused(core::EmuMode::DS, 0x02000000u, "E2000300 00000010\nAABBCCDD 11223344") && refused(core::EmuMode::DS, 0x02000000u, "E2000300 FFFFFFFF") &&
+        refused(core::EmuMode::DS, 0x02000000u, "E2000300 00000010\nAABBCCDD 11223344\n55667788") &&
+        refused(core::EmuMode::DS, 0x02000000u, "E2000300 00000010\nAABBCCDD 11223344\n5566778G 00000000"), "a cut-off patch block is not applied in part");
+    std::fill(ram.begin(), ram.end(), 0u);
+    core::CheatEngine::Apply(core::EmuMode::GBA, {{"Shift", "D0000010 0005\n82000020 03E7 garbage\n82000030 0007", true}}, make_mem(0x02000000u));
+    t.Expect(ram[0x20u] == 0u && ram[0x30u] == 7u, "a condition skips the malformed line after it, not the next good one");
+    std::fill(ram.begin(), ram.end(), 0u);
+    core::CheatEngine::Apply(core::EmuMode::DS, {{"Typo", "E2000300 00000008\nAABBCCDG 11223344\n02000040 00000009", true}}, make_mem(0x02000000u));
+    t.Expect(ram[0x300u] == 0u && ram[0x40u] == 9u, "a typo in a patch block does not make the next code its data");
+    std::fill(ram.begin(), ram.end(), 0u);
+    core::CheatEngine::Apply(core::EmuMode::GBA, {{"Titled", "D0000010 0000\nInfinite Health\n82000020 0007\n", true}}, make_mem(0x02000000u));
+    t.Expect(ram[0x20u] == 7u, "a title between codes is still ignored");
 
     // .cht file persistence
     const auto dir = FreshFolder("cheats-test");

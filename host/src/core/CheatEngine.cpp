@@ -35,9 +35,25 @@ struct CodePair {
     uint32_t a = 0u;
     uint32_t b = 0u;
     size_t b_digits = 0u;
+    bool valid = true; // false: malformed, but it keeps its place, so a condition before it does not skip the wrong line
 };
 
-std::vector<CodePair> ParsePairs(const std::string& code) {
+// An Action Replay patch block (E) is only usable with all the data lines it announces.
+void RejectBrokenPatches(std::vector<CodePair>& pairs) {
+    for (size_t i = 0u; i < pairs.size(); ++i) {
+        if (!pairs[i].valid || (pairs[i].a >> 28u) != 0xEu) continue;
+        const size_t left = pairs.size() - i - 1u;
+        const size_t announced = pairs[i].b / 8u + (pairs[i].b % 8u != 0u ? 1u : 0u);
+        const auto first = pairs.begin() + static_cast<std::ptrdiff_t>(i);
+        const auto last = first + static_cast<std::ptrdiff_t>(1u + std::min(announced, left));
+        if (announced > left || !std::all_of(first, last, [](const CodePair& p) { return p.valid; })) {
+            std::for_each(first, last, [](CodePair& p) { p.valid = false; });
+        }
+        i += std::min(announced, left);
+    }
+}
+
+std::vector<CodePair> ParsePairs(EmuMode mode, const std::string& code) {
     std::vector<CodePair> pairs;
     std::istringstream in(code);
     std::string line;
@@ -51,31 +67,38 @@ std::vector<CodePair> ParsePairs(const std::string& code) {
         // Support "AAAA:VV" or "AAAAAAAA VVVVVVVV" or single 8-hex "01XXYYYY" (GB GameShark)
         std::replace(line.begin(), line.end(), ':', ' ');
         std::istringstream ls(line);
-        std::string tok1, tok2;
-        if (!(ls >> tok1)) continue;
+        std::string tok1, tok2, extra;
         uint32_t a = 0u, b = 0u;
-        if (ls >> tok2) {
-            if (ParseHex32(tok1, a) && ParseHex32(tok2, b)) {
-                pairs.push_back({a, b, tok2.size()});
-            }
-        } else if (tok1.size() == 8u && ParseHex32(tok1, a)) {
-            pairs.push_back({a, 0u, 0u});
+        ls >> tok1 >> tok2 >> extra;
+        const bool hex1 = ParseHex32(tok1, a);
+        const bool hex2 = ParseHex32(tok2, b);
+        if (!hex1 && !(tok1.size() >= 8u && hex2)) continue; // a title or other text, not a code with a typo
+        CodePair pair{a, 0u, 0u};
+        if (!tok2.empty()) {
+            pair.valid = hex1 && hex2 && extra.empty();
+            pair.b = b;
+            pair.b_digits = tok2.size();
+        } else {
+            // GameShark 01XXYYYY, with YYYY a little-endian address in cartridge or work RAM. Only the GB has codes of one part.
+            const uint32_t address = ((a & 0xFFu) << 8u) | ((a >> 8u) & 0xFFu);
+            pair.valid = mode == EmuMode::GB && tok1.size() == 8u && (a >> 24u) == 0x01u && address >= 0xA000u && address <= 0xDFFFu;
         }
+        pairs.push_back(pair);
     }
+    if (mode == EmuMode::DS) RejectBrokenPatches(pairs);
     return pairs;
 }
 
 void ApplyGb(const std::vector<CodePair>& pairs, const CheatMemory& mem) {
     for (const CodePair& p : pairs) {
+        if (!p.valid) continue;
         if (p.b_digits == 0u) {
-            // GameShark GB/GBC: 01XXYYYY (byte 3 = bank/type, byte 2 = value, low 16 bits = little-endian addr)
+            // GameShark GB/GBC: 01XXYYYY (byte 3 = type, byte 2 = value, low 16 bits = little-endian addr)
             const uint8_t value = static_cast<uint8_t>((p.a >> 16u) & 0xFFu);
             const uint16_t lo = static_cast<uint16_t>(p.a & 0xFFu);
             const uint16_t hi = static_cast<uint16_t>((p.a >> 8u) & 0xFFu);
             const uint16_t addr = static_cast<uint16_t>((lo << 8u) | hi);
-            if (addr >= 0xC000u && addr <= 0xFFFFu) {
-                mem.write8(addr, value);
-            }
+            mem.write8(addr, value);
         } else if (p.a <= 0xFFFFu && p.b_digits <= 2u) {
             mem.write8(p.a, static_cast<uint8_t>(p.b & 0xFFu));
         }
@@ -85,7 +108,7 @@ void ApplyGb(const std::vector<CodePair>& pairs, const CheatMemory& mem) {
 void ApplyGba(const std::vector<CodePair>& pairs, const CheatMemory& mem) {
     for (size_t i = 0u; i < pairs.size(); ++i) {
         const CodePair& p = pairs[i];
-        if (p.b_digits == 0u) continue;
+        if (!p.valid) continue;
         const uint8_t op = static_cast<uint8_t>(p.a >> 24u);
         const uint32_t addr = 0x02000000u | (p.a & 0x01FFFFFFu);
         if (op == 0x02u || op == 0x03u) {
@@ -132,6 +155,7 @@ void ApplyDsAr(const std::vector<CodePair>& pairs, const CheatMemory& mem) {
     };
 
     for (size_t i = 0u; i < pairs.size() && exec_budget > 0u; ++i, --exec_budget) {
+        if (!pairs[i].valid) continue;
         const uint32_t a = pairs[i].a;
         const uint32_t b = pairs[i].b;
         const uint8_t op = static_cast<uint8_t>(a >> 28u);
@@ -257,7 +281,7 @@ void CheatEngine::Apply(EmuMode mode, const std::vector<CheatEntry>& entries, co
     }
     for (const CheatEntry& entry : entries) {
         if (!entry.enabled) continue;
-        const auto pairs = ParsePairs(entry.code);
+        const auto pairs = ParsePairs(mode, entry.code);
         if (pairs.empty()) continue;
         if (mode == EmuMode::GB) ApplyGb(pairs, mem);
         else if (mode == EmuMode::GBA) ApplyGba(pairs, mem);
@@ -265,8 +289,9 @@ void CheatEngine::Apply(EmuMode mode, const std::vector<CheatEntry>& entries, co
     }
 }
 
-size_t CheatEngine::ParseLineCount(EmuMode, const std::string& code) {
-    return ParsePairs(code).size();
+size_t CheatEngine::ParseLineCount(EmuMode mode, const std::string& code) {
+    const auto pairs = ParsePairs(mode, code);
+    return static_cast<size_t>(std::count_if(pairs.begin(), pairs.end(), [](const CodePair& p) { return p.valid; }));
 }
 
 bool CheatEngine::LoadFile(const std::filesystem::path& path, std::vector<CheatEntry>& out, std::string& error) {

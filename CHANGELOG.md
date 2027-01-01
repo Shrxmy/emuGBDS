@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.8.0 (in development)
+## 0.8.0
 
 Game Boy and Game Boy Color
 - Added the **link cable** between two emulator windows on the same PC, including the CGB's fast serial clock. It shares one switch with
@@ -36,6 +36,12 @@ Nintendo DS
 App
 - Added named **controller profiles** under **Settings > Controls**.
 - The start page can show the recent games of one system, or search them by name.
+- **Rewind** keeps to its 128 MiB limit and records DSi games less often, so they no longer stutter.
+- **Malformed cheat lines** are refused instead of half applied, and cut-off Action Replay patch blocks are skipped whole. GameShark codes can
+  now also change cartridge RAM.
+- `--load-state` now also works with the window, and ends with an error if the state cannot be loaded.
+- `Esc` in the **CPU / IO** panel closes only the panel. Rotated DS screens get the right filter strength in OpenGL and Vulkan, a game's own LCD
+  ghosting setting settles when paused, Settings scrolls sideways in small windows, and a large window size no longer exceeds the screen.
 
 ## 0.7.0
 
@@ -43,7 +49,7 @@ Graphics, filters, and performance
 - Migrated the frontend from SDL2 to **static SDL3 3.4.22**, producing a single standalone `emugbds.exe` with zero adjacent DLLs and a minimal release ZIP.
 - Added **OpenGL 3.3**, dynamically loaded **Vulkan** (with automatic dedicated-GPU selection and adapter picker), and **Software** rendering backends under **Settings > Video**.
 - Added seven real-time video filters (**Nearest**, **Bilinear**, **Sharp Bilinear**, **LCD Grid**, **Subpixel LCD**, **CRT Scanlines**, and **Edge Smooth / xBR**) with adjustable filter intensity, handheld color correction, LCD ghosting (frame blend), and live **VSync** (`Off`, `On`, `Adaptive`).
-- Added **HD 3D internal resolution scaling** (`1x`–`4x`), **3D texture smoothing**, **16:9 widescreen 3D** (experimental, preserving orthographic 2D-on-3D UI, screen-wide backdrops, and touch-screen alignment), **Hybrid** & **Single** DS layouts, **0° / 90° / 180° / 270°** Book Mode rotation, and per-game overrides for all video options.
+- Added **HD 3D internal resolution scaling** (`1x`–`4x`), **3D texture smoothing**, **16:9 widescreen 3D** (experimental, preserving orthographic 2D-on-3D UI, screen-wide backdrops, and touch-screen alignment), **Hybrid** & **Single** DS layouts, **0° / 90° / 180° / 270°** Book Mode rotation, and per-game overrides for the filter, color correction, ghosting, and DS 3D, layout and rotation options (not for the backend, GPU, VSync or filter intensity).
 - Added masked ARM9 BIOS code-page caching (~30% faster DSi launch burst), 32-bit AES T-tables with cached key schedules, 64 KiB NAND read-ahead, and mild-dip audio smoothing.
 
 Gameplay features & peripherals

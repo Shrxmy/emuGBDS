@@ -262,6 +262,7 @@ private:
     // The running game's save states: states/<game>-<id>.state next to the executable is slot 1
     // (F5 / F7), see SaveSlots.h for the others.
     void SaveGameState(int slot);
+    bool RestoreState(const std::vector<uint8_t>& state, std::string& error); // needs a running game
     void LoadGameState(int slot, bool allow_legacy = false);
     std::filesystem::path StatePath() const;
     bool DsSession() const; // also once its Slot-2 game runs in GBA mode
@@ -439,6 +440,7 @@ private:
     void SaveCheats();
     void ApplyCheats();
     void DrawCheatsWindow();
+    uint32_t RewindStride() const;
     void ConfigureRewind();
     void DrawDebugWindow();
     void DrawMonitor();
@@ -605,6 +607,7 @@ private:
     int capture_pad_button_ = -1;
     int capture_hotkey_ = -1;
     bool dialog_focus_ = false; // as the last frame was drawn: a dialog is in front
+    bool debug_focus_ = false;  // or the CPU / IO panel, which takes only Esc from the game
     bool popup_open_ = false;   // or a menu or question
     bool capture_for_game_ = false; // the captured key goes to the running game's own controls
     std::string game_key_;          // the running game in settings_.games; empty with no game (or the DS menu)

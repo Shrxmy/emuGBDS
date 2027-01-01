@@ -33,7 +33,7 @@ void App::ApplyCheats() {
         mem.read16 = [&](uint32_t a) { return static_cast<uint16_t>(mem.read8(a) | (uint16_t(mem.read8(a + 1u)) << 8u)); };
         mem.read32 = [&](uint32_t a) { return uint32_t(mem.read16(a)) | (uint32_t(mem.read16(a + 2u)) << 16u); };
         mem.write8 = [&](uint32_t a, uint8_t v) {
-            if (a >= 0xC000u && a <= 0xFFFFu) bus.Write8(static_cast<uint16_t>(a), v);
+            if (a >= 0xA000u && a <= 0xFFFFu) bus.Write8(static_cast<uint16_t>(a), v);
         };
         mem.write16 = [&](uint32_t a, uint16_t v) { mem.write8(a, static_cast<uint8_t>(v)); mem.write8(a + 1u, static_cast<uint8_t>(v >> 8u)); };
         mem.write32 = [&](uint32_t a, uint32_t v) { mem.write16(a, static_cast<uint16_t>(v)); mem.write16(a + 2u, static_cast<uint16_t>(v >> 16u)); };

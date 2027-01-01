@@ -190,11 +190,17 @@ bool App::KeepBatterySaves() {
 }
 
 
+// Frames between two rewind snapshots. A DSi state is about 19 MiB: making one every 4th frame stutters.
+uint32_t App::RewindStride() const {
+    return ShowingDs() && session_->ds().core().memory().model() == inds::ConsoleModel::Dsi ? 16u : 4u;
+}
+
+
 void App::ConfigureRewind() {
     if (!settings_.rewind_enabled) {
         rewind_.Clear();
     } else {
-        rewind_.Configure(static_cast<size_t>(settings_.rewind_seconds) * 15u);
+        rewind_.Configure((static_cast<size_t>(settings_.rewind_seconds) * 60u + RewindStride() - 1u) / RewindStride());
     }
 }
 

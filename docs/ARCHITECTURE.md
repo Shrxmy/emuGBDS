@@ -17,12 +17,12 @@ main.cpp
 - `host/src/main.cpp`: CLI parsing, headless runs, and debug-stats reports.
 - `host/src/frontend/`: the interactive app. `Session` owns one run: both core
   adapters, the kernel, and the locks that keep other windows off its saves. `Settings` reads
-  and writes `emugbds.ini`. `App` (`AppWindow.h`) is the SDL2 window with Dear ImGui on top, one
+  and writes `emugbds.ini`. `App` (`AppWindow.h`) is the SDL3 window with Dear ImGui on top, one
   file per job: `App.cpp` (window, frames, look), `AppSession.cpp` (starting and ending games),
   `AppGameplay.cpp` (pacing, sound, picture), `AppInput.cpp`, `AppStart.cpp` (start page),
   `AppSaves.cpp` (save states), `AppVault.cpp` (save backups), `AppInfo.cpp` (game
   properties, diagnostic report, BIOS status), `AppSettings.cpp` and `AppUi.cpp`
-  (menus, questions, panels). It is built only when SDL2 is found.
+  (menus, questions, panels). It is built only when SDL3 is found.
   `AppThreads.cpp` has two helper threads: one asks SDL about gamepads, and one runs the console while
   Windows or the graphics driver keeps the window's thread. That thread owns everything in `App` and holds
   `game_mutex_`, except inside an `Away` block (`AppWindow.h`) around calls that may not return for a while.
@@ -164,4 +164,4 @@ accidents: anyone can compute it. Treat states from strangers like any other fil
 
 The program is built with Control Flow Guard, CET shadow stacks, ASLR and DEP, and finds the DLLs it is linked to only in its own folder and in
 System32. It does not forbid code made at run time or DLLs from other vendors, because graphics drivers, overlays and input methods need both.
-`SDL2.dll` is the SDL project's own build. Nothing is signed with Authenticode, so Windows may warn about a downloaded zip.
+SDL3 is linked into the exe, so a release has no DLLs of its own. Nothing is signed with Authenticode, so Windows may warn about a downloaded zip.

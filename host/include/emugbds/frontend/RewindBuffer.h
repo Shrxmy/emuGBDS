@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <deque>
 #include <vector>
 
@@ -17,7 +18,7 @@ public:
     static constexpr size_t kDefaultMaxBytes = 128u * 1024u * 1024u; // 128 MiB hard cap
 
     void Clear() {
-        head_.clear();
+        std::vector<uint8_t>().swap(head_); // gives the memory back, unlike clear()
         deltas_.clear();
         delta_bytes_ = 0u;
     }
@@ -30,7 +31,7 @@ public:
 
     bool empty() const noexcept { return deltas_.empty(); }
     size_t count() const noexcept { return deltas_.size(); }
-    size_t memory_bytes() const noexcept { return head_.size() + delta_bytes_; }
+    size_t memory_bytes() const noexcept { return head_.capacity() + delta_bytes_; } // what is allocated, not only used
 
     void Push(std::vector<uint8_t> state) {
         if (max_entries_ == 0u || state.empty()) {
@@ -43,7 +44,7 @@ public:
             return;
         }
         std::vector<uint8_t> delta = EncodeXorRle(head_, state);
-        delta_bytes_ += delta.size();
+        delta_bytes_ += delta.capacity();
         deltas_.push_back(std::move(delta));
         head_ = std::move(state);
         Trim();
@@ -55,7 +56,7 @@ public:
         }
         std::vector<uint8_t> delta = std::move(deltas_.back());
         deltas_.pop_back();
-        delta_bytes_ -= delta.size();
+        delta_bytes_ -= delta.capacity();
         if (!ApplyXorRle(head_, delta)) {
             Clear();
             return false;
@@ -71,11 +72,12 @@ private:
     static std::vector<uint8_t> EncodeXorRle(const std::vector<uint8_t>& a, const std::vector<uint8_t>& b) {
         const size_t n = a.size();
         std::vector<uint8_t> out;
-        out.reserve(n / 16u + 64u);
+        out.reserve(4096u);
         size_t i = 0u;
         while (i < n) {
             if ((a[i] ^ b[i]) == 0u) {
-                size_t run = 0u;
+                // Most of a state does not change, and memcmp gets through that far faster than the loop.
+                size_t run = n - i >= 255u && std::memcmp(a.data() + i, b.data() + i, 255u) == 0 ? 255u : 0u;
                 while (i + run < n && run < 255u && (a[i + run] ^ b[i + run]) == 0u) {
                     ++run;
                 }
@@ -103,6 +105,7 @@ private:
                 i += len;
             }
         }
+        out.shrink_to_fit(); // kept for up to a minute, hundreds at a time
         return out;
     }
 
@@ -138,8 +141,8 @@ private:
     }
 
     void Trim() {
-        while (!deltas_.empty() && (deltas_.size() > max_entries_ || head_.size() + delta_bytes_ > max_bytes_)) {
-            delta_bytes_ -= deltas_.front().size();
+        while (!deltas_.empty() && (deltas_.size() > max_entries_ || memory_bytes() > max_bytes_)) {
+            delta_bytes_ -= deltas_.front().capacity();
             deltas_.pop_front();
         }
         if (max_entries_ == 0u) {
@@ -149,7 +152,7 @@ private:
 
     std::vector<uint8_t> head_;
     std::deque<std::vector<uint8_t>> deltas_;
-    size_t delta_bytes_ = 0u;
+    size_t delta_bytes_ = 0u; // their capacity
     size_t max_entries_ = 225u;
     size_t max_bytes_ = kDefaultMaxBytes;
 };

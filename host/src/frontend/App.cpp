@@ -9,6 +9,11 @@
 namespace emugbds::frontend {
 
 bool App::Run(uint64_t& executed_frames, std::string& error) {
+    std::vector<uint8_t> state;
+    if (!options_.load_state.empty() && !ReadSlotState(options_.load_state, state, error)) {
+        error = "Could not load the state: " + error;
+        return false; // before a window appears
+    }
     if (!InitSdl(error)) {
         ShutdownSdl();
         return false;
@@ -29,6 +34,16 @@ bool App::Run(uint64_t& executed_frames, std::string& error) {
         runtime::BootConfig config = options_.boot;
         const std::vector<std::string> problems = ResolvePaths(config);
         Boot(config, problems);
+    }
+    if (!options_.load_state.empty()) {
+        error = session_ ? "" : error_.empty() ? "no game is running" : error_;
+        if (!session_ || !RestoreState(state, error)) {
+            error = "Could not load the state: " + error;
+            ShutdownSdl();
+            log_.reset();
+            return false;
+        }
+        std::vector<uint8_t>().swap(state); // or a DSi state's 19 MiB stay until the window closes
     }
 
     do {

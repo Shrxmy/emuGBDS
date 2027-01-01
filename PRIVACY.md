@@ -3,7 +3,7 @@
 emuGBDS runs on your PC. It has no accounts, no ads and no telemetry, and it installs no background service. Nobody
 gets usage statistics, crash reports or a list of your games.
 
-This page describes version 0.7.0.
+This page describes version 0.8.0.
 
 ## It does not go online
 
@@ -26,6 +26,12 @@ Off until you turn on **Settings → Nintendo DS → Use the PC microphone**. It
 not paused. The sound goes to the game. emuGBDS makes no recording, but a game can keep what it hears in its own save
 or memory, as on a real DS, so it can end up in a save state.
 
+## Webcam
+
+Off until you turn on **Settings → Nintendo DS → Use PC webcam for DSi Camera**. It is then open only while a game runs in DSi mode and
+is not paused. The pictures go to the game. emuGBDS keeps no recording, but what the game holds in its memory can end up in a save state,
+and photos it saves can end up on the virtual SD card if you keep that card's changes.
+
 ## What is kept on your PC
 
 These files are not encrypted, and emuGBDS sends none of them. Beside `emugbds.exe`:
@@ -36,6 +42,8 @@ These files are not encrypted, and emuGBDS sends none of them. Beside `emugbds.e
 | `emugbds.log`, `emugbds.log.old` | When it started, and errors. Messages can name files and folders. A log past 256 KB becomes the `.old` one. |
 | `states` | Save states: the console's memory, a small picture and the playing time. |
 | `screenshots`, `dumps`, `reports` | Only what you make yourself. |
+| `cheats` | The cheats you enter, one file per game, named after the game. |
+| `dsi-sd` | SD card images you make under **Settings → Nintendo DS**. They hold what DSi software writes to the card, if you turned on keeping it. |
 | `textures` | Your DS texture packs, and the textures a game shows while **Dump 3D textures** is on. |
 | `rescued-saves` | Copies of saves that could not be written to their place. |
 

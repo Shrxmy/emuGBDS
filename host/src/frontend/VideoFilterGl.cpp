@@ -351,7 +351,9 @@ void VideoFilterGl::Draw(
         const SDL_Rect& s = quads[static_cast<size_t>(i)].src;
         const SDL_Rect& d = quads[static_cast<size_t>(i)].dst;
         glUniform2f_(loc_src_size_, static_cast<float>(s.w), static_cast<float>(s.h));
-        glUniform2f_(loc_dst_size_, static_cast<float>(d.w), static_cast<float>(d.h));
+        // The filters work along the source's axes, which lie across the window's on a sideways screen.
+        const bool sideways = quads[static_cast<size_t>(i)].rotation == 90 || quads[static_cast<size_t>(i)].rotation == 270;
+        glUniform2f_(loc_dst_size_, static_cast<float>(sideways ? d.h : d.w), static_cast<float>(sideways ? d.w : d.h));
 
         const float x0 = static_cast<float>(d.x) * inv_fb_w - 1.0f;
         const float x1 = static_cast<float>(d.x + d.w) * inv_fb_w - 1.0f;

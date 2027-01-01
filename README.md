@@ -28,7 +28,7 @@ A lightweight Game Boy, Game Boy Color, Game Boy Advance, Nintendo DS and experi
 
 Most games boot right away without extra files. If you want authentic boot animations, the original DS menu, or experimental Nintendo DSi mode, point **Settings → BIOS files** at your own dumps (no games or BIOS files are bundled; DSi NAND images are always opened read-only).
 
-emuGBDS never connects to the internet. To update, close the app, unzip the new release and drop its files over your old ones: your settings, saves and save states stay put. Every release ships with a `.sha256` file so you can check your download with `Get-FileHash emuGBDS-0.7.0-windows-x64.zip`.
+emuGBDS never connects to the internet. To update, close the app, unzip the new release and drop its files over your old ones: your settings, saves and save states stay put. Every release ships with a `.sha256` file so you can check your download with `Get-FileHash emuGBDS-0.8.0-windows-x64.zip`.
 
 > **Windows SmartScreen:** releases are not code-signed, so Windows may warn on first start. Pick **More info → Run anyway**.
 > Before you do, check that the zip's SHA-256 matches the `.sha256` file on the release page.
