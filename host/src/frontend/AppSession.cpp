@@ -322,6 +322,8 @@ void App::Boot(const runtime::BootConfig& config, const std::vector<std::string>
     boot.ds_3d_texture_filter = video.ds_3d_texture_filter.value_or(settings_.ds_3d_texture_filter);
     boot.slot2_accessory = settings_.slot2_accessory;
     boot.local_wireless = settings_.local_wireless;
+    boot.lan_peer_ip = settings_.lan_peer_ip;
+    boot.lan_player_slot = settings_.lan_player_slot;
     boot.super_game_boy = settings_.super_game_boy;
     // From the options, not `config`: on a restart that has the card of the session before.
     const bool own_card = options_.boot.dsi_sd_image.empty();

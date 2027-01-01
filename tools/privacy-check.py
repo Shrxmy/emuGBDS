@@ -15,7 +15,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 MAY = {  # what: (how it is spelled, the files allowed to)
-    "the internet": (r"(?i:winhttp|wininet|urlmon|msxml|DnsQuery)|URLDownload|libcurl", set()),
+    "the internet": (r"(?i:winhttp|wininet|urlmon|msxml|DnsQuery|getaddrinfo|gethostby)|URLDownload|libcurl", set()),
     "sockets": (r"(?i:winsock|ws2tcpip|ws2_32|wsock32)|WSAStartup|WSASocket|::socket\(", {"inds/UdpWifiLink.cpp"}),
     "other programs": (r"CreateProcess|ShellExecute|SHOpenFolder|WinExec|SDL_OpenURL|SDL_CreateProcess|(?m:^\s*|[;{(=!:]\s*)system\(|\b_w?(system|popen|spawn|exec)[a-z]*\(", {"frontend/WindowsShell.cpp"}),
     "the PC microphone": (r"SDL_OpenAudioDeviceStream\(\s*SDL_AUDIO_DEVICE_DEFAULT_RECORDING|SDL_OpenAudioDevice\(\s*[^,]+,\s*1\s*,", {"frontend/AppInput.cpp"}),
@@ -72,7 +72,7 @@ def test_itself() -> None:
     with tempfile.TemporaryDirectory() as folder:
         source = Path(folder) / "src" / "new.cpp"
         source.parent.mkdir()
-        for line in ('#include <WinHttp.h>', 'WSASocketW(2, 1, 6);', '_wsystem(L"x");', 'system("x");', 'LoadLibraryW(L"x.dll");',
+        for line in ('#include <WinHttp.h>', 'GetAddrInfoW(name, 0, 0, &out);', 'gethostbyname(name);', 'WSASocketW(2, 1, 6);', '_wsystem(L"x");', 'system("x");', 'LoadLibraryW(L"x.dll");',
                      'GetProcAddress(library, "send");', 'SDL_Vulkan_LoadLibrary("a.dll");', 'SDL_Vulkan_LoadLibrary(path);', 'RegSetValueExW(key);', 'SDL_OpenAudioDevice(name, 1, &a, &b, 0);', 'auto url = "https://example.com/";',
                      'auto url = "https://github.com/Shrxmy/emuGBDS/releases/latest/download/x.txt";', 'auto url = "http://127.0.0.1:8000/";'):
             source.write_text(line, encoding="utf-8")

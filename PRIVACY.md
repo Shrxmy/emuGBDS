@@ -3,11 +3,12 @@
 emuGBDS runs on your PC. It has no accounts, no ads and no telemetry, and it installs no background service. Nobody
 gets usage statistics, crash reports or a list of your games.
 
-This page describes version 0.8.0.
+This page describes version 0.9.0 (in development).
 
 ## It does not go online
 
-emuGBDS never connects to the internet. It does not look for new versions, and nothing is downloaded or sent.
+emuGBDS never connects to the internet by itself. It does not look for new versions, and nothing is downloaded or sent. The one thing
+that can leave your PC is multiplayer with the addresses you enter yourself, described below.
 
 **Release page** in **Tools → About emuGBDS** opens the project's page on GitHub in your browser, and only when you press it. From there the
 browser's own rules and the
@@ -15,10 +16,22 @@ browser's own rules and the
 
 ## Local wireless, infrared and link cable
 
-DS wireless connects emulator windows on the same PC. While a DS game runs, emuGBDS listens on one UDP port from 7064
+Off until you turn on multiplayer in **Settings → General**. Settings from an older version, where it was on at first, are kept.
+
+DS wireless then connects emulator windows on the same PC. While a DS game runs, emuGBDS listens on one UDP port from 7064
 to 7071. For the link cable it listens on one from 7072 to 7079 while a Game Boy game runs, and on one from 7080 to 7083
-while a Game Boy Advance game runs. DS games whose card has an infrared port also use 7084 or 7085. All of them are on this PC's loopback address (127.0.0.1) only. Other devices cannot reach
-them, but other programs on your PC could. One switch in **Settings → General** turns all of it off.
+while a Game Boy Advance game runs. DS games whose card has an infrared port also use 7084 or 7085. As long as **Peer IP** is empty, all of them are on this PC's loopback address (127.0.0.1) only. Other devices cannot reach
+them, but other programs on your PC could.
+
+If you turn on multiplayer and enter the IPv4 address of another PC under **Peer IP**, emuGBDS listens on the same ports on all of this PC's
+network connections while a game runs, and sends to those ports on the addresses you entered and on 127.0.0.1. Packets from any other address are dropped.
+
+- They hold what the link cable, DS wireless or infrared port carries, such as a name or chat message in a game, and the console's MAC address
+  for DS wireless. They are not encrypted, so use this on a network you trust.
+- Only numeric addresses are accepted. emuGBDS never looks up a name (no DNS), and it does not search the network for other PCs.
+- An address outside your own network is used just the same: the packets then go over the internet.
+- If any part of the field is not a valid address, all of it is ignored and nothing leaves this PC.
+- The addresses are kept in `emugbds.ini`. The diagnostic report leaves them out.
 
 ## Microphone
 
@@ -38,7 +51,7 @@ These files are not encrypted, and emuGBDS sends none of them. Beside `emugbds.e
 
 | File or folder | What is in it |
 | --- | --- |
-| `emugbds.ini` | Settings, the recent and pinned games, playing time per game, the last folder, the window's place. Games and BIOS files are listed with their full paths. |
+| `emugbds.ini` | Settings (with the peer IPs you entered), the recent and pinned games, playing time per game, the last folder, the window's place. Games and BIOS files are listed with their full paths. |
 | `emugbds.log`, `emugbds.log.old` | When it started, and errors. Messages can name files and folders. A log past 256 KB becomes the `.old` one. |
 | `states` | Save states: the console's memory, a small picture and the playing time. |
 | `screenshots`, `dumps`, `reports` | Only what you make yourself. |

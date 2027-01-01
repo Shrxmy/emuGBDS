@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.9.0
+
+Multiplayer
+- Added **LAN / direct-IP multiplayer** for the GB and GBA link cables, DS wireless and DS infrared: **Settings > General** takes the IPv4
+  addresses of the other PCs and a player slot. Without an address everything stays on this PC as before. Host names are refused and never
+  looked up, and packets from addresses you did not enter are dropped. Not yet checked with a game between two PCs; a slow network slows the game down.
+- Multiplayer is now **off by default**. Settings saved by an older version keep what they had.
+
 ## 0.8.0
 
 Game Boy and Game Boy Color

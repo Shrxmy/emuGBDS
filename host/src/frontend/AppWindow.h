@@ -479,6 +479,8 @@ private:
     std::array<Chord, kHotkeyCount> hotkeys_{};
     FileBrowser browser_;
     std::array<char, 1024> sd_path_edit_{};
+    std::array<char, 128> lan_peer_edit_{};
+    bool lan_peer_editing_ = false;
     bool sd_path_editing_ = false;
     std::array<char, kMaxProfileName + 1u> profile_name_{};
     Browse browse_ = Browse::Rom;

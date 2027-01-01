@@ -615,6 +615,20 @@ void TestFrontendSettings(TestContext& t) {
     t.Expect(hand_edited.keys[1] == "Q", "a CRLF line still sets its key");
     t.Expect(hand_edited.games.empty(), "malformed settings of one game are ignored");
 
+    // Multiplayer is opt-in, and so are other PCs.
+    Settings lan;
+    t.Expect(!lan.local_wireless && lan.lan_peer_ip.empty() && lan.lan_player_slot == 0, "multiplayer is off at first, and for this PC only");
+    lan.local_wireless = true;
+    lan.lan_peer_ip = "192.168.1.42, 192.168.1.43";
+    lan.lan_player_slot = 2;
+    t.Expect(lan.Save(path, error), "LAN settings save");
+    Settings lan_loaded;
+    t.Expect(lan_loaded.Load(path, error) && lan_loaded.local_wireless && lan_loaded.lan_peer_ip == lan.lan_peer_ip && lan_loaded.lan_player_slot == 2,
+        "and come back");
+    std::ofstream(path, std::ios::trunc) << "lan_player_slot=5\n";
+    Settings lan_odd;
+    t.Expect(lan_odd.Load(path, error) && lan_odd.lan_player_slot == 0, "a player who cannot be is Auto");
+
     // Development builds of 0.6.0 could update themselves. Their settings are dropped, the rest of the file is kept.
     std::ofstream(path) << "update_check=1\nupdate_download=1\nupdate_days=7\nupdate_checked=1234567890\nupdate_seen=1\nupdate_skip=0.6.1\nvolume=40\n";
     Settings from_updater;

@@ -1,9 +1,12 @@
 #include "AppWindow.h"
 
+#include "emugbds/inds/UdpWifiLink.h"
+
 namespace emugbds::frontend {
 namespace {
 
 constexpr std::array<int, 5> kFastForwardSpeeds = {2, 3, 4, 8, 0};
+constexpr std::array<const char*, 5> kPlayerSlots = {"Auto", "Player 1 (Host)", "Player 2", "Player 3", "Player 4"};
 
 void HintTooltip(const char* text) {
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
@@ -144,11 +147,43 @@ void App::DrawGeneralPage() {
         SaveSettings();
     }
     ImGui::EndDisabled();
-    if (ImGui::Checkbox("Link cable (GB/GBC, GBA) and DS local wireless between windows on this PC", &settings_.local_wireless)) {
+    if (ImGui::Checkbox("Multiplayer: link cable (GB/GBC, GBA) and DS local wireless", &settings_.local_wireless)) {
         SaveSettings();
         ShowStatus("Takes effect when the game is restarted");
     }
-    HintTooltip("Two GB/GBC windows or two to four GBA windows act as if joined by a link cable, and DS windows as if near each other. Nothing leaves this PC.");
+    HintTooltip("Two GB/GBC windows or two to four GBA windows act as if joined by a link cable, and DS windows as if near each other. Off by default. Nothing leaves this PC unless you enter a peer IP below.");
+    ImGui::BeginDisabled(!settings_.local_wireless);
+    if (!lan_peer_editing_) CopyToBuffer(settings_.lan_peer_ip, lan_peer_edit_.data(), lan_peer_edit_.size());
+    ImGui::SetNextItemWidth(Px(260.0f));
+    ImGui::InputTextWithHint("Peer IP (optional, for LAN)", "Local PC only (e.g. 192.168.1.42)", lan_peer_edit_.data(), lan_peer_edit_.size());
+    lan_peer_editing_ = ImGui::IsItemActive();
+    if (ImGui::IsItemDeactivatedAfterEdit()) {
+        settings_.lan_peer_ip = lan_peer_edit_.data();
+        SaveSettings();
+        ShowStatus("Takes effect when the game is restarted");
+    }
+    HintTooltip("The IPv4 address of the other PC, which needs this PC's address in the same place. Separate several with commas. "
+        "While a game runs, what the link carries goes to these addresses, unencrypted. Windows may ask to allow emuGBDS on private networks.");
+    const auto peers = inds::UdpWifiLink::ParsePeerAddresses(lan_peer_edit_.data());
+    if (!peers) {
+        ImGui::TextColored(ErrorColor(), "Not valid. Enter up to 7 numeric IPv4 addresses, no names. Until then, only this PC is used.");
+    } else if (!peers->empty() && settings_.lan_player_slot == 0) {
+        ImGui::TextDisabled("Pick a different player slot on each PC.");
+    }
+    ImGui::SetNextItemWidth(Px(260.0f));
+    if (ImGui::BeginCombo("Player slot", kPlayerSlots[static_cast<size_t>(settings_.lan_player_slot)])) {
+        for (int slot = 0; slot < static_cast<int>(kPlayerSlots.size()); ++slot) {
+            if (ImGui::Selectable(kPlayerSlots[static_cast<size_t>(slot)], settings_.lan_player_slot == slot)) {
+                settings_.lan_player_slot = slot;
+                SaveSettings();
+                ShowStatus("Takes effect when the game is restarted");
+            }
+        }
+        ImGui::EndCombo();
+    }
+    HintTooltip("Auto suits windows on one PC: the first one opened is player 1. Across two PCs, set Player 1 on one and Player 2 on the other, "
+        "or both take the first place. Only one window per PC can use a given number.");
+    ImGui::EndDisabled();
     ImGui::SeparatorText("Debugging");
     if (ImGui::Checkbox("Show debug console", &settings_.show_console)) {
         if (!options_.hidden) {

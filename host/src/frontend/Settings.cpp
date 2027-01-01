@@ -363,6 +363,10 @@ bool Settings::Load(const std::filesystem::path& path, std::string& error, bool*
             if (name != kThemeNames.end()) {
                 theme = static_cast<Theme>(name - kThemeNames.begin());
             }
+        } else if (key == "lan_peer_ip") {
+            lan_peer_ip = value;
+        } else if (key == "lan_player_slot") {
+            ReadNumber(value, 0, 4, lan_player_slot);
         } else if (key == "gpu_device") {
             gpu_device = value;
         } else if (key == "graphics_backend") {
@@ -457,6 +461,8 @@ bool Settings::Save(const std::filesystem::path& path, std::string& error) const
            << "theme=" << kThemeNames[static_cast<size_t>(theme)] << "\n"
            << "graphics_backend=" << kBackendNames[static_cast<size_t>(graphics_backend)] << "\n"
            << "gpu_device=" << gpu_device << "\n"
+           << "lan_peer_ip=" << lan_peer_ip << "\n"
+           << "lan_player_slot=" << lan_player_slot << "\n"
            << "video_filter=" << kFilterNames[static_cast<size_t>(video_filter)] << "\n"
            << "filter_strength=" << filter_strength << "\n"
            << "vsync=" << kVsyncNames[static_cast<size_t>(vsync)] << "\n";

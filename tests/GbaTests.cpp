@@ -1100,6 +1100,8 @@ void TestIngbaMultiplayerWindows(TestContext& t) {
     const auto dir = MakeTempRoot() / "ingba-multiplayer";
     WriteFile(dir / "a.gba", rom);
     WriteFile(dir / "b.gba", rom);
+    // Whoever is first is the parent; with the players given, window 1 is, whichever starts first.
+    for (const std::array<int, 2u> players : {std::array<int, 2u>{0, 0}, std::array<int, 2u>{2, 1}}) {
     std::array<bool, 2u> booted{};
     std::array<std::atomic<bool>, 2u> done{};
     std::array<uint32_t, 2u> siocnt{}, words{}, empty_seats{};
@@ -1107,6 +1109,8 @@ void TestIngbaMultiplayerWindows(TestContext& t) {
         emugbds::cores::InHouseGbaCoreAdapter gba;
         emugbds::core::BootRequest request;
         request.local_wireless = true;
+        request.lan_peer_ip = "127.0.0.1";
+        request.lan_player_slot = players[i];
         std::string error;
         booted[i] = gba.Configure(request, error) && gba.LoadPrimaryRom(dir / (i == 0u ? "a.gba" : "b.gba"), error);
         const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(20);
@@ -1129,6 +1133,8 @@ void TestIngbaMultiplayerWindows(TestContext& t) {
     t.Expect(siocnt[parent] == 0x600Bu && siocnt[1u - parent] == 0x601Fu, "they get two seats: " +
         std::to_string(siocnt[0]) + " and " + std::to_string(siocnt[1]));
     t.Expect(empty_seats[1u - parent] == 0xFFFFFFFFu, "and the other two seats are empty");
+    t.Expect(players[0] == 0 || parent == 1u, "player 1 is the parent");
+    }
     std::filesystem::remove_all(dir);
 }
 #endif

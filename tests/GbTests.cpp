@@ -511,9 +511,11 @@ void LinkCableWindows(TestContext& t) {
         return rom;
     };
     WriteFile(dir / "a.gb", program(0xA5, 0x81, 0x3C)); WriteFile(dir / "b.gb", program(0x3C, 0x80, 0xA5));
+    for (const std::array<int, 2> players : {std::array<int, 2>{0, 0}, std::array<int, 2>{2, 1}}) {
     std::array<bool, 2> passed{}, booted{}; std::array<std::atomic<bool>, 2> done{};
     const auto window = [&](unsigned i) {
         cores::InHouseGbCoreAdapter gb; core::BootRequest request; request.local_wireless = true; std::string error;
+        request.lan_peer_ip = "127.0.0.1"; request.lan_player_slot = players[i];
         booted[i] = gb.Configure(request, error) && gb.LoadPrimaryRom(dir / (i == 0 ? "a.gb" : "b.gb"), error);
         const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(20);
         while (booted[i] && !(done[0] && done[1]) && std::chrono::steady_clock::now() < end && gb.RunFrame(error)) {
@@ -521,7 +523,8 @@ void LinkCableWindows(TestContext& t) {
         }
     };
     std::thread other(window, 1u); window(0); other.join();
-    t.Expect(booted[0] && booted[1] && passed[0] && passed[1], "two windows swap bytes over the loopback link");
+    t.Expect(booted[0] && booted[1] && passed[0] && passed[1], "two windows swap bytes over the loopback link, player " + std::to_string(players[0]));
+    }
     std::filesystem::remove_all(dir);
 }
 #endif

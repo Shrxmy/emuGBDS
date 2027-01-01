@@ -97,6 +97,8 @@ private:
     bool dsi_sd_write_back_ = false;
     bool dsi_menu_ = false;
     bool local_wireless_ = false;
+    std::string lan_peer_ip_;
+    int lan_player_slot_ = 0;
     bool save_in_memory_ = false;
     bool firmware_save_in_memory_ = false;
     bool slot2_save_in_memory_ = false;

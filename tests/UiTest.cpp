@@ -1767,8 +1767,32 @@ void GbWorkflow(const fs::path& gb) {
     Expect(ui.app.Diagnostics(false).find("Running: GB") != std::string::npos, "GB diagnostic report is safe");
 
     ui.Settings("General");
-    ui.Click("/##page_", "Link cable (GB/GBC, GBA) and DS local wireless between windows on this PC");
-    Expect(!ui.app.settings_.local_wireless, "the link cable is switched on the General page");
+    const std::string peer_ip = "Peer IP (optional, for LAN)";
+    Expect(!ui.app.settings_.local_wireless, "multiplayer is off at first");
+    Expect(ui.Find("/##page_", peer_ip) != nullptr && !ui.Find("/##page_", peer_ip)->enabled, "and its LAN settings are disabled");
+    ui.Click("/##page_", "Multiplayer: link cable (GB/GBC, GBA) and DS local wireless");
+    Expect(ui.app.settings_.local_wireless, "the link cable is switched on the General page");
+    ui.Click("/##page_", peer_ip);
+    ui.Type("my-pc");
+    ui.Shot("settings-lan-invalid");
+    Expect(ui.app.settings_.lan_peer_ip.empty(), "an address counts once it is entered");
+    ui.Press(SDL_SCANCODE_RETURN);
+    Expect(ui.app.settings_.lan_peer_ip == "my-pc" && !inds::UdpWifiLink::ParsePeerAddresses(ui.app.settings_.lan_peer_ip), "a name is no address");
+    ui.app.settings_.lan_peer_ip.clear();
+    ui.Frames(2);
+    ui.Click("/##page_", peer_ip);
+    ui.Type("127.0.0.1");
+    ui.Press(SDL_SCANCODE_RETURN);
+    Expect(ui.app.settings_.lan_peer_ip == "127.0.0.1", "the peer IP is kept");
+    ui.Click("/##page_", "Player slot");
+    ui.Shot("settings-lan-slot");
+    ui.Click("##Combo", "Player 2");
+    Expect(ui.app.settings_.lan_player_slot == 2, "the player is chosen on the General page");
+    ui.Drop(gb); // takes effect with the next start
+    Expect(ui.session && ui.app.ShowingGb(), "a game starts with multiplayer on");
+    ui.app.settings_.local_wireless = false;
+    ui.app.settings_.lan_peer_ip.clear();
+    ui.app.settings_.lan_player_slot = 0;
     ui.Settings("Video");
     ui.Click("/##page_", "Super Game Boy borders & palettes");
     Expect(!ui.app.settings_.super_game_boy, "the Super Game Boy is switched on the Video page");

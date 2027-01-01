@@ -30,6 +30,9 @@ constexpr size_t kMaxDatagram = 60000u;
 constexpr size_t kMaxQueuedQuanta = 64u;
 constexpr uint32_t kDiscoveryQuanta = 64u; // the whole port range hears from us this often
 constexpr int64_t kSpinUs = 300;           // before sleeping on the socket
+constexpr uint32_t kLoopback = 0x7F000001u; // 127.0.0.1
+
+constexpr bool IsLoopback(uint32_t address) { return address >> 24u == 127u; }
 
 void Put16(std::vector<uint8_t>& out, uint32_t value) {
     out.push_back(static_cast<uint8_t>(value));
@@ -64,11 +67,84 @@ std::vector<uint8_t> Message(uint8_t type, uint32_t sequence, const MacAddress& 
     return out;
 }
 
+// One address as four decimal numbers. Strict: no leading zeros (some programs read those as octal), no short forms.
+std::optional<uint32_t> ParseAddress(const std::string& text) {
+    uint32_t address = 0u;
+    size_t at = 0u;
+    for (int part = 0; part < 4; ++part) {
+        if (part != 0 && (at >= text.size() || text[at++] != '.')) {
+            return std::nullopt;
+        }
+        const size_t begin = at;
+        uint32_t value = 0u;
+        while (at < text.size() && at - begin < 3u && text[at] >= '0' && text[at] <= '9') {
+            value = value * 10u + static_cast<uint32_t>(text[at++] - '0');
+        }
+        if (at == begin || value > 255u || (at - begin > 1u && text[begin] == '0')) {
+            return std::nullopt;
+        }
+        address = (address << 8u) | value;
+    }
+    const uint32_t first = address >> 24u;
+    if (at != text.size() || first == 0u || first >= 224u) {
+        return std::nullopt;
+    }
+    return address;
+}
+
 } // namespace
+
+std::optional<std::vector<uint32_t>> UdpWifiLink::ParsePeerAddresses(const std::string& text) {
+    constexpr const char* kSeparators = ", \t";
+    std::vector<uint32_t> addresses;
+    size_t end = 0u;
+    for (size_t at = text.find_first_not_of(kSeparators); at != std::string::npos; at = text.find_first_not_of(kSeparators, end)) {
+        end = std::min(text.find_first_of(kSeparators, at), text.size());
+        const auto address = ParseAddress(text.substr(at, end - at));
+        if (!address) {
+            return std::nullopt;
+        }
+        if (std::find(addresses.begin(), addresses.end(), *address) == addresses.end()) {
+            addresses.push_back(*address);
+        }
+    }
+    if (addresses.size() > kMaxPeerAddresses) {
+        return std::nullopt;
+    }
+    return addresses;
+}
 
 #ifdef _WIN32
 
-UdpWifiLink::UdpWifiLink(uint16_t first_port, uint32_t ports, int wait_ms) : first_port_(first_port), ports_(ports), wait_ms_(wait_ms) {
+namespace {
+
+sockaddr_in SocketAddress(uint32_t address, uint16_t port) {
+    sockaddr_in out{};
+    out.sin_family = AF_INET;
+    out.sin_addr.s_addr = htonl(address);
+    out.sin_port = htons(port);
+    return out;
+}
+
+// Only an address of this PC can be bound to. Asking this way sends nothing.
+bool IsThisPc(uint32_t address) {
+    if (IsLoopback(address)) {
+        return true;
+    }
+    const SOCKET s = ::socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    if (s == INVALID_SOCKET) {
+        return false;
+    }
+    const sockaddr_in any_port = SocketAddress(address, 0u);
+    const bool bound = ::bind(s, reinterpret_cast<const sockaddr*>(&any_port), sizeof(any_port)) == 0;
+    ::closesocket(s);
+    return bound;
+}
+
+} // namespace
+
+UdpWifiLink::UdpWifiLink(uint16_t first_port, uint32_t ports, int wait_ms, const std::string& peer_ips, int player)
+    : first_port_(first_port), ports_(ports), wait_ms_(wait_ms) {
     WSADATA data{};
     if (WSAStartup(MAKEWORD(2, 2), &data) != 0) {
         error_ = "Winsock is not available";
@@ -87,18 +163,21 @@ UdpWifiLink::UdpWifiLink(uint16_t first_port, uint32_t ports, int wait_ms) : fir
     ::WSAIoctl(s, SIO_UDP_CONNRESET, &report_unreachable, sizeof(report_unreachable), nullptr, 0, &returned, nullptr, nullptr);
     u_long nonblocking = 1;
     ::ioctlsocket(s, FIONBIO, &nonblocking);
-    for (uint32_t i = 0u; i < ports_; ++i) {
-        sockaddr_in address{};
-        address.sin_family = AF_INET;
-        address.sin_addr.s_addr = htonl(INADDR_LOOPBACK); // this PC only
-        address.sin_port = htons(static_cast<u_short>(first_port_ + i));
+    // This PC's own address would only bring back what 127.0.0.1 already carries.
+    lan_addresses_ = ParsePeerAddresses(peer_ips).value_or(std::vector<uint32_t>{});
+    lan_addresses_.erase(std::remove_if(lan_addresses_.begin(), lan_addresses_.end(), IsThisPc), lan_addresses_.end());
+    const bool chosen = player > 0 && static_cast<uint32_t>(player) <= ports_;
+    const uint32_t first = chosen ? static_cast<uint32_t>(player) - 1u : 0u;
+    for (uint32_t i = first; i < (chosen ? first + 1u : ports_); ++i) {
+        const sockaddr_in address = SocketAddress(lan_addresses_.empty() ? kLoopback : INADDR_ANY, static_cast<uint16_t>(first_port_ + i));
         if (::bind(s, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) == 0) {
             socket_ = static_cast<uintptr_t>(s);
             port_ = static_cast<uint16_t>(first_port_ + i);
             return;
         }
     }
-    error_ = "All local wireless ports are in use (more than " + std::to_string(ports_) + " windows?)";
+    error_ = chosen ? "Port " + std::to_string(first_port_ + first) + " of player " + std::to_string(player) + " is in use (another window with the same number?)"
+        : "All local wireless ports are in use (more than " + std::to_string(ports_) + " windows?)";
     ::closesocket(s);
     WSACleanup();
 }
@@ -114,13 +193,10 @@ UdpWifiLink::~UdpWifiLink() {
 }
 
 
-void UdpWifiLink::SendTo(uint16_t port, const std::vector<uint8_t>& message) const {
-    sockaddr_in address{};
-    address.sin_family = AF_INET;
-    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    address.sin_port = htons(port);
+void UdpWifiLink::SendTo(uint32_t address, uint16_t port, const std::vector<uint8_t>& message) const {
+    const sockaddr_in to = SocketAddress(address, port);
     ::sendto(static_cast<SOCKET>(socket_), reinterpret_cast<const char*>(message.data()), static_cast<int>(message.size()), 0,
-        reinterpret_cast<const sockaddr*>(&address), sizeof(address));
+        reinterpret_cast<const sockaddr*>(&to), sizeof(to));
 }
 
 
@@ -142,31 +218,35 @@ void UdpWifiLink::ReadPending(int wait_ms) {
             return; // nothing more (or an error): try again next time
         }
         const uint16_t port = ntohs(from.sin_port);
-        if (from.sin_addr.s_addr != htonl(INADDR_LOOPBACK) || port < first_port_ || port >= first_port_ + ports_ || port == port_) {
+        const uint32_t address = ntohl(from.sin_addr.s_addr);
+        const bool known = address == kLoopback ? port != port_
+            : std::find(lan_addresses_.begin(), lan_addresses_.end(), address) != lan_addresses_.end();
+        if (!known || port < first_port_ || port >= first_port_ + ports_) {
             continue; // not one of ours
         }
-        Handle(buffer_.data(), static_cast<size_t>(size), port);
+        Handle(buffer_.data(), static_cast<size_t>(size), address, port);
     }
 }
 
 #else
 
-UdpWifiLink::UdpWifiLink(uint16_t first_port, uint32_t ports, int wait_ms) : first_port_(first_port), ports_(ports), wait_ms_(wait_ms) { error_ = "Local wireless is only available on Windows"; }
+UdpWifiLink::UdpWifiLink(uint16_t first_port, uint32_t ports, int wait_ms, const std::string&, int)
+    : first_port_(first_port), ports_(ports), wait_ms_(wait_ms) { error_ = "Local wireless is only available on Windows"; }
 UdpWifiLink::~UdpWifiLink() = default;
-void UdpWifiLink::SendTo(uint16_t, const std::vector<uint8_t>&) const {}
+void UdpWifiLink::SendTo(uint32_t, uint16_t, const std::vector<uint8_t>&) const {}
 void UdpWifiLink::ReadPending(int) {}
 
 #endif
 
 
-void UdpWifiLink::Handle(const uint8_t* data, size_t size, uint16_t port) {
-    // Datagrams come from other processes: every length is checked before it is used.
+void UdpWifiLink::Handle(const uint8_t* data, size_t size, uint32_t address, uint16_t port) {
+    // Datagrams come from other processes and PCs: every length is checked before it is used.
     if (size < kHeaderBytes || std::memcmp(data, kMagic, 4u) != 0 || data[4] != kVersion) {
         return;
     }
     if (data[5] == kLeave) {
-        peers_.erase(std::remove_if(peers_.begin(), peers_.end(), [port](const Peer& peer) { return peer.port == port; }),
-            peers_.end());
+        peers_.erase(std::remove_if(peers_.begin(), peers_.end(),
+            [address, port](const Peer& peer) { return peer.address == address && peer.port == port; }), peers_.end());
         return;
     }
     if (data[5] != kQuantum) {
@@ -190,7 +270,7 @@ void UdpWifiLink::Handle(const uint8_t* data, size_t size, uint16_t port) {
         frames.push_back({static_cast<uint16_t>(rate), aid, channel, std::vector<uint8_t>(data + at, data + at + length)});
         at += length;
     }
-    Peer& peer = PeerAt(port);
+    Peer& peer = PeerAt(address, port);
     std::copy(data + 10u, data + 16u, peer.mac.begin());
     peer.waited_for = true;
     peer.quanta.push_back(std::move(frames));
@@ -200,13 +280,14 @@ void UdpWifiLink::Handle(const uint8_t* data, size_t size, uint16_t port) {
 }
 
 
-UdpWifiLink::Peer& UdpWifiLink::PeerAt(uint16_t port) {
+UdpWifiLink::Peer& UdpWifiLink::PeerAt(uint32_t address, uint16_t port) {
     for (Peer& peer : peers_) {
-        if (peer.port == port) {
+        if (peer.address == address && peer.port == port) {
             return peer;
         }
     }
     peers_.push_back(Peer{});
+    peers_.back().address = address;
     peers_.back().port = port;
     return peers_.back();
 }
@@ -225,13 +306,17 @@ void UdpWifiLink::Exchange(const MacAddress& mac, std::vector<WifiPacket>& sent,
         const std::vector<uint8_t> message = Message(kQuantum, sequence_, mac, sent);
         if (!in_step || sequence_ % kDiscoveryQuanta == 1u) {
             for (uint32_t i = 0u; i < ports_; ++i) {
-                if (first_port_ + i != port_) {
-                    SendTo(static_cast<uint16_t>(first_port_ + i), message);
+                const auto port = static_cast<uint16_t>(first_port_ + i);
+                if (port != port_) {
+                    SendTo(kLoopback, port, message);
+                }
+                for (const uint32_t address : lan_addresses_) {
+                    SendTo(address, port, message);
                 }
             }
         } else {
             for (const Peer& peer : peers_) {
-                SendTo(peer.port, message);
+                SendTo(peer.address, peer.port, message);
             }
         }
     }
@@ -289,7 +374,7 @@ void UdpWifiLink::Leave() {
     }
     const std::vector<uint8_t> message = Message(kLeave, sequence_, MacAddress{}, {});
     for (const Peer& peer : peers_) {
-        SendTo(peer.port, message);
+        SendTo(peer.address, peer.port, message);
     }
     peers_.clear();
 }

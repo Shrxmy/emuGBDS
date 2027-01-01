@@ -14,7 +14,8 @@ namespace {
 class CableLink final : public ingb::SerialLink {
 public:
     static constexpr uint16_t kFirstPort = inds::UdpWifiLink::kFirstPort + inds::UdpWifiLink::kPorts;
-    CableLink() { if (!link_.open()) std::cerr << "[ingb] link cable off: " << link_.error() << "\n"; }
+    CableLink(const std::string& peer_ips, int player)
+        : link_(kFirstPort, inds::UdpWifiLink::kPorts, inds::UdpWifiLink::kWaitMs, peer_ips, player) { if (!link_.open()) std::cerr << "[ingb] link cable off: " << link_.error() << "\n"; }
 
     bool Exchange(const std::vector<ingb::SerialPacket>& sent, std::vector<ingb::SerialPacket>& received) override {
         received.clear();
@@ -43,7 +44,7 @@ public:
 
 private:
     static constexpr uint8_t kNobody = 0xFF;
-    inds::UdpWifiLink link_{kFirstPort};
+    inds::UdpWifiLink link_;
     uint8_t other_ = kNobody;
 };
 
@@ -54,6 +55,8 @@ bool InHouseGbCoreAdapter::Configure(const core::BootRequest& request, std::stri
     gbc_boot_rom_path_ = request.gbc_boot_rom_path;
     set_save_in_memory(request.save_in_memory);
     link_cable_ = request.local_wireless;
+    lan_peer_ip_ = request.lan_peer_ip;
+    lan_player_slot_ = request.lan_player_slot;
     super_game_boy_ = request.super_game_boy;
     return true;
 }
@@ -81,7 +84,7 @@ bool InHouseGbCoreAdapter::LoadPrimaryRom(const std::filesystem::path& path, std
     const bool cgb = extension == ".gbc" || (header().cgb_flag & 0x80) != 0;
     core_->SetModel(cgb ? ingb::GbModel::Cgb : ingb::GbModel::Dmg);
     core_->SetSgb(super_game_boy_);
-    if (link_cable_ && !cable_) cable_ = std::make_unique<CableLink>();
+    if (link_cable_ && !cable_) cable_ = std::make_unique<CableLink>(lan_peer_ip_, lan_player_slot_);
     core_->SetLink(link_cable_ ? cable_.get() : nullptr);
     if (save_in_memory_) core_->DetachSaveFile();
     const auto& boot = boot_rom_path_ ? boot_rom_path_ : cgb ? gbc_boot_rom_path_ : gb_boot_rom_path_;

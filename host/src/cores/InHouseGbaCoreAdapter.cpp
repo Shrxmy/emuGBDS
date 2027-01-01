@@ -13,7 +13,7 @@ namespace {
 class CableLink final : public ingba::MultiplayerLink {
 public:
     static constexpr uint16_t kFirstPort = inds::UdpWifiLink::kFirstPort + 2u * inds::UdpWifiLink::kPorts; // after the GB's
-    CableLink() {
+    CableLink(const std::string& peer_ips, int player) : link_(kFirstPort, kWindows, inds::UdpWifiLink::kWaitMs, peer_ips, player) {
         if (!link_.open()) {
             std::cerr << "[ingba] link cable off: " << link_.error() << "\n";
         }
@@ -45,7 +45,8 @@ public:
         };
         for (const auto& packet : in) {
             const auto& f = packet.frame; // from another process
-            if (f.size() == 10u && f[0] < 2u && player(f[1]) < slots.size()) {
+            // (Two PCs can both be player 1 by mistake: then neither hears the other.)
+            if (f.size() == 10u && f[0] < 2u && f[1] != link_.slot() && player(f[1]) < slots.size()) {
                 received.push_back({f[0] == 1u, player(f[1]), static_cast<uint16_t>(f[2] | (f[3] << 8u)),
                     static_cast<uint16_t>(f[4] | (f[5] << 8u)),
                     f[6] | (uint32_t{f[7]} << 8u) | (uint32_t{f[8]} << 16u) | (uint32_t{f[9]} << 24u)});
@@ -57,7 +58,7 @@ public:
 
 private:
     static constexpr uint32_t kWindows = 4u;
-    inds::UdpWifiLink link_{kFirstPort, kWindows};
+    inds::UdpWifiLink link_;
 };
 
 } // namespace
@@ -68,6 +69,8 @@ core::EmuMode InHouseGbaCoreAdapter::mode() const noexcept {
 
 bool InHouseGbaCoreAdapter::Configure(const core::BootRequest& request, std::string&) {
     link_cable_ = request.local_wireless;
+    lan_peer_ip_ = request.lan_peer_ip;
+    lan_player_slot_ = request.lan_player_slot;
     return true;
 }
 
@@ -102,7 +105,7 @@ bool InHouseGbaCoreAdapter::LoadPrimaryRom(const std::filesystem::path& rom_path
         core_->DetachSave();
     }
     if (link_cable_ && !cable_) {
-        cable_ = std::make_unique<CableLink>();
+        cable_ = std::make_unique<CableLink>(lan_peer_ip_, lan_player_slot_);
     }
     core_->SetLink(link_cable_ ? cable_.get() : nullptr);
     loaded_ = true;

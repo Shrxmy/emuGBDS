@@ -100,7 +100,7 @@ moment matters; LCD steps, timer overflows, DMA and interrupts then run in their
 | `GameCard.cpp` | Slot-1 card bus: the KEY1 stage of a menu boot (secure area), then ROM commands (B7h data, chip ID, header) after KEY2 decoding, card DMA, transfer IRQ |
 | `Key1.cpp` | KEY1 Blowfish: key table from the ARM7 BIOS, secure-area encryption |
 | `Backup.cpp` | cartridge save chip on AUXSPI (EEPROM 0.5K/8K/64K, FLASH), type from the save file, or from the first read and write, `<rom>.sav` |
-| `Wifi.cpp` | ARM7 wifi chip: registers, Wifi RAM, transmit/receive, multiplay, radio channels; `UdpWifiLink.cpp` carries frames between windows |
+| `Wifi.cpp` | ARM7 wifi chip: registers, Wifi RAM, transmit/receive, multiplay, radio channels; `UdpWifiLink.cpp` carries frames between windows, and between PCs whose addresses are given |
 | `Sound.cpp` | 16 sound channels (PCM8/PCM16/IMA-ADPCM, PSG, noise) read from memory, mixer with SOUNDCNT routing, master volume and SOUNDBIAS, and both capture units; 32768 Hz stereo |
 | `Spi.cpp` | ARM7 SPI bus: firmware flash (in-memory copy), power management, touchscreen X/Y conversions |
 | `VideoMemory.cpp` | VRAM banks A-I and VRAMCNT mapping, palettes, OAM, extended palette slots |

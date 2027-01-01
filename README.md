@@ -28,7 +28,7 @@ A lightweight Game Boy, Game Boy Color, Game Boy Advance, Nintendo DS and experi
 
 Most games boot right away without extra files. If you want authentic boot animations, the original DS menu, or experimental Nintendo DSi mode, point **Settings → BIOS files** at your own dumps (no games or BIOS files are bundled; DSi NAND images are always opened read-only).
 
-emuGBDS never connects to the internet. To update, close the app, unzip the new release and drop its files over your old ones: your settings, saves and save states stay put. Every release ships with a `.sha256` file so you can check your download with `Get-FileHash emuGBDS-0.8.0-windows-x64.zip`.
+emuGBDS never connects to the internet by itself ([multiplayer](PRIVACY.md) with another PC is opt-in). To update, close the app, unzip the new release and drop its files over your old ones: your settings, saves and save states stay put. Every release ships with a `.sha256` file so you can check your download with `Get-FileHash emuGBDS-0.8.0-windows-x64.zip`.
 
 > **Windows SmartScreen:** releases are not code-signed, so Windows may warn on first start. Pick **More info → Run anyway**.
 > Before you do, check that the zip's SHA-256 matches the `.sha256` file on the release page.
@@ -94,11 +94,13 @@ Same-name collision check: if `Game.nds` and `Game.gba` (or `.gb`/`.gbc`) sit in
 </details>
 
 <details>
-<summary><strong>Link cable and DS local wireless on one PC</strong></summary>
+<summary><strong>Link cable and DS local wireless, on one PC or over LAN</strong></summary>
 
-Open two windows with separately named ROM copies (like `Game.nds` and `Game 2.nds`) so each player gets their own save. Start both normally and use the in-game wireless menus. Tested with PictoChat and Pokemon Black battles and trades; online play and multi-PC wireless aren't supported.
+Turn on **Settings → General → Multiplayer** first; it is off by default. Then open two windows with separately named ROM copies (like `Game.nds` and `Game 2.nds`) so each player gets their own save. Start both normally and use the in-game wireless menus. Tested with PictoChat and Pokemon Black battles and trades; online play through Nintendo's servers isn't supported.
 
-Game Boy and Game Boy Color games use a link cable between two windows the same way, and Game Boy Advance games between two to four. On the GBA each player needs the game (no single-cartridge play), and the window opened first is player 1. DS cards with an infrared port (Pokemon HeartGold/SoulSilver, Black/White) can also exchange infrared packets between two windows; this hasn't been checked in a game yet. One switch in **Settings → General** turns all of this on or off.
+Game Boy and Game Boy Color games use a link cable between two windows the same way, and Game Boy Advance games between two to four. On the GBA each player needs the game (no single-cartridge play), and the window opened first is player 1. DS cards with an infrared port (Pokemon HeartGold/SoulSilver, Black/White) can also exchange infrared packets between two windows; this hasn't been checked in a game yet.
+
+**Two PCs on a LAN:** on each PC, enter the other one's IPv4 address (like `192.168.1.42`) under **Peer IP**, and set **Player slot** to Player 1 on one and Player 2 on the other. Restart the game, and allow emuGBDS on private networks if Windows Firewall asks. With more PCs, enter all the other addresses, separated by commas. The consoles wait for each other thousands of times per second, so use a cable rather than Wi-Fi: every bit of network delay slows the game down. This is new and hasn't been checked in a game between two PCs yet.
 
 [See a Pokemon Black wireless session](docs/images/ds-local-wireless-pokemon-black.png)
 

@@ -131,9 +131,11 @@ bool Core::Configure(
     return true;
 }
 
-void Core::EnableLocalWireless(bool enabled) {
+void Core::EnableLocalWireless(bool enabled, const std::string& peer_ips, int player) {
     if (enabled && !wifi_link_) {
-        wifi_link_ = std::make_unique<UdpWifiLink>();
+        peer_ips_ = peer_ips;
+        player_ = player;
+        wifi_link_ = std::make_unique<UdpWifiLink>(UdpWifiLink::kFirstPort, UdpWifiLink::kPorts, UdpWifiLink::kWaitMs, peer_ips_, player_);
         if (!wifi_link_->open()) {
             std::cerr << "[inds] local wireless off: " << wifi_link_->error() << "\n";
         }
@@ -155,7 +157,7 @@ void Core::UpdateInfraredLink() {
     GameCard& card = bus_.io().card();
     const bool wanted = wifi_link_ != nullptr && card.Infrared();
     if (wanted && !ir_link_) {
-        ir_link_ = std::make_unique<UdpWifiLink>(UdpWifiLink::kInfraredPort, UdpWifiLink::kInfraredPorts, 0);
+        ir_link_ = std::make_unique<UdpWifiLink>(UdpWifiLink::kInfraredPort, UdpWifiLink::kInfraredPorts, 0, peer_ips_, player_);
         if (!ir_link_->open()) {
             std::cerr << "[inds] infrared off: " << ir_link_->error() << "\n";
         }

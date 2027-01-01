@@ -36,6 +36,8 @@ private:
     std::unique_ptr<ingb::Core> core_;
     std::optional<std::filesystem::path> boot_rom_path_, gb_boot_rom_path_, gbc_boot_rom_path_;
     bool loaded_ = false, save_in_memory_ = false, link_cable_ = false, super_game_boy_ = true;
+    std::string lan_peer_ip_;
+    int lan_player_slot_ = 0;
     uint8_t buttons_ = 0;
 };
 

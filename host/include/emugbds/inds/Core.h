@@ -96,8 +96,8 @@ public:
     // Boot the DS menu even with a Slot-1 card loaded (it needs the BIOS and firmware); takes effect
     // at the next Reset or ROM load.
     void set_menu_boot(bool enabled) noexcept { menu_boot_ = enabled; }
-    // Wifi to and from other emulator windows on this PC (see UdpWifiLink); off = alone.
-    void EnableLocalWireless(bool enabled);
+    // Wifi to and from other emulator windows (see UdpWifiLink, also for the addresses and the player); off = alone.
+    void EnableLocalWireless(bool enabled, const std::string& peer_ips = {}, int player = 0);
     // The Slot-1 card's save stays in memory and is never written; set before loading the ROM.
     void set_save_in_memory(bool enabled) noexcept { save_in_memory_ = enabled; }
     // The firmware / Slot-2 saves stay in memory and are never written; set before Configure / LoadSlot2Rom.
@@ -169,6 +169,8 @@ private:
     std::unique_ptr<NandTitleBoot> nand_title_boot_;
     MemoryBus bus_{};
     std::unique_ptr<UdpWifiLink> wifi_link_; // after bus_: the wifi model points at it
+    std::string peer_ips_; // for both links
+    int player_ = 0;
     std::unique_ptr<UdpWifiLink> ir_link_;   // open while a card with an infrared port is in and local wireless is on
     CpuHost arm9_host_{*this, true};
     CpuHost arm7_host_{*this, false};

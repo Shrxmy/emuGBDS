@@ -58,6 +58,8 @@ struct BootRequest {
     bool dsi_menu = false;
     // DS wifi and the GB and GBA link cables talk to other emulator windows on this PC (UDP on 127.0.0.1).
     bool local_wireless = false;
+    std::string lan_peer_ip; // and on the PCs with these addresses (see inds::UdpWifiLink); empty: this PC only
+    int lan_player_slot = 0; // 1..4: this window's place among them; 0: the first free one
     bool super_game_boy = true; // for .gb games made for it
     // Another window owns the save (Slot-1 card, firmware, or Slot-2 cartridge): load it, never write it.
     bool save_in_memory = false;

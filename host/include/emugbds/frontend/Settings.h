@@ -155,7 +155,9 @@ struct Settings {
     bool muted = false;
     bool pause_on_focus_loss = false;
     bool use_microphone = false; // the PC microphone feeds the DS microphone
-    bool local_wireless = true;  // DS wifi and the GB and GBA link cables reach other emulator windows on this PC
+    bool local_wireless = false; // opt-in: DS wifi and the GB and GBA link cables reach other emulator windows
+    std::string lan_peer_ip;     // and those on the PCs with these IPv4 addresses; empty: this PC only
+    int lan_player_slot = 0;     // 1..4, or 0 for the first free one
     bool super_game_boy = true;  // colors and borders of .gb games made for it
     Theme theme = Theme::System;
     bool show_status_bar = true;

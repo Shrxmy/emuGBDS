@@ -598,12 +598,15 @@ void TestIndsInfraredWindows(TestContext& t) {
     WriteFile(dir / "plain.nds", rom);
     rom[0x0Cu] = 'I';
     std::array<emugbds::cores::InHouseDsCoreAdapter, 2> windows;
+    std::array<int, 2> players{}; // Auto
     std::string error;
     uint64_t now = 0u;
     const auto start = [&](size_t i, bool wireless, const char* name) {
         windows[i].Shutdown();
         emugbds::core::BootRequest request;
         request.local_wireless = wireless;
+        request.lan_peer_ip = "127.0.0.1";
+        request.lan_player_slot = players[i];
         request.save_in_memory = true;
         const bool ok = windows[i].Configure(request, error) && windows[i].LoadPrimaryRom(dir / name, error);
         t.Expect(ok, "a window starts: " + error);
@@ -648,6 +651,12 @@ void TestIndsInfraredWindows(TestContext& t) {
     std::this_thread::sleep_for(std::chrono::milliseconds(20));
     t.Expect(session(0u, {0x01u, 0u, 0u, 0u}) == idle, "or sent");
 
+    players = {2, 1};
+    if (!start(0u, true, "a.nds") || !start(1u, true, "b.nds")) return;
+    session(0u, {0x02u, 0x77u});
+    t.Expect(receive(1u) == Bytes({0xFFu, 1u, 0x77u, 0u}), "infrared bytes cross between chosen players");
+    players = {};
+
     // A game without the port leaves both infrared ports to others.
     if (!start(0u, true, "plain.nds") || !start(1u, true, "plain.nds")) return;
     emugbds::inds::UdpWifiLink one(emugbds::inds::UdpWifiLink::kInfraredPort, emugbds::inds::UdpWifiLink::kInfraredPorts, 0);
@@ -655,6 +664,48 @@ void TestIndsInfraredWindows(TestContext& t) {
     t.Expect(one.port() == 7084u && two.port() == 7085u, "only cards with the port open one");
     for (auto& window : windows) window.Shutdown();
     std::filesystem::remove_all(dir);
+}
+
+
+void TestUdpLinkPeersAndPlayers(TestContext& t) {
+    using emugbds::inds::UdpWifiLink;
+    using emugbds::inds::WifiPacket;
+    using Addresses = std::vector<uint32_t>;
+    const auto parse = [](const char* text) { return UdpWifiLink::ParsePeerAddresses(text); };
+    t.Expect(parse("") == Addresses{} && parse(" , ") == Addresses{}, "no address is valid");
+    t.Expect(parse("192.168.1.42") == Addresses{0xC0A8012Au}, "one address");
+    t.Expect(parse(" 10.0.0.2, 10.0.0.3 127.0.0.1,10.0.0.2,") == Addresses({0x0A000002u, 0x0A000003u, 0x7F000001u}), "several, each once");
+    for (const char* bad : {"localhost", "example.com", "192.168.1", "192.168.1.256", "192.168.1.42.5", "192.168.01.2", "192.168.1.", ".1.2.3",
+             "1..2.3", "192.168.1.42:7064", "0x7F.0.0.1", "3232235818", "-1.2.3.4", "::1", "0.0.0.0", "224.0.0.1", "255.255.255.255",
+             "192.168.1.1234", "10.0.0.2, pc", "1.1.1.1 1.1.1.2 1.1.1.3 1.1.1.4 1.1.1.5 1.1.1.6 1.1.1.7 1.1.1.8"}) {
+        t.Expect(!parse(bad), std::string("not valid: ") + bad);
+    }
+    for (const char* local : {"", "127.0.0.1", "example.com", "192.168.1.42, pc"}) {
+        const UdpWifiLink link(UdpWifiLink::kFirstPort, UdpWifiLink::kPorts, UdpWifiLink::kWaitMs, local);
+        t.Expect(link.open() && !link.reaches_lan(), std::string("stays on this PC: ") + local);
+    }
+
+    // Player 2 first: neither gets its place from the order they start in.
+    UdpWifiLink second(UdpWifiLink::kFirstPort, UdpWifiLink::kPorts, UdpWifiLink::kWaitMs, "127.0.0.1", 2);
+    UdpWifiLink first(UdpWifiLink::kFirstPort, UdpWifiLink::kPorts, UdpWifiLink::kWaitMs, "127.0.0.1", 1);
+    t.Expect(first.open() && second.open() && first.slot() == 0u && second.slot() == 1u, "players get their own ports");
+    const UdpWifiLink again(UdpWifiLink::kFirstPort, UdpWifiLink::kPorts, UdpWifiLink::kWaitMs, "", 2);
+    t.Expect(!again.open() && again.error().find("player 2") != std::string::npos, "a taken number is an error, not another player");
+    std::vector<WifiPacket> sent(1u), received;
+    sent[0].frame = {1u, 2u, 3u};
+    std::vector<emugbds::inds::MacAddress> peers;
+    bool heard = false;
+    first.Exchange({1u}, sent, received, peers);
+    sent.clear();
+    for (int i = 0; i < 200 && !heard; ++i) {
+        second.Exchange({2u}, sent, received, peers);
+        heard = received.size() == 1u && received[0].frame == std::vector<uint8_t>({1u, 2u, 3u}) && peers.size() == 1u && peers[0][0] == 1u;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    t.Expect(heard, "DS wireless frames reach the other player once");
+
+    const UdpWifiLink third(UdpWifiLink::kInfraredPort, UdpWifiLink::kInfraredPorts, 0, "", 3);
+    t.Expect(third.open() && third.slot() == 0u, "infrared has no port for player 3, who takes a free one");
 }
 #endif
 
@@ -2182,6 +2233,7 @@ std::vector<NamedTest> DsDevicesTests() {
         {"inds_infrared_link", &TestIndsInfraredLink},
 #ifdef _WIN32
         {"inds_infrared_windows", &TestIndsInfraredWindows},
+        {"udp_link_peers_and_players", &TestUdpLinkPeersAndPlayers},
 #endif
         {"inds_geometry_and_wifi_stubs", &TestIndsGeometryAndWifiStubs},
         {"inds_sound", &TestIndsSound},
