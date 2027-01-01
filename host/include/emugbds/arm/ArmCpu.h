@@ -489,11 +489,14 @@ private:
             Charge<4u, true>(address);
             return FastRead<uint32_t>(address);
         }
-        void ChargeCachedFetch4(uint32_t address, uint32_t seq_cost, uint32_t nonseq_cost) const noexcept {
+        template <uint32_t Width, bool Arm9>
+        void ChargeCachedFetch(uint32_t address, uint32_t seq_cost, uint32_t nonseq_cost) const noexcept {
             loaded_ = false;
-            RecordMainRamAccess(address);
+            if constexpr (!Arm9) {
+                RecordMainRamAccess(address);
+            }
             cycles_ += (address == next_) ? seq_cost : nonseq_cost;
-            next_ = address + 4u;
+            next_ = address + Width;
         }
         // The ARM9 entered another 32-byte line of a directly mapped code page: true when the instruction
         // cache serves it, after charging the line load on a miss.
@@ -507,12 +510,6 @@ private:
             const uint32_t cost = CachedCost<true, false>(*times_->caches, address);
             cycles_ += cost > 1u ? cost - 1u : 0u;
             return cost != 0u;
-        }
-        void ChargeCachedFetch2(uint32_t address, uint32_t seq_cost, uint32_t nonseq_cost) const noexcept {
-            loaded_ = false;
-            RecordMainRamAccess(address);
-            cycles_ += (address == next_) ? seq_cost : nonseq_cost;
-            next_ = address + 2u;
         }
         // The GBA's CPU: every instruction begins with the fetch of the opcode two ahead of it.
         template <uint32_t Width>
@@ -973,7 +970,7 @@ bool ArmCpu::RunNoPrefetch(int64_t& balance, CheckIrq&& check_irq, CheckStop&& c
                         code_line_cached = bus_.EnterCodeLine(pc);
                     }
                 }
-                bus_.ChargeCachedFetch2(pc, code_line_cached ? 1u : code.seq_cost2, code_line_cached ? 1u : code.nonseq_cost2);
+                bus_.ChargeCachedFetch<2u, V5>(pc, code_line_cached ? 1u : code.seq_cost2, code_line_cached ? 1u : code.nonseq_cost2);
             } else {
                 thumb_instruction = bus_.Fetch16(pc);
                 if (fast != nullptr && times != nullptr) {
@@ -1001,7 +998,7 @@ bool ArmCpu::RunNoPrefetch(int64_t& balance, CheckIrq&& check_irq, CheckStop&& c
                         code_line_cached = bus_.EnterCodeLine(pc);
                     }
                 }
-                bus_.ChargeCachedFetch4(pc, code_line_cached ? 1u : code.seq_cost4, code_line_cached ? 1u : code.nonseq_cost4);
+                bus_.ChargeCachedFetch<4u, V5>(pc, code_line_cached ? 1u : code.seq_cost4, code_line_cached ? 1u : code.nonseq_cost4);
             } else {
                 instruction = bus_.Fetch32(pc);
                 if (fast != nullptr && times != nullptr) {

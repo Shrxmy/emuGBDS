@@ -398,6 +398,7 @@ bool Core::RunCpu(arm::ArmCpu& cpu, uint32_t cycles, std::string& error) {
 
     arm::CpuState& state = cpu.state();
     Cp15& cp15 = bus_.cp15();
+    const bool possible_ram_conflict = Index == 0 && bus_.arm7_used_main_ram();
     io.BeginSlice(Index, balance, cycles);
     const bool ok = cpu.RunNoPrefetch<Index == 0>(
         balance,
@@ -407,7 +408,7 @@ bool Core::RunCpu(arm::ArmCpu& cpu, uint32_t cycles, std::string& error) {
                 cpu.EnterException(arm::kCpuModeIrq, vector_base + kIrqVectorOffset, false, state.r[15] + 4u, true);
             }
             if constexpr (Index == 0) {
-                if ((state.r[15] >> 24u) == 2u && bus_.Arm9MainRamCodeBlocked(state.r[15])) {
+                if (possible_ram_conflict && (state.r[15] >> 24u) == 2u && bus_.Arm9MainRamCodeBlocked(state.r[15])) {
                     balance = 0; // a denied fetch does not accrue execution credit
                 }
             }

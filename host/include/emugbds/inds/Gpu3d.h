@@ -13,6 +13,7 @@
 
 #include "emugbds/inds/VideoMemory.h"
 
+#include <algorithm>
 #include <array>
 #include <condition_variable>
 #include <cstdint>
@@ -61,6 +62,8 @@ public:
     bool widescreen() const noexcept { return widescreen_; }
     uint16_t hd_color(uint32_t x, uint32_t y) const noexcept { return hd_color_[y * kWidth * scale_ + x]; }
     uint8_t hd_alpha(uint32_t x, uint32_t y) const noexcept { return hd_alpha_[y * kWidth * scale_ + x]; }
+    const uint16_t* hd_color_row(uint32_t y) const noexcept { return hd_color_.data() + y * kWidth * scale_; }
+    const uint8_t* hd_alpha_row(uint32_t y) const noexcept { return hd_alpha_.data() + y * kWidth * scale_; }
 
     // 4000320h-40006A3h (word aligned; mask selects byte lanes).
     uint32_t ReadWord(uint32_t address) const noexcept;
@@ -81,7 +84,7 @@ public:
     // a game that runs at 30 frames per second hands over a list every other frame).
     void RenderFrame(uint16_t disp3dcnt);
     // Render on a worker thread; the picture is then ready after FinishRender.
-    void set_threaded(bool threaded) noexcept { threaded_ = threaded; }
+    void set_threaded(bool threaded);
     // Waits for a frame being rendered on the worker (no-op otherwise). Call before reading the
     // picture: the next frame's line 0, save states, and resets do.
     void FinishRender();
@@ -217,34 +220,52 @@ private:
     static TextureImage DecodeTexture(const TexInfo& tex);
     void ReplaceTexture(const Polygon& polygon, TexInfo& tex);
 
+    // A lane owns every count-th strip, spreading work over the full screen. A single lane owns all rows.
+    struct ScanlineBand {
+        static constexpr int32_t kStripRows = 16;
+        int32_t lane;
+        int32_t count;
+
+        int32_t FirstRow(int32_t row) const noexcept {
+            if (count == 1) return row;
+            const int32_t strip = row / kStripRows;
+            const int32_t delta = lane - strip % count;
+            return delta == 0 ? row : (strip + delta + (delta < 0 ? count : 0)) * kStripRows;
+        }
+        int32_t LastRow(int32_t row, int32_t max_row) const noexcept {
+            return count == 1 ? max_row : std::min(max_row, row | (kStripRows - 1));
+        }
+    };
+    uint32_t EnsureBandWorkers(uint32_t lanes) noexcept;
+    template <typename Job> void RunBands(uint32_t lanes, const Job& job) noexcept;
     void Render(uint16_t disp3dcnt) noexcept;
     template <uint32_t Scale, bool Filter> void RenderScaled(uint16_t disp3dcnt) noexcept;
     void RenderEmpty(uint16_t disp3dcnt) noexcept;
     template <uint32_t Scale, bool Filter>
-    void RenderBand(int32_t band, bool split, uint16_t disp3dcnt, bool w_buffer, bool frame_aa, bool frame_edges,
+    void RenderBand(ScanlineBand band, uint16_t disp3dcnt, bool w_buffer, bool frame_aa, bool frame_edges,
         bool frame_fog, bool has_translucent, bool need_opaque_id, bool need_flags, bool do_post) noexcept;
     template <uint32_t Scale>
-    void ClearBand(int32_t band, bool split, uint16_t disp3dcnt, bool need_translucent_id, bool need_opaque_id,
+    void ClearBand(ScanlineBand band, uint16_t disp3dcnt, bool need_translucent_id, bool need_opaque_id,
         bool need_flags, bool need_coverage) noexcept;
     template <uint32_t Scale>
     bool PreparePolygon(const Polygon& polygon, uint16_t disp3dcnt, int32_t alpha_ref, PreparedPolygon& out) const noexcept;
     template <uint32_t Scale, bool Filter>
     void DrawPreparedPolygon(const PreparedPolygon& poly, uint16_t disp3dcnt, bool w_buffer, bool frame_aa, bool frame_edges,
-        bool need_opaque_id, bool need_flags, int32_t band, bool split) noexcept;
+        bool need_opaque_id, bool need_flags, ScanlineBand band) noexcept;
     template <uint32_t Format, bool FrameAa, uint32_t Scale>
     void DrawOpaquePolygon(const PreparedPolygon& poly, bool frame_edges, bool need_opaque_id, bool need_flags,
-        int32_t band, bool split) noexcept;
+        ScanlineBand band) noexcept;
     template <uint32_t Format, uint32_t Scale, bool Filter>
     void DrawGeneralPolygon(const PreparedPolygon& poly, uint16_t disp3dcnt, bool w_buffer, bool frame_aa, bool frame_edges,
-        bool need_opaque_id, bool need_flags, int32_t band, bool split) noexcept;
+        bool need_opaque_id, bool need_flags, ScanlineBand band) noexcept;
     template <uint32_t Scale>
-    void ResolveAntialiasingBand(int32_t band, bool split) noexcept;
+    void ResolveAntialiasingBand(ScanlineBand band) noexcept;
     template <uint32_t Scale>
-    void MarkEdges() noexcept;
+    void MarkEdges(ScanlineBand band) noexcept;
     template <uint32_t Scale>
-    void ApplyFogBand(uint16_t disp3dcnt, int32_t band, bool split) noexcept;
+    void ApplyFogBand(uint16_t disp3dcnt, ScanlineBand band) noexcept;
     template <uint32_t Scale>
-    void ConvertColorBand(int32_t band, bool split) noexcept;
+    void ConvertColorBand(ScanlineBand band) noexcept;
 
     template <uint32_t Scale> auto& RenderColor() noexcept {
         if constexpr (Scale == 1) return color_; else return hd_color_;
@@ -338,21 +359,19 @@ private:
     bool worker_busy_ = false;  // a frame is waiting for or being rendered on the worker
     bool worker_stop_ = false;
     uint16_t worker_disp3dcnt_ = 0;
-    // Second render worker for scanline splitting on >= 4 logical CPUs
-    std::thread helper_;
-    std::mutex helper_mutex_;
-    std::condition_variable helper_cv_;
-    bool helper_busy_ = false;
-    bool helper_stop_ = false;
-    uint16_t helper_disp3dcnt_ = 0;
-    bool helper_w_buffer_ = false;
-    bool helper_frame_aa_ = false;
-    bool helper_frame_edges_ = false;
-    bool helper_frame_fog_ = false;
-    bool helper_has_translucent_ = false;
-    bool helper_need_opaque_id_ = false;
-    bool helper_need_flags_ = false;
-    bool helper_do_post_ = false;
+    // The frame worker also draws lane 0. Other lanes only synchronize between passes.
+    static constexpr uint32_t kMaxBands = 8;
+    std::array<std::thread, kMaxBands - 1> band_workers_;
+    uint32_t band_workers_started_ = 0;
+    std::mutex band_mutex_;
+    std::condition_variable band_start_;
+    std::condition_variable band_done_;
+    bool band_stop_ = false;
+    uint64_t band_generation_ = 0;
+    uint32_t band_lanes_ = 0;
+    uint32_t band_pending_ = 0;
+    const void* band_context_ = nullptr;
+    void (*band_job_)(const void*, ScanlineBand) noexcept = nullptr;
 
     // Rendering registers (4000330h-40003BFh), the 1-dot depth (4000610h)
     std::array<uint8_t, 0x90> render_regs_{};

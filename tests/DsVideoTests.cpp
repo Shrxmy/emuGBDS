@@ -863,6 +863,161 @@ struct Gpu3dScene {
     uint8_t Alpha(uint32_t x, uint32_t y) const { return gpu.scale() > 1u ? gpu.hd_alpha(x, y) : gpu.alpha(x, y); }
 };
 
+void TestIndsGpu3dParallelRaster(TestContext& t) {
+    constexpr uint16_t kEffects = (1u << 7) | (1u << 5) | (1u << 4) | (1u << 3) | 1u;
+    const auto draw = [](Gpu3dScene& scene, uint16_t control) {
+        constexpr uint32_t kFoggedSolid = 0x081F80C0u;
+        auto& gpu = scene.gpu;
+        gpu.WriteWord(0x04000354u, 0x7FFFu, 0xFFFFFFFFu);
+        gpu.WriteWord(0x04000330u, 0x03E00000u, 0xFFFFFFFFu); // green edge for ID 8
+        gpu.WriteWord(0x04000358u, 0x001F7C00u, 0xFFFFFFFFu); // blue fog
+        for (uint32_t offset = 0; offset < 32; offset += 4) {
+            gpu.WriteWord(0x04000360u + offset, 0x30303030u, 0xFFFFFFFFu);
+        }
+
+        // An 8x8 compressed texture with a transparent index and two interpolated palettes.
+        auto& video = scene.video;
+        video.SetBankControl(0u, 0x80u);
+        std::fill_n(video.CpuPointer(true, 0x06800000u), 16u, uint8_t{0xE4});
+        video.SetBankControl(1u, 0x80u);
+        auto* selectors = video.CpuPointer(true, 0x06820000u);
+        for (uint32_t i = 0; i < 4; ++i) {
+            selectors[i * 2] = 0;
+            selectors[i * 2 + 1] = i < 2 ? 0x40u : 0xC0u;
+        }
+        video.SetBankControl(4u, 0x80u);
+        auto* palette = video.CpuPointer(true, 0x06880000u);
+        palette[0] = 0x1Fu;
+        palette[1] = 0;
+        palette[2] = 0xE0u;
+        palette[3] = 3u;
+        video.SetBankControl(0u, 0x83u);
+        video.SetBankControl(1u, 0x8Bu);
+        video.SetBankControl(4u, 0x83u);
+
+        scene.Port(0x2Au, (5u << 26u) | (1u << 17u) | (1u << 16u));
+        scene.Begin(0, 0x7FFFu, kFoggedSolid);
+        scene.Vertex(11.25, 4.5, -0.25, 0, 0);
+        scene.Vertex(210.0, 174.25, -0.25, 7, 16);
+        scene.Vertex(248.0, 28.5, -0.25, 15, 1);
+        // Give this triangle perspective so widescreen actually changes its projected x coordinates.
+        scene.Port(0x10u, 0u);
+        constexpr std::array<uint32_t, 16> projection{
+            0x1000, 0, 0, 0, 0, 0x1000, 0, 0, 0, 0, 0x1000, 0x800, 0, 0, 0, 0x1000};
+        for (uint32_t value : projection) scene.Port(0x16u, value);
+        scene.Begin(0, 0x7FFFu, kFoggedSolid);
+        scene.Vertex(60, 70, -0.5, 0, 1);
+        scene.Vertex(80, 150, -0.45, 4, 7);
+        scene.Vertex(129, 125, -0.3, 7, 4);
+        scene.Port(0x15u, 0u);
+        scene.Port(0x10u, 1u);
+        scene.Port(0x2Au, 0);
+        scene.Begin(1, 0x001Fu, 0x041F00C0u);
+        scene.Vertex(15, 34, 0.5);
+        scene.Vertex(168, 34, 0.5);
+        scene.Vertex(168, 135, 0.5);
+        scene.Vertex(15, 135, 0.5);
+        scene.Begin(1, 0x7C00u, 0x0C1000C0u);
+        scene.Vertex(64, 70, -0.5);
+        scene.Vertex(221, 70, -0.5);
+        scene.Vertex(221, 190, -0.5);
+        scene.Vertex(64, 190, -0.5);
+        scene.Show(control);
+    };
+    const auto same_picture = [](const Gpu3dScene& a, const Gpu3dScene& b) {
+        const uint32_t scale = a.gpu.scale();
+        for (uint32_t y = 0; y < 192u * scale; ++y) {
+            for (uint32_t x = 0; x < 256u * scale; ++x) {
+                if (a.Color(x, y) != b.Color(x, y) || a.Alpha(x, y) != b.Alpha(x, y)) return false;
+            }
+        }
+        for (uint32_t y = 0; y < 192u; ++y) {
+            if (!std::equal(a.gpu.color_row(y), a.gpu.color_row(y) + 256, b.gpu.color_row(y)) ||
+                !std::equal(a.gpu.alpha_row(y), a.gpu.alpha_row(y) + 256, b.gpu.alpha_row(y))) return false;
+        }
+        return true;
+    };
+
+    auto serial = std::make_unique<Gpu3dScene>();
+    auto parallel = std::make_unique<Gpu3dScene>();
+    parallel->gpu.set_threaded(true);
+    // Change scale and filter on an existing pool, and revisit 2x after the wider passes.
+    for (int scale : {1, 2, 3, 4, 2}) {
+        const bool filter = scale == 3;
+        serial->gpu.SetVideoOptions(scale, filter, true);
+        parallel->gpu.SetVideoOptions(scale, filter, true);
+        draw(*serial, kEffects);
+        draw(*parallel, kEffects);
+
+        // Saving while the render is in flight must wait for the same native picture.
+        auto expected = core::StateStream::Writer();
+        auto saved = core::StateStream::Writer();
+        serial->gpu.SyncState(expected);
+        parallel->gpu.SyncState(saved);
+        const std::string suffix = " at " + std::to_string(scale) + "x";
+        t.Expect(same_picture(*serial, *parallel), "parallel RGB and alpha match with AA, fog, edges and widescreen" + suffix);
+        t.Expect(saved.data() == expected.data(), "parallel and sequential GX states are byte-identical" + suffix);
+        t.Expect(serial->Alpha(204u * scale, 184u * scale) == 16u, "the test draws a translucent polygon" + suffix);
+
+        // Reset during an asynchronous render, then load an older picture into the same pool.
+        parallel->gpu.RenderFrame(kEffects);
+        parallel->gpu.Reset();
+        auto reader = core::StateStream::Reader(saved.data());
+        parallel->gpu.SyncState(reader);
+        t.Expect(reader.ok() && reader.at_end(), "the GX state reloads after a reset" + suffix);
+        const uint16_t no_edges = kEffects & ~(1u << 5);
+        serial->gpu.RenderFrame(no_edges);
+        parallel->gpu.RenderFrame(no_edges);
+        parallel->gpu.FinishRender();
+        t.Expect(same_picture(*serial, *parallel), "output matches after reset and state load" + suffix);
+    }
+    // Destruction can happen with work still pending.
+    parallel->gpu.RenderFrame(kEffects);
+}
+
+
+void TestIndsGpu3dHdComposition(TestContext& t) {
+    auto scene = std::make_unique<Gpu3dScene>();
+    auto& video = scene->video;
+    auto& gpu = scene->gpu;
+    constexpr uint32_t scale = 3;
+    gpu.SetVideoOptions(scale, false);
+    scene->Begin(1, 0x001Fu, 0x001000C0u);
+    scene->Vertex(9, 10);
+    scene->Vertex(224, 10);
+    scene->Vertex(224, 180);
+    scene->Vertex(9, 180);
+    scene->Show(1u << 3); // translucent red BG0, clear outside the quad
+
+    video.SetBankControl(0, 0x81u); // engine A BG VRAM
+    std::fill_n(video.CpuPointer(true, 0x06000000u), 32, uint8_t{0x11}); // solid tile 0
+    video.CpuPointer(true, 0x05000002u)[1] = 0x7Cu; // blue in palette entry 1
+    emugbds::inds::Engine2d engine(video, 0, &gpu);
+    const auto reg = [&](uint32_t address, uint32_t value) { engine.WriteWord(address, value, 0xFFFFFFFFu); };
+    reg(0x00u, 0x00012308u); // 3D BG0, text BG1, window 0
+    reg(0x08u, 0x01010000u); // BG1 behind BG0, map at 0x800
+    reg(0x10u, 500u);       // BG0 horizontal offset wraps over the left blank
+    reg(0x40u, 0x30B0u);    // window 0 x=48..175
+    reg(0x44u, 0x00C0u);    // window 0 y=0..191
+    reg(0x48u, 0x00020023u); // BG0, BG1 and effects in window, BG1 outside it
+    reg(0x54u, 8u);         // brightness coefficient
+    reg(0x6Cu, 0x8004u);    // master brightness down
+    engine.StartLine(0);
+    std::array<uint32_t, 256> native{};
+    std::array<uint32_t, 256 * scale * scale> hd{};
+    for (uint32_t bldcnt : {0x0000u, 0x0241u, 0x0281u, 0x02C1u}) {
+        reg(0x50u, bldcnt | 0x08080000u);
+        engine.RenderLine(96u, true, native.data());
+        engine.RenderLineHd(96u, true, native.data(), hd.data(), scale);
+        bool centers_match = true;
+        for (uint32_t x = 0; x < native.size(); ++x) {
+            centers_match &= native[x] == hd[(scale / 2) * 256 * scale + x * scale + scale / 2];
+        }
+        t.Expect(centers_match, "HD composition centers match native with windows, alpha and brightness");
+    }
+}
+
+
 void TestIndsGpu3dDiagonalAntialiasing(TestContext& t) {
     constexpr uint16_t kAntialias = 1u << 4;
     Gpu3dScene scene;
@@ -1056,6 +1211,8 @@ std::vector<NamedTest> DsVideoTests() {
         {"inds_display_capture", &TestIndsDisplayCapture},
         {"inds_gpu3d", &TestIndsGpu3d},
         {"inds_gpu3d_hd_scale", &TestIndsGpu3dHdScale},
+        {"inds_gpu3d_parallel_raster", &TestIndsGpu3dParallelRaster},
+        {"inds_gpu3d_hd_composition", &TestIndsGpu3dHdComposition},
         {"inds_gpu3d_widescreen", &TestIndsGpu3dWidescreen},
         {"inds_gpu3d_effects", &TestIndsGpu3dEffects},
         {"inds_gpu3d_diagonal_antialiasing", &TestIndsGpu3dDiagonalAntialiasing},

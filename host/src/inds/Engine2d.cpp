@@ -27,6 +27,17 @@ constexpr uint32_t kLayerObj = 4u;
 constexpr uint32_t kLayerBackdrop = 5u;
 constexpr uint8_t kAllLayers = 0x3Fu;
 
+// Packed layers carry RGB555, layer ID, priority rank, and the two BLDCNT target bits.
+constexpr uint32_t kLayerRankMask = 31u << 19u;
+
+constexpr uint32_t LayerRank(uint32_t priority, uint32_t layer) noexcept {
+    return (priority * 5u + (layer == kLayerObj ? 0u : layer + 1u)) << 19u;
+}
+
+constexpr uint32_t LayerTag(uint16_t bldcnt, uint32_t layer) noexcept {
+    return (layer << 16u) | (((bldcnt >> layer) & 1u) << 24u) | (((bldcnt >> (layer + 8u)) & 1u) << 25u);
+}
+
 // Affine BG kinds.
 enum : uint32_t { kAffine8, kAffine16, kBitmap256, kBitmapDirect, kLargeBitmap };
 
@@ -184,33 +195,51 @@ void Engine2d::RenderLineHd(uint32_t y, bool enabled, const uint32_t* native, ui
             std::fill_n(out + dy * kWidth * scale + x * scale, scale, native[x]);
         return;
     }
-    const auto saved_bg = bg_line_[0];
-    const auto saved_alpha = bg0_alpha_;
-    const auto saved_composed = composed_;
-    const bool saved_active = bg_active_[0], saved_translucent = bg0_translucent_;
+    // BG1-3, sprites and window masks are constant for all subsamples of this native line.
+    // Find the two layers beneath or above BG0 once, then insert each visible 3D sample in priority order.
+    const LineSetup setup = SetupLine(true);
+    uint32_t top[kWidth];
+    uint32_t below[kWidth];
+    FindTopLayers(setup, top, below);
+    UpdateDisplayTable();
+    const uint32_t bg_rank = LayerRank(Reg16(kBgCnt) & 3u, 0u);
+    const uint32_t bg_tag = bg_rank | LayerTag(setup.bldcnt, 0u);
+    const bool bg_brightness = ((setup.bldcnt >> 6u) & 3u) >= 2u && (setup.bldcnt & 1u) != 0u;
     const uint32_t hofs = Reg16(kBgOfs) & 511u;
-    std::array<uint32_t, kWidth> pixels{};
-    for (uint32_t dy = 0; dy < scale; ++dy) for (uint32_t dx = 0; dx < scale; ++dx) {
-        bg_active_[0] = false;
-        bg0_translucent_ = false;
-        for (uint32_t x = 0; x < kWidth; ++x) {
-            const uint32_t sx = (x + hofs) & 511u;
-            const uint8_t alpha = sx < kWidth ? gpu3d_->hd_alpha(sx * scale + dx, y * scale + dy) : 0;
-            bg_line_[0][x] = alpha ? static_cast<int16_t>(gpu3d_->hd_color(sx * scale + dx, y * scale + dy) & 0x7FFFu) : -1;
-            bg0_alpha_[x] = alpha;
-            bg_active_[0] |= alpha != 0;
-            bg0_translucent_ |= alpha != 0 && alpha != 31;
+    const uint32_t stride = kWidth * scale;
+    for (uint32_t x = 0; x < kWidth; ++x) {
+        const uint8_t win = setup.windows ? window_mask_[x] : kAllLayers;
+        const uint8_t obj_alpha = obj_line_[x].blend_alpha;
+        const uint32_t p0 = top[x];
+        const uint32_t p1 = below[x];
+        const uint32_t base = ToAbgr(BlendLayers(setup, win, 0, obj_alpha, p0, p1), cached_display_table_);
+        const uint32_t sx = (x + hofs) & 511u;
+        const bool in_front = bg_rank < (p0 & kLayerRankMask);
+        if (sx >= kWidth || (win & 1u) == 0u || bg_rank >= (p1 & kLayerRankMask)) {
+            for (uint32_t dy = 0; dy < scale; ++dy) {
+                std::fill_n(out + dy * stride + x * scale, scale, base);
+            }
+            continue;
         }
-        const auto setup = SetupLine();
-        ComposeBlendLine(setup);
-        ShowLine(y, enabled, control, 1u, pixels.data());
-        for (uint32_t x = 0; x < kWidth; ++x) out[dy * kWidth * scale + x * scale + dx] = pixels[x];
+        for (uint32_t dy = 0; dy < scale; ++dy) {
+            const uint16_t* colors = gpu3d_->hd_color_row(y * scale + dy) + sx * scale;
+            const uint8_t* alphas = gpu3d_->hd_alpha_row(y * scale + dy) + sx * scale;
+            uint32_t* dst = out + dy * stride + x * scale;
+            for (uint32_t dx = 0; dx < scale; ++dx) {
+                const uint8_t alpha = alphas[dx];
+                if (alpha == 0) {
+                    dst[dx] = base;
+                    continue;
+                }
+                const uint32_t color = colors[dx] & 0x7FFFu;
+                const uint32_t bg = bg_tag | color;
+                const uint16_t blended = in_front && alpha == 31u && !bg_brightness
+                    ? static_cast<uint16_t>(color)
+                    : BlendLayers(setup, win, alpha, obj_alpha, in_front ? bg : p0, in_front ? p0 : bg);
+                dst[dx] = ToAbgr(blended, cached_display_table_);
+            }
+        }
     }
-    bg_line_[0] = saved_bg;
-    bg0_alpha_ = saved_alpha;
-    composed_ = saved_composed;
-    bg_active_[0] = saved_active;
-    bg0_translucent_ = saved_translucent;
 }
 
 
@@ -255,7 +284,7 @@ void Engine2d::DrawLine(uint32_t y, bool enabled, uint32_t* out) noexcept {
 }
 
 
-void Engine2d::ShowLine(uint32_t y, bool enabled, uint32_t control, uint32_t display_mode, uint32_t* out) noexcept {
+void Engine2d::UpdateDisplayTable() noexcept {
     const uint16_t bright = Reg16(kMasterBright);
     if (bright != cached_master_bright_) {
         cached_display_table_ = DisplayTable(bright);
@@ -263,6 +292,11 @@ void Engine2d::ShowLine(uint32_t y, bool enabled, uint32_t control, uint32_t dis
         const uint32_t bmode = bright >> 14u;
         cached_bright_identity_ = (bmode == 0u || bmode == 3u || (bright & 31u) == 0u);
     }
+}
+
+
+void Engine2d::ShowLine(uint32_t y, bool enabled, uint32_t control, uint32_t display_mode, uint32_t* out) noexcept {
+    UpdateDisplayTable();
     const ChannelTable& display = cached_display_table_;
     if (!enabled || display_mode == 0u) {
         std::fill(out, out + kWidth, 0xFFFFFFFFu); // Display off is white.
@@ -1154,7 +1188,7 @@ void Engine2d::FillWindowMasks(std::array<uint8_t, kWidth>& masks) const noexcep
 }
 
 
-Engine2d::LineSetup Engine2d::SetupLine() noexcept {
+Engine2d::LineSetup Engine2d::SetupLine(bool omit_bg0) noexcept {
     LineSetup setup;
     setup.backdrop = static_cast<uint16_t>(memory_.Palette(engine_, false, 0u) & 0x7FFFu);
     setup.bldcnt = Reg16(kBldCnt);
@@ -1174,7 +1208,7 @@ Engine2d::LineSetup Engine2d::SetupLine() noexcept {
         setup.effect = BrightnessTable(bld_mode - 1u, setup.evy); // BLDCNT modes 2/3: up/down
     }
     for (uint32_t priority = 0u; priority < 4u; ++priority) {
-        for (uint32_t bg = 0u; bg < 4u; ++bg) {
+        for (uint32_t bg = omit_bg0 ? 1u : 0u; bg < 4u; ++bg) {
             if (bg_active_[bg] && (Reg16(kBgCnt + bg * 2u) & 3u) == priority) {
                 setup.bgs[setup.bg_count] = static_cast<uint8_t>(bg);
                 setup.bg_priority[setup.bg_count] = static_cast<uint8_t>(priority);
@@ -1186,32 +1220,14 @@ Engine2d::LineSetup Engine2d::SetupLine() noexcept {
 }
 
 
-void Engine2d::ComposeBlendLine(const LineSetup& setup) noexcept {
-    // Pack each pixel's layer into a uint32_t:
-    //   bits 0..14: 15-bit colour
-    //   bits 16..18: layer id (0-3 BG, 4 OBJ, 5 backdrop)
-    //   bit 24: first target in BLDCNT
-    //   bit 25: second target in BLDCNT
-    const uint16_t bldcnt = setup.bldcnt;
-    const uint32_t bld_mode = (bldcnt >> 6u) & 3u;
-    const uint32_t bld_t1 = bldcnt & 0x3Fu;
-    const uint32_t bld_t2 = (bldcnt >> 8u) & 0x3Fu;
-    const auto make_tag = [bld_t1, bld_t2](uint32_t layer) -> uint32_t {
-        return (layer << 16u) |
-            (((bld_t1 >> layer) & 1u) << 24u) |
-            (((bld_t2 >> layer) & 1u) << 25u);
-    };
-
-    const uint32_t backdrop_packed = make_tag(kLayerBackdrop) | setup.backdrop;
-    uint32_t top0[kWidth];
-    uint32_t top1[kWidth];
-    std::fill_n(top0, kWidth, backdrop_packed);
-    std::fill_n(top1, kWidth, backdrop_packed);
+void Engine2d::FindTopLayers(const LineSetup& setup, uint32_t* top0, uint32_t* top1) const noexcept {
+    const uint32_t backdrop = LayerTag(setup.bldcnt, kLayerBackdrop) | LayerRank(4u, kLayerObj) | setup.backdrop;
+    std::fill_n(top0, kWidth, backdrop);
+    std::fill_n(top1, kWidth, backdrop);
 
     const bool has_windows = setup.windows;
     const uint8_t* win = window_mask_.data();
     const ObjPixel* objs = obj_line_.data();
-    const uint32_t obj_tag = make_tag(kLayerObj);
 
     // Paint layers back-to-front (priority 3 down to 0). Within a priority, BGs are painted in
     // reverse index order (3..0) and OBJs are painted last so OBJs beat BGs of equal priority.
@@ -1222,7 +1238,7 @@ void Engine2d::ComposeBlendLine(const LineSetup& setup) noexcept {
         while (bg_idx >= 0 && setup.bg_priority[bg_idx] == static_cast<uint8_t>(pri)) {
             const uint32_t bg = setup.bgs[bg_idx];
             const int16_t* src = bg_line_[bg].data();
-            const uint32_t tag = make_tag(bg);
+            const uint32_t tag = LayerTag(setup.bldcnt, bg) | LayerRank(static_cast<uint32_t>(pri), bg);
             if (!has_windows) {
                 for (uint32_t x = 0u; x < kWidth; ++x) {
                     const int16_t c = src[x];
@@ -1245,6 +1261,7 @@ void Engine2d::ComposeBlendLine(const LineSetup& setup) noexcept {
         }
         if ((obj_pri_mask_ & (1u << pri)) != 0u) {
             const uint8_t target_pri = static_cast<uint8_t>(pri);
+            const uint32_t obj_tag = LayerTag(setup.bldcnt, kLayerObj) | LayerRank(target_pri, kLayerObj);
             if (!has_windows) {
                 for (uint32_t x = 0u; x < kWidth; ++x) {
                     const ObjPixel obj = objs[x];
@@ -1265,6 +1282,39 @@ void Engine2d::ComposeBlendLine(const LineSetup& setup) noexcept {
         }
     }
 
+}
+
+
+uint16_t Engine2d::BlendLayers(const LineSetup& setup, uint8_t window, uint8_t alpha3d, uint8_t obj_alpha,
+    uint32_t top, uint32_t below) const noexcept {
+    const uint16_t c0 = static_cast<uint16_t>(top & 0x7FFFu);
+    const uint16_t c1 = static_cast<uint16_t>(below & 0x7FFFu);
+    const uint32_t layer = (top >> 16u) & 7u;
+    const bool second_target = (below & (1u << 25u)) != 0u;
+    if (layer == 0u && alpha3d != 0u && alpha3d != 31u && second_target) {
+        const uint32_t eva = alpha3d >> 1u;
+        return Blend(c0, c1, eva, 16u - eva);
+    }
+    if (obj_blend_ && layer == kLayerObj && obj_alpha != 0u && second_target) {
+        return obj_alpha == 0xFFu ? Blend(c0, c1, setup.eva, setup.evb) : Blend(c0, c1, obj_alpha, 16u - obj_alpha);
+    }
+    if ((window & 0x20u) != 0u && (top & (1u << 24u)) != 0u) {
+        const uint32_t mode = (setup.bldcnt >> 6u) & 3u;
+        if (mode == 1u && second_target) return Blend(c0, c1, setup.eva, setup.evb);
+        if (mode >= 2u) return ApplyTable(c0, setup.effect);
+    }
+    return c0;
+}
+
+
+void Engine2d::ComposeBlendLine(const LineSetup& setup) noexcept {
+    uint32_t top0[kWidth];
+    uint32_t top1[kWidth];
+    FindTopLayers(setup, top0, top1);
+    const uint32_t bld_mode = (setup.bldcnt >> 6u) & 3u;
+    const bool has_windows = setup.windows;
+    const uint8_t* win = window_mask_.data();
+    const ObjPixel* objs = obj_line_.data();
     uint16_t* dst = composed_.data();
     const uint32_t eva = setup.eva;
     const uint32_t evb = setup.evb;
@@ -1309,31 +1359,9 @@ void Engine2d::ComposeBlendLine(const LineSetup& setup) noexcept {
         return;
     }
 
-    const uint8_t* bg0_alpha = bg0_alpha_.data();
-    for (uint32_t x = 0u; x < kWidth; ++x) {
-        const uint32_t p0 = top0[x];
-        const uint32_t p1 = top1[x];
-        const uint16_t c0 = static_cast<uint16_t>(p0 & 0x7FFFu);
-        const uint16_t c1 = static_cast<uint16_t>(p1 & 0x7FFFu);
-        const uint32_t layer0 = (p0 >> 16u) & 7u;
-        const bool second_target = (p1 & (1u << 25u)) != 0u;
-        uint16_t color = c0;
-        if (has_3d_translucent && layer0 == 0u && bg0_alpha[x] != 0u && bg0_alpha[x] != 31u && second_target) {
-            const uint32_t eva3d = bg0_alpha[x] >> 1u;
-            color = Blend(c0, c1, eva3d, 16u - eva3d);
-        } else if (has_obj_blend && layer0 == kLayerObj && objs[x].blend_alpha != 0u && second_target) {
-            const uint8_t ba = objs[x].blend_alpha;
-            color = ba != 0xFFu ? Blend(c0, c1, ba, 16u - ba) : Blend(c0, c1, eva, evb);
-        } else if ((!has_windows || (win[x] & 0x20u) != 0u) && (p0 & (1u << 24u)) != 0u) {
-            if (bld_mode == 1u) {
-                if (second_target) {
-                    color = Blend(c0, c1, eva, evb);
-                }
-            } else if (bld_mode >= 2u) {
-                color = ApplyTable(color, setup.effect);
-            }
-        }
-        dst[x] = color;
+    for (uint32_t x = 0; x < kWidth; ++x) {
+        dst[x] = BlendLayers(setup, has_windows ? win[x] : kAllLayers, has_3d_translucent ? bg0_alpha_[x] : 0,
+            objs[x].blend_alpha, top0[x], top1[x]);
     }
 }
 

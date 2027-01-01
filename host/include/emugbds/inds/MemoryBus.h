@@ -162,6 +162,8 @@ public:
     void BeginMainRamSlice(bool arm7_finishing_access) noexcept {
         arm7_main_ram_accessed_ = arm7_finishing_access && arm7_main_ram_accessed_;
     }
+    // ARM7 runs on the same host thread and cannot start an access during the ARM9 slice.
+    bool arm7_used_main_ram() const noexcept { return arm7_main_ram_accessed_; }
     bool Arm9MainRamCodeBlocked(uint32_t pc) const noexcept;
     const Cp15& cp15() const noexcept { return cp15_; }
     VideoMemory& video() noexcept { return video_; }

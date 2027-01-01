@@ -59,13 +59,6 @@ void Gpu3d::SetVideoOptions(int scale, bool texture_filter, bool widescreen) {
     const uint32_t wanted = static_cast<uint32_t>(std::clamp(scale, 1, 4));
     if (wanted == scale_ && texture_filter == texture_filter_) return;
     FinishRender();
-    // A helper specializes its raster loops for these options. Recreate it after an option change.
-    if (helper_.joinable()) {
-        { const std::lock_guard<std::mutex> lock(helper_mutex_); helper_stop_ = true; }
-        helper_cv_.notify_all();
-        helper_.join();
-        helper_stop_ = false;
-    }
     scale_ = wanted;
     texture_filter_ = texture_filter;
     const size_t count = kWidth * kHeight * scale_ * scale_;

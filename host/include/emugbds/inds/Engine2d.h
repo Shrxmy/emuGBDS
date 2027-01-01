@@ -67,6 +67,7 @@ private:
     void DrawLine(uint32_t y, bool enabled, uint32_t* out) noexcept;
     // The line as the screen gets it: composed_, a VRAM bank, main memory pixels or white, with master brightness.
     void ShowLine(uint32_t y, bool enabled, uint32_t control, uint32_t display_mode, uint32_t* out) noexcept;
+    void UpdateDisplayTable() noexcept;
     // Layers and effects of line y into composed_ (15-bit colours, before master brightness).
     void ComposeLine(uint32_t y, uint32_t control) noexcept;
     // Display capture of line y (engine A); `composed` says whether ComposeLine drew this line.
@@ -88,9 +89,12 @@ private:
         std::array<uint8_t, 4> bg_priority{};
     };
 
-    LineSetup SetupLine() noexcept;
+    LineSetup SetupLine(bool omit_bg0 = false) noexcept;
     // Each pixel's visible layers (bits 0-3 BGs, 4 OBJ, 5 effects) on this line.
     void FillWindowMasks(std::array<uint8_t, kWidth>& masks) const noexcept;
+    void FindTopLayers(const LineSetup& setup, uint32_t* top0, uint32_t* top1) const noexcept;
+    uint16_t BlendLayers(const LineSetup& setup, uint8_t window, uint8_t alpha3d, uint8_t obj_alpha,
+        uint32_t top, uint32_t below) const noexcept;
     void ComposeBlendLine(const LineSetup& setup) noexcept;
 
     VideoMemory& memory_;

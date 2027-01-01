@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <system_error>
 
 #if defined(_M_X64) || defined(__x86_64__) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2) || defined(__SSE2__)
 #include <emmintrin.h>
@@ -237,6 +238,32 @@ inline void SampleTexel(const TexInfoT& tex, int32_t u, int32_t v, int32_t& tr, 
         tg = kExpand5[(color >> 5u) & 31u];
         tb = kExpand5[(color >> 10u) & 31u];
         ta = (color & 0x8000u) != 0u ? 31 : 0;
+    }
+}
+
+// Adjacent HD samples often land on the same compressed texel. The cache belongs to one
+// polygon draw and only reads the texture and palette snapshots used for that draw.
+struct LastTexel {
+    int32_t u = -1;
+    int32_t v = -1;
+    int32_t r = 0, g = 0, b = 0, a = 0;
+};
+
+template <uint32_t Format, uint32_t Scale, typename TexInfoT>
+inline void SampleNearest(const TexInfoT& tex, int32_t u, int32_t v, LastTexel& last,
+    int32_t& r, int32_t& g, int32_t& b, int32_t& a) noexcept {
+    if constexpr (Format == 5u && Scale > 1u) {
+        if (u != last.u || v != last.v) {
+            SampleTexel<5u>(tex, u, v, last.r, last.g, last.b, last.a);
+            last.u = u;
+            last.v = v;
+        }
+        r = last.r;
+        g = last.g;
+        b = last.b;
+        a = last.a;
+    } else {
+        SampleTexel<Format>(tex, u, v, r, g, b, a);
     }
 }
 
@@ -602,7 +629,16 @@ void Gpu3d::FinishRender() {
 }
 
 
+void Gpu3d::set_threaded(bool threaded) {
+    if (threaded_ != threaded) {
+        FinishRender();
+        threaded_ = threaded;
+    }
+}
+
+
 Gpu3d::~Gpu3d() {
+    FinishRender();
     if (worker_.joinable()) {
         {
             const std::lock_guard<std::mutex> lock(worker_mutex_);
@@ -611,14 +647,73 @@ Gpu3d::~Gpu3d() {
         worker_cv_.notify_all();
         worker_.join();
     }
-    if (helper_.joinable()) {
-        {
-            const std::lock_guard<std::mutex> lock(helper_mutex_);
-            helper_stop_ = true;
-        }
-        helper_cv_.notify_all();
-        helper_.join();
+    {
+        const std::lock_guard<std::mutex> lock(band_mutex_);
+        band_stop_ = true;
     }
+    band_start_.notify_all();
+    for (uint32_t i = 0; i < band_workers_started_; ++i) {
+        band_workers_[i].join();
+    }
+}
+
+
+uint32_t Gpu3d::EnsureBandWorkers(uint32_t lanes) noexcept {
+    while (band_workers_started_ + 1 < lanes) {
+        const uint32_t lane = band_workers_started_ + 1;
+        try {
+            band_workers_[lane - 1] = std::thread([this, lane] {
+                std::unique_lock<std::mutex> lock(band_mutex_);
+                uint64_t generation = 0;
+                for (;;) {
+                    band_start_.wait(lock, [&] {
+                        return band_stop_ || (lane < band_lanes_ && generation != band_generation_);
+                    });
+                    if (band_stop_) return;
+                    generation = band_generation_;
+                    const auto job = band_job_;
+                    const auto* context = band_context_;
+                    const ScanlineBand band{static_cast<int32_t>(lane), static_cast<int32_t>(band_lanes_)};
+                    lock.unlock();
+                    job(context, band);
+                    lock.lock();
+                    if (--band_pending_ == 0) band_done_.notify_one();
+                }
+            });
+            ++band_workers_started_;
+        } catch (const std::system_error&) {
+            // A host thread limit still permits the frame to render with the workers we have.
+            break;
+        }
+    }
+    return std::min(lanes, band_workers_started_ + 1);
+}
+
+
+template <typename Job>
+void Gpu3d::RunBands(uint32_t lanes, const Job& job) noexcept {
+    if (lanes == 1) {
+        job({0, 1});
+        return;
+    }
+
+    {
+        const std::lock_guard<std::mutex> lock(band_mutex_);
+        band_lanes_ = lanes;
+        band_pending_ = lanes - 1;
+        band_context_ = &job;
+        band_job_ = [](const void* context, ScanlineBand band) noexcept {
+            (*static_cast<const Job*>(context))(band);
+        };
+        ++band_generation_;
+    }
+    band_start_.notify_all();
+    job({0, static_cast<int32_t>(lanes)});
+    std::unique_lock<std::mutex> lock(band_mutex_);
+    band_done_.wait(lock, [this] { return band_pending_ == 0; });
+    // Clear the publication before growing the pool for a subsequent frame.
+    band_lanes_ = 0;
+    band_context_ = nullptr;
 }
 
 
@@ -782,38 +877,36 @@ bool Gpu3d::PreparePolygon(const Polygon& polygon, uint16_t disp3dcnt, int32_t a
 
 
 template <uint32_t Scale, bool Filter>
-void Gpu3d::RenderBand(int32_t band, bool split, uint16_t disp3dcnt, bool w_buffer, bool frame_aa, bool frame_edges,
+void Gpu3d::RenderBand(ScanlineBand band, uint16_t disp3dcnt, bool w_buffer, bool frame_aa, bool frame_edges,
     bool frame_fog, bool has_translucent, bool need_opaque_id, bool need_flags, bool do_post) noexcept {
     constexpr uint32_t kWidth = Gpu3d::kWidth * Scale;
     constexpr uint32_t kHeight = Gpu3d::kHeight * Scale;
-    ClearBand<Scale>(band, split, disp3dcnt, has_translucent, need_opaque_id, need_flags, frame_aa);
+    ClearBand<Scale>(band, disp3dcnt, has_translucent, need_opaque_id, need_flags, frame_aa);
     const bool opaque_write_flags = frame_fog || frame_edges;
     for (uint32_t index : opaque_indices_) {
         DrawPreparedPolygon<Scale, Filter>(
-            prepared_[index], disp3dcnt, w_buffer, frame_aa, frame_edges, need_opaque_id, opaque_write_flags, band, split);
+            prepared_[index], disp3dcnt, w_buffer, frame_aa, frame_edges, need_opaque_id, opaque_write_flags, band);
     }
     if (frame_aa) {
-        ResolveAntialiasingBand<Scale>(band, split);
+        ResolveAntialiasingBand<Scale>(band);
     }
     if (has_translucent) {
         for (uint32_t index : translucent_indices_) {
             DrawPreparedPolygon<Scale, Filter>(
-                prepared_[index], disp3dcnt, w_buffer, false, frame_edges, need_opaque_id, need_flags, band, split);
+                prepared_[index], disp3dcnt, w_buffer, false, frame_edges, need_opaque_id, need_flags, band);
         }
     }
     if (do_post) {
         if (frame_fog) {
-            ApplyFogBand<Scale>(disp3dcnt, band, split);
+            ApplyFogBand<Scale>(disp3dcnt, band);
         }
-        ConvertColorBand<Scale>(band, split);
+        ConvertColorBand<Scale>(band);
     }
 }
 
 
 template <uint32_t Scale, bool Filter>
 void Gpu3d::RenderScaled(uint16_t disp3dcnt) noexcept {
-    constexpr uint32_t kWidth = Gpu3d::kWidth * Scale;
-    constexpr uint32_t kHeight = Gpu3d::kHeight * Scale;
     const bool w_buffer = (frame_flags_ & 2u) != 0u;
     const bool frame_aa = (disp3dcnt & (1u << 4)) != 0u;
     const bool frame_edges = (disp3dcnt & (1u << 5)) != 0u;
@@ -854,80 +947,28 @@ void Gpu3d::RenderScaled(uint16_t disp3dcnt) noexcept {
     }
     const bool need_opaque_id = frame_edges || has_shadow;
     const bool need_flags = frame_fog || frame_edges || has_shadow;
-    const bool do_post_in_band = !frame_edges;
     static const uint32_t kAvailableCpus = AvailableCpuCount();
-    const bool split_scanlines = threaded_ && kAvailableCpus >= 4u && total_rows >= 48u;
+    const uint32_t lanes = threaded_ && kAvailableCpus >= 4u && total_rows >= 48u
+        ? EnsureBandWorkers(std::min({Scale * 2u, kAvailableCpus - 1u, kMaxBands}))
+        : 1u;
 
-    if (split_scanlines) {
-        if (!helper_.joinable()) {
-            helper_ = std::thread([this] {
-                std::unique_lock<std::mutex> lock(helper_mutex_);
-                for (;;) {
-                    helper_cv_.wait(lock, [this] { return helper_busy_ || helper_stop_; });
-                    if (helper_stop_) {
-                        return;
-                    }
-                    const uint16_t dc = helper_disp3dcnt_;
-                    const bool wb = helper_w_buffer_;
-                    const bool aa = helper_frame_aa_;
-                    const bool ed = helper_frame_edges_;
-                    const bool fg = helper_frame_fog_;
-                    const bool tr = helper_has_translucent_;
-                    const bool oid = helper_need_opaque_id_;
-                    const bool fl = helper_need_flags_;
-                    const bool dp = helper_do_post_;
-                    lock.unlock();
-                    RenderBand<Scale, Filter>(1, true, dc, wb, aa, ed, fg, tr, oid, fl, dp);
-                    lock.lock();
-                    helper_busy_ = false;
-                    helper_cv_.notify_all();
-                }
-            });
-        }
-        {
-            const std::lock_guard<std::mutex> lock(helper_mutex_);
-            helper_disp3dcnt_ = disp3dcnt;
-            helper_w_buffer_ = w_buffer;
-            helper_frame_aa_ = frame_aa;
-            helper_frame_edges_ = frame_edges;
-            helper_frame_fog_ = frame_fog;
-            helper_has_translucent_ = has_translucent;
-            helper_need_opaque_id_ = need_opaque_id;
-            helper_need_flags_ = need_flags;
-            helper_do_post_ = do_post_in_band;
-            helper_busy_ = true;
-        }
-        helper_cv_.notify_all();
-        RenderBand<Scale, Filter>(0, true, disp3dcnt, w_buffer, frame_aa, frame_edges, frame_fog, has_translucent, need_opaque_id, need_flags,
-            do_post_in_band);
-        {
-            std::unique_lock<std::mutex> lock(helper_mutex_);
-            helper_cv_.wait(lock, [this] { return !helper_busy_; });
-        }
-    } else {
-        RenderBand<Scale, Filter>(0, false, disp3dcnt, w_buffer, frame_aa, frame_edges, frame_fog, has_translucent, need_opaque_id, need_flags,
-            do_post_in_band);
-    }
-
+    RunBands(lanes, [&](ScanlineBand band) noexcept {
+        RenderBand<Scale, Filter>(band, disp3dcnt, w_buffer, frame_aa, frame_edges, frame_fog, has_translucent,
+            need_opaque_id, need_flags, !frame_edges);
+    });
     if (frame_edges) {
-        MarkEdges<Scale>();
-        if (frame_fog) {
-            ApplyFogBand<Scale>(disp3dcnt, 0, false);
-        }
-        ConvertColorBand<Scale>(0, false);
-    }
-    if constexpr (Scale > 1) {
-        for (uint32_t y = 0; y < Gpu3d::kHeight; ++y) for (uint32_t x = 0; x < Gpu3d::kWidth; ++x) {
-            const uint32_t at = (y * Scale + Scale / 2) * kWidth + x * Scale + Scale / 2;
-            color_[y * Gpu3d::kWidth + x] = hd_color_[at];
-            alpha_[y * Gpu3d::kWidth + x] = hd_alpha_[at];
-        }
+        // Edge marking reads depth and polygon IDs in adjacent strips after every strip has finished geometry.
+        RunBands(lanes, [&](ScanlineBand band) noexcept {
+            MarkEdges<Scale>(band);
+            if (frame_fog) ApplyFogBand<Scale>(disp3dcnt, band);
+            ConvertColorBand<Scale>(band);
+        });
     }
 }
 
 
 template <uint32_t Scale>
-void Gpu3d::ClearBand(int32_t band, bool split, uint16_t disp3dcnt, bool need_translucent_id, bool need_opaque_id,
+void Gpu3d::ClearBand(ScanlineBand band, uint16_t disp3dcnt, bool need_translucent_id, bool need_opaque_id,
     bool need_flags, bool need_coverage) noexcept {
     constexpr uint32_t kWidth = Gpu3d::kWidth * Scale;
     constexpr uint32_t kHeight = Gpu3d::kHeight * Scale;
@@ -937,9 +978,9 @@ void Gpu3d::ClearBand(int32_t band, bool split, uint16_t disp3dcnt, bool need_tr
     const uint32_t clear = reg16(kClearColor) | (reg16(kClearColor + 2u) << 16u);
     const uint8_t clear_opaque_id = static_cast<uint8_t>((clear >> 24u) & 63u);
     const bool bitmap_mode = (disp3dcnt & (1u << 14)) != 0u;
-    const uint32_t strip_rows = split ? 16u : kHeight;
-    const uint32_t strip_step = split ? 32u : kHeight;
-    const uint32_t first_strip = split ? static_cast<uint32_t>(band) * 16u : 0u;
+    const uint32_t strip_rows = band.count == 1 ? kHeight : ScanlineBand::kStripRows;
+    const uint32_t strip_step = strip_rows * band.count;
+    const uint32_t first_strip = strip_rows * band.lane;
     const uint32_t clear_rgb = PackRgb5(clear);
     const uint8_t clear_alpha = static_cast<uint8_t>((clear >> 16u) & 31u);
     const uint32_t clear_depth = Depth15(reg16(kClearDepth) & 0x7FFFu);
@@ -990,42 +1031,42 @@ void Gpu3d::ClearBand(int32_t band, bool split, uint16_t disp3dcnt, bool need_tr
 
 template <uint32_t Scale, bool Filter>
 void Gpu3d::DrawPreparedPolygon(const PreparedPolygon& poly, uint16_t disp3dcnt, bool w_buffer, bool frame_aa, bool frame_edges,
-    bool need_opaque_id, bool need_flags, int32_t band, bool split) noexcept {
+    bool need_opaque_id, bool need_flags, ScanlineBand band) noexcept {
     constexpr uint32_t kWidth = Gpu3d::kWidth * Scale;
     constexpr uint32_t kHeight = Gpu3d::kHeight * Scale;
     if (!Filter && !poly.translucent && !poly.wireframe && !w_buffer && !poly.depth_equal && poly.mode == 0u) {
         if (!frame_aa) {
             switch (poly.tex.format) {
-            case 0u: DrawOpaquePolygon<0u, false, Scale>(poly, frame_edges, need_opaque_id, need_flags, band, split); return;
-            case 2u: DrawOpaquePolygon<2u, false, Scale>(poly, frame_edges, need_opaque_id, need_flags, band, split); return;
-            case 3u: DrawOpaquePolygon<3u, false, Scale>(poly, frame_edges, need_opaque_id, need_flags, band, split); return;
-            case 4u: DrawOpaquePolygon<4u, false, Scale>(poly, frame_edges, need_opaque_id, need_flags, band, split); return;
-            case 5u: DrawOpaquePolygon<5u, false, Scale>(poly, frame_edges, need_opaque_id, need_flags, band, split); return;
-            case 7u: DrawOpaquePolygon<7u, false, Scale>(poly, frame_edges, need_opaque_id, need_flags, band, split); return;
+            case 0u: DrawOpaquePolygon<0u, false, Scale>(poly, frame_edges, need_opaque_id, need_flags, band); return;
+            case 2u: DrawOpaquePolygon<2u, false, Scale>(poly, frame_edges, need_opaque_id, need_flags, band); return;
+            case 3u: DrawOpaquePolygon<3u, false, Scale>(poly, frame_edges, need_opaque_id, need_flags, band); return;
+            case 4u: DrawOpaquePolygon<4u, false, Scale>(poly, frame_edges, need_opaque_id, need_flags, band); return;
+            case 5u: DrawOpaquePolygon<5u, false, Scale>(poly, frame_edges, need_opaque_id, need_flags, band); return;
+            case 7u: DrawOpaquePolygon<7u, false, Scale>(poly, frame_edges, need_opaque_id, need_flags, band); return;
             default: break;
             }
         } else {
             switch (poly.tex.format) {
-            case 0u: DrawOpaquePolygon<0u, true, Scale>(poly, frame_edges, need_opaque_id, need_flags, band, split); return;
-            case 2u: DrawOpaquePolygon<2u, true, Scale>(poly, frame_edges, need_opaque_id, need_flags, band, split); return;
-            case 3u: DrawOpaquePolygon<3u, true, Scale>(poly, frame_edges, need_opaque_id, need_flags, band, split); return;
-            case 4u: DrawOpaquePolygon<4u, true, Scale>(poly, frame_edges, need_opaque_id, need_flags, band, split); return;
-            case 5u: DrawOpaquePolygon<5u, true, Scale>(poly, frame_edges, need_opaque_id, need_flags, band, split); return;
-            case 7u: DrawOpaquePolygon<7u, true, Scale>(poly, frame_edges, need_opaque_id, need_flags, band, split); return;
+            case 0u: DrawOpaquePolygon<0u, true, Scale>(poly, frame_edges, need_opaque_id, need_flags, band); return;
+            case 2u: DrawOpaquePolygon<2u, true, Scale>(poly, frame_edges, need_opaque_id, need_flags, band); return;
+            case 3u: DrawOpaquePolygon<3u, true, Scale>(poly, frame_edges, need_opaque_id, need_flags, band); return;
+            case 4u: DrawOpaquePolygon<4u, true, Scale>(poly, frame_edges, need_opaque_id, need_flags, band); return;
+            case 5u: DrawOpaquePolygon<5u, true, Scale>(poly, frame_edges, need_opaque_id, need_flags, band); return;
+            case 7u: DrawOpaquePolygon<7u, true, Scale>(poly, frame_edges, need_opaque_id, need_flags, band); return;
             default: break;
             }
         }
     }
     switch (poly.tex.format) {
-    case 0u: DrawGeneralPolygon<0u, Scale, Filter>(poly, disp3dcnt, w_buffer, frame_aa, frame_edges, need_opaque_id, need_flags, band, split); return;
-    case 1u: DrawGeneralPolygon<1u, Scale, Filter>(poly, disp3dcnt, w_buffer, frame_aa, frame_edges, need_opaque_id, need_flags, band, split); return;
-    case 2u: DrawGeneralPolygon<2u, Scale, Filter>(poly, disp3dcnt, w_buffer, frame_aa, frame_edges, need_opaque_id, need_flags, band, split); return;
-    case 3u: DrawGeneralPolygon<3u, Scale, Filter>(poly, disp3dcnt, w_buffer, frame_aa, frame_edges, need_opaque_id, need_flags, band, split); return;
-    case 4u: DrawGeneralPolygon<4u, Scale, Filter>(poly, disp3dcnt, w_buffer, frame_aa, frame_edges, need_opaque_id, need_flags, band, split); return;
-    case 5u: DrawGeneralPolygon<5u, Scale, Filter>(poly, disp3dcnt, w_buffer, frame_aa, frame_edges, need_opaque_id, need_flags, band, split); return;
-    case 6u: DrawGeneralPolygon<6u, Scale, Filter>(poly, disp3dcnt, w_buffer, frame_aa, frame_edges, need_opaque_id, need_flags, band, split); return;
-    case 7u: DrawGeneralPolygon<7u, Scale, Filter>(poly, disp3dcnt, w_buffer, frame_aa, frame_edges, need_opaque_id, need_flags, band, split); return;
-    case kReplaced: DrawGeneralPolygon<kReplaced, Scale, false>(poly, disp3dcnt, w_buffer, frame_aa, frame_edges, need_opaque_id, need_flags, band, split); return;
+    case 0u: DrawGeneralPolygon<0u, Scale, Filter>(poly, disp3dcnt, w_buffer, frame_aa, frame_edges, need_opaque_id, need_flags, band); return;
+    case 1u: DrawGeneralPolygon<1u, Scale, Filter>(poly, disp3dcnt, w_buffer, frame_aa, frame_edges, need_opaque_id, need_flags, band); return;
+    case 2u: DrawGeneralPolygon<2u, Scale, Filter>(poly, disp3dcnt, w_buffer, frame_aa, frame_edges, need_opaque_id, need_flags, band); return;
+    case 3u: DrawGeneralPolygon<3u, Scale, Filter>(poly, disp3dcnt, w_buffer, frame_aa, frame_edges, need_opaque_id, need_flags, band); return;
+    case 4u: DrawGeneralPolygon<4u, Scale, Filter>(poly, disp3dcnt, w_buffer, frame_aa, frame_edges, need_opaque_id, need_flags, band); return;
+    case 5u: DrawGeneralPolygon<5u, Scale, Filter>(poly, disp3dcnt, w_buffer, frame_aa, frame_edges, need_opaque_id, need_flags, band); return;
+    case 6u: DrawGeneralPolygon<6u, Scale, Filter>(poly, disp3dcnt, w_buffer, frame_aa, frame_edges, need_opaque_id, need_flags, band); return;
+    case 7u: DrawGeneralPolygon<7u, Scale, Filter>(poly, disp3dcnt, w_buffer, frame_aa, frame_edges, need_opaque_id, need_flags, band); return;
+    case kReplaced: DrawGeneralPolygon<kReplaced, Scale, false>(poly, disp3dcnt, w_buffer, frame_aa, frame_edges, need_opaque_id, need_flags, band); return;
     default: return;
     }
 }
@@ -1033,7 +1074,7 @@ void Gpu3d::DrawPreparedPolygon(const PreparedPolygon& poly, uint16_t disp3dcnt,
 
 template <uint32_t Format, bool FrameAa, uint32_t Scale>
 void Gpu3d::DrawOpaquePolygon(const PreparedPolygon& poly, bool frame_edges, bool need_opaque_id, bool need_flags,
-    int32_t band, bool split) noexcept {
+    ScanlineBand band) noexcept {
     constexpr uint32_t kWidth = Gpu3d::kWidth * Scale;
     constexpr uint32_t kHeight = Gpu3d::kHeight * Scale;
     const uint8_t uid = static_cast<uint8_t>(poly.id);
@@ -1076,13 +1117,11 @@ void Gpu3d::DrawOpaquePolygon(const PreparedPolygon& poly, bool frame_edges, boo
         }
     }
 
+    LastTexel last_texel;
     std::array<RowPiece, 3> pieces; // out here so that rows do not clear it
-    int32_t row = poly.row_min;
-    if (split && ((row >> 4) & 1) != band) {
-        row = ((row >> 4) + 1) << 4;
-    }
+    int32_t row = band.FirstRow(poly.row_min);
     while (row <= poly.row_max) {
-        const int32_t strip_end = split ? std::min(poly.row_max, row | 15) : poly.row_max;
+        const int32_t strip_end = band.LastRow(row, poly.row_max);
         for (; row <= strip_end; ++row) {
         const double center = std::clamp(row + 0.5, poly.top, poly.bottom);
         if (!FindSpanEndpoints<Format>(poly.screen.data(), poly.count, center, poly.flat_color, false, pieces[0].left, pieces[0].right)) {
@@ -1387,7 +1426,7 @@ void Gpu3d::DrawOpaquePolygon(const PreparedPolygon& poly, bool frame_edges, boo
                 const int32_t u = WrapCoord(fs >> 4, poly.tex.width_mask, poly.tex.wrap_s);
                 const int32_t v = WrapCoord(ft >> 4, poly.tex.height_mask, poly.tex.wrap_t);
                 int32_t tr, tg, tb, ta;
-                SampleTexel<Format>(poly.tex, u, v, tr, tg, tb, ta);
+                SampleNearest<Format, Scale>(poly.tex, u, v, last_texel, tr, tg, tb, ta);
                 if (ta == 0) {
                     continue;
                 }
@@ -1440,14 +1479,14 @@ void Gpu3d::DrawOpaquePolygon(const PreparedPolygon& poly, bool frame_edges, boo
         }
         }
         }
-        row += 16;
+        row += (band.count - 1) * ScanlineBand::kStripRows;
     }
 }
 
 
 template <uint32_t Format, uint32_t Scale, bool Filter>
 void Gpu3d::DrawGeneralPolygon(const PreparedPolygon& poly, uint16_t disp3dcnt, bool w_buffer, bool frame_aa, bool frame_edges,
-    bool need_opaque_id, bool need_flags, int32_t band, bool split) noexcept {
+    bool need_opaque_id, bool need_flags, ScanlineBand band) noexcept {
     constexpr uint32_t kWidth = Gpu3d::kWidth * Scale;
     constexpr uint32_t kHeight = Gpu3d::kHeight * Scale;
     const bool highlight = (disp3dcnt & 2u) != 0u;
@@ -1466,13 +1505,11 @@ void Gpu3d::DrawGeneralPolygon(const PreparedPolygon& poly, uint16_t disp3dcnt, 
     uint32_t* const behind_depth_base = behind_depth_.data();
     uint8_t* const behind_alpha_base = behind_alpha_.data();
 
+    LastTexel last_texel;
     std::array<RowPiece, 3> pieces; // out here so that rows do not clear it
-    int32_t row = poly.row_min;
-    if (split && ((row >> 4) & 1) != band) {
-        row = ((row >> 4) + 1) << 4;
-    }
+    int32_t row = band.FirstRow(poly.row_min);
     while (row <= poly.row_max) {
-        const int32_t strip_end = split ? std::min(poly.row_max, row | 15) : poly.row_max;
+        const int32_t strip_end = band.LastRow(row, poly.row_max);
         for (; row <= strip_end; ++row) {
         const double center = std::clamp(row + 0.5, poly.top, poly.bottom);
         if (!FindSpanEndpoints<Format>(poly.screen.data(), poly.count, center, poly.flat_color, w_buffer, pieces[0].left, pieces[0].right)) {
@@ -1637,7 +1674,7 @@ void Gpu3d::DrawGeneralPolygon(const PreparedPolygon& poly, uint16_t disp3dcnt, 
 #endif
                     const int32_t u = WrapCoord(fs >> 4, poly.tex.width_mask, poly.tex.wrap_s);
                     const int32_t v = WrapCoord(ft >> 4, poly.tex.height_mask, poly.tex.wrap_t);
-                    SampleTexel<Format>(poly.tex, u, v, tr, tg, tb, ta);
+                    SampleNearest<Format, Scale>(poly.tex, u, v, last_texel, tr, tg, tb, ta);
                 }
                 if (poly.mode == 1u) { // decal
                     if (ta == 31) {
@@ -1733,13 +1770,13 @@ void Gpu3d::DrawGeneralPolygon(const PreparedPolygon& poly, uint16_t disp3dcnt, 
         }
         }
         }
-        row += 16;
+        row += (band.count - 1) * ScanlineBand::kStripRows;
     }
 }
 
 
 template <uint32_t Scale>
-void Gpu3d::ResolveAntialiasingBand(int32_t band, bool split) noexcept {
+void Gpu3d::ResolveAntialiasingBand(ScanlineBand band) noexcept {
     constexpr uint32_t kWidth = Gpu3d::kWidth * Scale;
     constexpr uint32_t kHeight = Gpu3d::kHeight * Scale;
     const uint8_t* const cov = coverage_.data();
@@ -1747,9 +1784,9 @@ void Gpu3d::ResolveAntialiasingBand(int32_t band, bool split) noexcept {
     const uint32_t* const behind_rgb = behind_rgb_.data();
     uint32_t* const rgb6 = rgb6_.data();
     uint8_t* const alpha = RenderAlpha<Scale>().data();
-    const uint32_t strip_rows = split ? 16u : kHeight;
-    const uint32_t strip_step = split ? 32u : kHeight;
-    const uint32_t first_strip = split ? static_cast<uint32_t>(band) * 16u : 0u;
+    const uint32_t strip_rows = band.count == 1 ? kHeight : ScanlineBand::kStripRows;
+    const uint32_t strip_step = strip_rows * band.count;
+    const uint32_t first_strip = strip_rows * band.lane;
     for (uint32_t y0 = first_strip; y0 < kHeight; y0 += strip_step) {
         const uint32_t start = y0 * kWidth;
         const uint32_t end = start + strip_rows * kWidth;
@@ -1775,7 +1812,7 @@ void Gpu3d::ResolveAntialiasingBand(int32_t band, bool split) noexcept {
 
 
 template <uint32_t Scale>
-void Gpu3d::MarkEdges() noexcept {
+void Gpu3d::MarkEdges(ScanlineBand band) noexcept {
     constexpr uint32_t kWidth = Gpu3d::kWidth * Scale;
     constexpr uint32_t kHeight = Gpu3d::kHeight * Scale;
     // An outline pixel takes its ID's edge colour when a neighbour (up, down, left, right) has
@@ -1791,22 +1828,25 @@ void Gpu3d::MarkEdges() noexcept {
     const uint8_t* const opaque_id = opaque_id_.data();
     const uint32_t* const depth = depth_.data();
     uint32_t* const rgb6 = rgb6_.data();
-    for (uint32_t y = 0u; y < kHeight; ++y) {
-        const uint32_t row_base = y * kWidth;
-        for (uint32_t x = 0u; x < kWidth; ++x) {
-            const uint32_t pixel = row_base + x;
-            if ((flags[pixel] & kEdge) == 0u) {
-                continue;
-            }
-            const uint8_t pid = opaque_id[pixel];
-            const uint32_t pd = depth[pixel];
-            const bool mark =
-                ((x > 0u ? opaque_id[pixel - 1u] : clear_id) != pid && pd < (x > 0u ? depth[pixel - 1u] : clear_depth)) ||
-                ((x + 1u < kWidth ? opaque_id[pixel + 1u] : clear_id) != pid && pd < (x + 1u < kWidth ? depth[pixel + 1u] : clear_depth)) ||
-                ((y > 0u ? opaque_id[pixel - kWidth] : clear_id) != pid && pd < (y > 0u ? depth[pixel - kWidth] : clear_depth)) ||
-                ((y + 1u < kHeight ? opaque_id[pixel + kWidth] : clear_id) != pid && pd < (y + 1u < kHeight ? depth[pixel + kWidth] : clear_depth));
-            if (mark) {
-                rgb6[pixel] = edge_colors[pid >> 3u];
+    const uint32_t strip_rows = band.count == 1 ? kHeight : ScanlineBand::kStripRows;
+    for (uint32_t first = strip_rows * band.lane; first < kHeight; first += strip_rows * band.count) {
+        for (uint32_t y = first; y < first + strip_rows; ++y) {
+            const uint32_t row_base = y * kWidth;
+            for (uint32_t x = 0u; x < kWidth; ++x) {
+                const uint32_t pixel = row_base + x;
+                if ((flags[pixel] & kEdge) == 0u) {
+                    continue;
+                }
+                const uint8_t pid = opaque_id[pixel];
+                const uint32_t pd = depth[pixel];
+                const bool mark =
+                    ((x > 0u ? opaque_id[pixel - 1u] : clear_id) != pid && pd < (x > 0u ? depth[pixel - 1u] : clear_depth)) ||
+                    ((x + 1u < kWidth ? opaque_id[pixel + 1u] : clear_id) != pid && pd < (x + 1u < kWidth ? depth[pixel + 1u] : clear_depth)) ||
+                    ((y > 0u ? opaque_id[pixel - kWidth] : clear_id) != pid && pd < (y > 0u ? depth[pixel - kWidth] : clear_depth)) ||
+                    ((y + 1u < kHeight ? opaque_id[pixel + kWidth] : clear_id) != pid && pd < (y + 1u < kHeight ? depth[pixel + kWidth] : clear_depth));
+                if (mark) {
+                    rgb6[pixel] = edge_colors[pid >> 3u];
+                }
             }
         }
     }
@@ -1814,7 +1854,7 @@ void Gpu3d::MarkEdges() noexcept {
 
 
 template <uint32_t Scale>
-void Gpu3d::ApplyFogBand(uint16_t disp3dcnt, int32_t band, bool split) noexcept {
+void Gpu3d::ApplyFogBand(uint16_t disp3dcnt, ScanlineBand band) noexcept {
     constexpr uint32_t kWidth = Gpu3d::kWidth * Scale;
     constexpr uint32_t kHeight = Gpu3d::kHeight * Scale;
     // Density from the 32-entry table at FOG_OFFSET + FOG_STEP * (n + 1), linear in between, then
@@ -1840,9 +1880,9 @@ void Gpu3d::ApplyFogBand(uint16_t disp3dcnt, int32_t band, bool split) noexcept 
     const uint32_t* const depth = depth_.data();
     uint32_t* const rgb6 = rgb6_.data();
     uint8_t* const alpha = RenderAlpha<Scale>().data();
-    const uint32_t strip_rows = split ? 16u : kHeight;
-    const uint32_t strip_step = split ? 32u : kHeight;
-    const uint32_t first_strip = split ? static_cast<uint32_t>(band) * 16u : 0u;
+    const uint32_t strip_rows = band.count == 1 ? kHeight : ScanlineBand::kStripRows;
+    const uint32_t strip_step = strip_rows * band.count;
+    const uint32_t first_strip = strip_rows * band.lane;
     for (uint32_t y0 = first_strip; y0 < kHeight; y0 += strip_step) {
         const uint32_t start = y0 * kWidth;
         const uint32_t end = start + strip_rows * kWidth;
@@ -1878,14 +1918,14 @@ void Gpu3d::ApplyFogBand(uint16_t disp3dcnt, int32_t band, bool split) noexcept 
 
 
 template <uint32_t Scale>
-void Gpu3d::ConvertColorBand(int32_t band, bool split) noexcept {
+void Gpu3d::ConvertColorBand(ScanlineBand band) noexcept {
     constexpr uint32_t kWidth = Gpu3d::kWidth * Scale;
     constexpr uint32_t kHeight = Gpu3d::kHeight * Scale;
     const uint32_t* const rgb_src = rgb6_.data();
     uint16_t* const color_dst = RenderColor<Scale>().data();
-    const uint32_t strip_rows = split ? 16u : kHeight;
-    const uint32_t strip_step = split ? 32u : kHeight;
-    const uint32_t first_strip = split ? static_cast<uint32_t>(band) * 16u : 0u;
+    const uint32_t strip_rows = band.count == 1 ? kHeight : ScanlineBand::kStripRows;
+    const uint32_t strip_step = strip_rows * band.count;
+    const uint32_t first_strip = strip_rows * band.lane;
     for (uint32_t y0 = first_strip; y0 < kHeight; y0 += strip_step) {
         const uint32_t start = y0 * kWidth;
         const uint32_t end = start + strip_rows * kWidth;
@@ -1893,6 +1933,18 @@ void Gpu3d::ConvertColorBand(int32_t band, bool split) noexcept {
             const uint32_t rgb = rgb_src[i];
             color_dst[i] = static_cast<uint16_t>(
                 ((rgb & 0x3Eu) >> 1u) | ((rgb & 0x3E00u) >> 4u) | ((rgb & 0x3E0000u) >> 7u));
+        }
+        if constexpr (Scale > 1) {
+            // Each native row is written by the strip that owns its center sample.
+            constexpr uint32_t center = Scale / 2;
+            for (uint32_t y = (y0 + Scale - 1 - center) / Scale; y * Scale + center < y0 + strip_rows; ++y) {
+                const uint32_t src = (y * Scale + center) * kWidth + center;
+                const uint32_t dst = y * Gpu3d::kWidth;
+                for (uint32_t x = 0; x < Gpu3d::kWidth; ++x) {
+                    color_[dst + x] = hd_color_[src + x * Scale];
+                    alpha_[dst + x] = hd_alpha_[src + x * Scale];
+                }
+            }
         }
     }
 }
