@@ -14,6 +14,7 @@ Fixes
 - **DS WFC DNS routing (error 52100):** DHCP now advertises the virtual gateway (`10.64.0.1`) as DNS and forwards queries to the configured numeric DNS server, fixing error 52100 with local `127.0.0.1` DNS servers, and Settings > General now warns when WFC is enabled with an empty DNS field.
 - **GBA Wireless Adapter (AGB-015) fixes:** wake-up now tolerates repeated `80A2` writes, only attaches when Wireless Adapter mode is selected (never interfering with Link Cable mode), matches hardware SI/SO inversion, and rejects `9966` commands before login.
 - **Start page icons:** supports local `.png`/`.bmp` icon overrides under `icons/` next to `emugbds.exe` plus iconic color-coded cartridge shells for GB, GBC, and GBA games.
+- **Linux and macOS releases:** automated GitHub Releases now build, test, checksum, and ship standalone `linux-x64` and `macos-arm64` zips alongside `windows-x64` (with static SDL3, Linux ALSA/PulseAudio/PipeWire audio and udev gamepad support, native system UI font fallback, and a macOS OpenGL 3.2 Core Profile / GLSL 150 fix).
 - **CI & warnings:** promoted `macos-latest` to a required CI check and silenced the GCC `-Wformat-security` warning in `AppUi.cpp`.
 
 ## 0.9.0

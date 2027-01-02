@@ -19,17 +19,17 @@ function Get-Sha256([byte[]]$Bytes) { [Convert]::ToHexString([Security.Cryptogra
 
 # The commit a checkout is at, and only if nothing in it differs from that commit.
 function Get-CleanCommit([string]$Folder) {
-    function Git {
-        $Said = & git.exe -C $Folder @args
+    function Invoke-Git {
+        $Said = & git -C $Folder @args
         if ($LASTEXITCODE -ne 0) { throw "git $args failed in $Folder. A release needs a git checkout." }
         $Said
     }
     # A copy of the source inside another checkout, such as build/, would get that one's commit.
-    if (Git rev-parse --show-prefix) { throw "$Folder is not a checkout of its own." }
-    $Changed = @(Git status --porcelain --untracked-files=all)
-    $Changed += @(Git ls-files -v) -cmatch '^(S|[a-z]) ' # marked so that status does not show their changes
+    if (Invoke-Git rev-parse --show-prefix) { throw "$Folder is not a checkout of its own." }
+    $Changed = @(Invoke-Git status --porcelain --untracked-files=all)
+    $Changed += @(Invoke-Git ls-files -v) -cmatch '^(S|[a-z]) ' # marked so that status does not show their changes
     if ($Changed.Count -gt 0) { throw "A release needs a clean checkout. Commit or remove these first:`n$($Changed -join "`n")" }
-    return Git rev-parse --verify HEAD
+    return Invoke-Git rev-parse --verify HEAD
 }
 
 Export-ModuleMember -Function * -Variable SdlVersion,SdlSourceHash

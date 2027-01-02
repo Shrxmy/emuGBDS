@@ -6,7 +6,13 @@
 namespace emugbds::frontend {
 namespace {
 
-constexpr const char* kVertexShaderSrc = R"GLSL(#version 130
+#if defined(__APPLE__)
+#define EMUGBDS_GLSL_HEADER "#version 150\n"
+#else
+#define EMUGBDS_GLSL_HEADER "#version 130\n"
+#endif
+
+constexpr const char* kVertexShaderSrc = EMUGBDS_GLSL_HEADER R"GLSL(
 in vec2 aPos;
 in vec2 aUv;
 out vec2 vUv;
@@ -16,7 +22,7 @@ void main() {
 }
 )GLSL";
 
-constexpr const char* kFragmentShaderSrc = R"GLSL(#version 130
+constexpr const char* kFragmentShaderSrc = EMUGBDS_GLSL_HEADER R"GLSL(
 uniform sampler2D uTex;
 uniform sampler2D uPrevTex;
 uniform vec2 uTexSize;

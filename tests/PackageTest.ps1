@@ -25,8 +25,9 @@ function NewPackage([string]$Path, [hashtable]$Change = @{}, [string[]]$Extra = 
     try {
         $Entries = @($Files.Keys | Where-Object { $null -ne $Files[$_] } | ForEach-Object { , @("$Folder/$_", $Files[$_]) }) + @($Extra | ForEach-Object { , @($_, "extra") })
         foreach ($Entry in $Entries) {
-            $Writer = [IO.StreamWriter]::new($Zip.CreateEntry($Entry[0]).Open())
-            $Writer.Write($Entry[1]); $Writer.Dispose()
+            $Stream = $Zip.CreateEntry($Entry[0]).Open()
+            $Bytes = $Entry[1] -is [byte[]] ? $Entry[1] : [Text.Encoding]::Latin1.GetBytes([string]$Entry[1])
+            $Stream.Write($Bytes, 0, $Bytes.Length); $Stream.Dispose()
         }
     } finally { $Zip.Dispose() }
     return $Path
@@ -109,6 +110,20 @@ try {
     Refused "this checkout is 0.6.1" "a package of another version" { & $Check -Package $Zip -Write }
     $Zip = NewPackage "$Work\name\emuGBDS-0.6.1-beta.1-windows-x64.zip" @{ "emugbds.exe" = "MZ emuGBDS 0.6.1-beta.1`0" }
     Expect ((& $Check -Package $Zip -Write 6>$null).Length -eq 64) "minimal prereleases do not need a bundled changelog"
+
+    # ---- Linux and macOS release packages ----
+    $Elf = [byte[]](@(0x7F, 0x45, 0x4C, 0x46) + [Text.Encoding]::Latin1.GetBytes(" emuGBDS 0.6.1`0"))
+    $MachO = [byte[]](@(0xCF, 0xFA, 0xED, 0xFE) + [Text.Encoding]::Latin1.GetBytes(" emuGBDS 0.6.1`0"))
+    $LinuxZip = NewPackage "$Work\unix\emuGBDS-0.6.1-linux-x64.zip" @{ "emugbds.exe" = $null; "emugbds" = $Elf }
+    $LinuxHash = & $Check -Package $LinuxZip -Write 6>$null
+    Expect ($LinuxHash.Length -eq 64 -and (& $Check -Package $LinuxZip 6>$null) -ceq $LinuxHash) "a Linux ELF package passes and verifies"
+    $MacZip = NewPackage "$Work\unix\emuGBDS-0.6.1-macos-arm64.zip" @{ "emugbds.exe" = $null; "emugbds" = $MachO }
+    $MacHash = & $Check -Package $MacZip -Write 6>$null
+    Expect ($MacHash.Length -eq 64 -and (& $Check -Package $MacZip 6>$null) -ceq $MacHash) "a macOS Mach-O package passes and verifies"
+    $BadLinux = NewPackage "$Work\unix\bad-linux\emuGBDS-0.6.1-linux-x64.zip" @{ "emugbds.exe" = $null; "emugbds" = "MZ emuGBDS 0.6.1`0" }
+    Refused "no Linux ELF program" "a Windows binary inside a Linux zip is refused" { & $Check -Package $BadLinux -Write }
+    $BadMac = NewPackage "$Work\unix\bad-mac\emuGBDS-0.6.1-macos-arm64.zip" @{ "emugbds.exe" = $null; "emugbds" = $Elf }
+    Refused "no macOS Mach-O program" "an ELF binary inside a macOS zip is refused" { & $Check -Package $BadMac -Write }
 
     # ---- limits. The sizes are what the zip's directory says, so that nothing big has to be made here ----
     New-Item -ItemType Directory "$Work\limit-zip" | Out-Null

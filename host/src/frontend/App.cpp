@@ -449,10 +449,18 @@ bool App::InitSdl(std::string& error) {
     }
     if (!using_vulkan_ && startup.graphics_backend != GraphicsBackend::Software && !opengl_failed_) {
         const auto init_gl = [&]() -> bool {
+#if defined(__APPLE__)
+            // macOS only exposes Core Profile at 3.2+ and requires the forward-compatible bit.
+            SDL_GL_SetAttribute(SDL_GL_CONTEXT_FLAGS, SDL_GL_CONTEXT_FORWARD_COMPATIBLE_FLAG);
+            SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
+            SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
+            SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 2);
+#else
             SDL_GL_SetAttribute(SDL_GL_CONTEXT_FLAGS, 0);
             SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
             SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
             SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
+#endif
             SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
             SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 0); // everything drawn is flat
 
@@ -544,7 +552,12 @@ bool App::InitSdl(std::string& error) {
         if (ImGui::GetIO().BackendRendererUserData) ImGui_ImplSDLRenderer3_Shutdown();
         ImGui_ImplSDL3_Shutdown(); ImGui::DestroyContext(); error = "ImGui software initialization failed"; return false;
     }
-    if (!using_vulkan_ && !using_software_ && (!ImGui_ImplOpenGL3_Init("#version 130") ||
+#if defined(__APPLE__)
+    constexpr const char* kGlslVersion = "#version 150";
+#else
+    constexpr const char* kGlslVersion = "#version 130";
+#endif
+    if (!using_vulkan_ && !using_software_ && (!ImGui_ImplOpenGL3_Init(kGlslVersion) ||
                                             !ImGui_ImplOpenGL3_CreateDeviceObjects())) {
         if (ImGui::GetIO().BackendRendererUserData) ImGui_ImplOpenGL3_Shutdown();
         ImGui_ImplSDL3_Shutdown();
@@ -584,10 +597,25 @@ void App::LoadFonts() {
     static constexpr ImWchar kRanges[] = {0x0020, 0x024F, 0x0370, 0x052F, 0x2010, 0x2122, 0}; // Latin, Greek, Cyrillic
     static constexpr ImWchar kTitleRange[] = {0x0020, 0x007E, 0};
     std::filesystem::path file;
+    std::error_code error;
     if (const char* windows = std::getenv("WINDIR")) {
         file = std::filesystem::u8path(windows) / "Fonts" / "segoeui.ttf";
+    } else {
+        // Pick a clean native sans-serif on macOS or Linux when available; otherwise fall back to ImGui's built-in font.
+        constexpr const char* kUnixFonts[] = {
+            "/System/Library/Fonts/SFNS.ttf",
+            "/System/Library/Fonts/Supplemental/Arial.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+            "/usr/share/fonts/noto/NotoSans-Regular.ttf",
+        };
+        for (const char* candidate : kUnixFonts) {
+            if (std::filesystem::is_regular_file(candidate, error)) {
+                file = candidate;
+                break;
+            }
+        }
     }
-    std::error_code error;
     if (!file.empty() && std::filesystem::is_regular_file(file, error)) {
         ImFontConfig cfg;
         cfg.OversampleH = 3;

@@ -6,9 +6,9 @@
 
 *Generations in one.*
 
-A lightweight Game Boy, Game Boy Color, Game Boy Advance, Nintendo DS and experimental Nintendo DSi emulator for Windows x64, built from scratch in C++17.
+A lightweight Game Boy, Game Boy Color, Game Boy Advance, Nintendo DS and experimental Nintendo DSi emulator for Windows, Linux and macOS, built from scratch in C++17.
 
-**[Download for Windows](https://github.com/Shrxmy/emuGBDS/releases/latest)** · [Changelog](CHANGELOG.md) · [Docs](docs/README.md)
+**[Download Latest Release](https://github.com/Shrxmy/emuGBDS/releases/latest)** (Windows x64 · Linux x64 · macOS Apple Silicon) · [Changelog](CHANGELOG.md) · [Docs](docs/README.md)
 
 </div>
 
@@ -23,14 +23,14 @@ A lightweight Game Boy, Game Boy Color, Game Boy Advance, Nintendo DS and experi
 
 ## Getting started
 
-1. Unzip the Windows release into a folder you can write to (`emugbds.exe` is a single standalone executable with no external DLLs).
-2. Open `emugbds.exe` and drag a `.gb`, `.gbc`, `.gba` or `.nds` file onto the window, or hit `Ctrl+O`.
+1. Unzip the release for your platform (`windows-x64`, `linux-x64`, or `macos-arm64`) into a folder you can write to (`emugbds.exe` / `emugbds` is a single standalone executable with SDL3 linked statically).
+2. Open `emugbds.exe` (or `./emugbds` on Linux/macOS) and drag a `.gb`, `.gbc`, `.gba` or `.nds` file onto the window, or hit `Ctrl+O`.
 
 Most games boot right away without extra files. If you want authentic boot animations, the original DS menu, or experimental Nintendo DSi mode, point **Settings → BIOS files** at your own dumps (no games or BIOS files are bundled; DSi NAND images are always opened read-only).
 
-emuGBDS never connects to the internet by itself ([multiplayer](PRIVACY.md) with another PC is opt-in). To update, close the app, unzip the new release and drop its files over your old ones: your settings, saves and save states stay put. Every release ships with a `.sha256` file so you can check your download with `Get-FileHash emuGBDS-0.9.0-windows-x64.zip`.
+emuGBDS never connects to the internet by itself ([multiplayer](PRIVACY.md) with another PC is opt-in). To update, close the app, unzip the new release and drop its files over your old ones: your settings, saves and save states stay put. Every release ships with a `.sha256` file so you can check your download with `Get-FileHash` on Windows or `sha256sum -c` / `shasum -a 256 -c` on Linux and macOS.
 
-> **Windows SmartScreen:** releases are not code-signed, so Windows may warn on first start. Pick **More info → Run anyway**.
+> **Unsigned builds (SmartScreen / Gatekeeper):** releases are not code-signed yet, so Windows may show SmartScreen (**More info → Run anyway**) and macOS may show a Gatekeeper warning (run `xattr -d com.apple.quarantine ./emugbds` or allow it in **System Settings → Privacy & Security**).
 > Before you do, check that the zip's SHA-256 matches the `.sha256` file on the release page.
 
 Hit `Ctrl+,` anytime for **Settings** (graphics backend, GPU selection, filters, HD 3D, rewind, Slot-2 peripherals, and more), or pick **This game** to give an individual game its own controls, volume, video filter, HD 3D, layout, or rotation.

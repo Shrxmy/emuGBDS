@@ -1,21 +1,22 @@
 # Releases
 
-A release is a Windows zip and its checksum on GitHub:
+A release publishes standalone zips and matching `.sha256` checksums on GitHub for Windows, Linux, and macOS:
 
-- `emuGBDS-<version>-windows-x64.zip`
-- `emuGBDS-<version>-windows-x64.zip.sha256`
+- `emuGBDS-<version>-windows-x64.zip` (+ `.sha256`)
+- `emuGBDS-<version>-linux-x64.zip` (+ `.sha256`)
+- `emuGBDS-<version>-macos-arm64.zip` (+ `.sha256`)
 
-emuGBDS never looks for new versions and does not install them. Players download the zip themselves.
+emuGBDS never looks for new versions and does not install them. Players download the zip for their platform themselves.
 
 ## By Pushing a Tag
 
-Pushing a tag `v<version>` runs [release.yml](../.github/workflows/release.yml): it builds, tests, packages and checks the zip like below, and
-**publishes** the release at once, with the `## <version>` section of `CHANGELOG.md` as its notes. The version in `CMakeLists.txt` has to be
-the tag's; `v0.8.0-beta.1` makes a prerelease. Run again for the same tag, it replaces the notes and both files.
+Pushing a tag `v<version>` runs [release.yml](../.github/workflows/release.yml): it builds, tests, packages, and checks all three
+platforms (`windows-2022`, `ubuntu-latest`, and `macos-latest`) in parallel, then **publishes** the release once every platform passes,
+with the `## <version>` section of `CHANGELOG.md` as its notes. The version in `CMakeLists.txt` has to match the tag; `v0.9.1-beta.1`
+makes a prerelease. Run again for the same tag, it replaces the notes and all six release files.
 
-GitHub has no games to train a profile with, so this build is slower than one made with `build-release.ps1`. To offer that one instead, wait
-until the workflow is done, then replace **both** files on the release page. The tag of a release made by hand starts the workflow as well,
-which then replaces its files.
+GitHub has no games to train a PGO profile with, so the CI Windows build is slower than one made locally with `build-release.ps1`. To
+offer a PGO Windows build instead, wait until the workflow finishes, then replace **both** Windows files on the release page.
 
 ## By Hand
 
@@ -60,9 +61,9 @@ downloads. See [Microsoft's Windows code signing guidance](https://learn.microso
 
 ## What check-package.ps1 Checks
 
-- The file's name, and that its version is the one of the checkout and of the program inside.
-- The exact five files: `emugbds.exe`, `LICENSE`, `THIRD_PARTY_NOTICES.md`, `licenses/imgui-LICENSE.txt`, and
-  `licenses/SDL3-LICENSE.txt`. SDL3 and the C/C++ runtime are linked statically; runtime DLLs and shader files are excluded. Anything else, missing, empty, twice or outside the package's folder is refused. A new file needs a line in the script.
+- The file's name (`emuGBDS-<version>-<platform>.zip`), and that its version matches the checkout and the binary inside (`MZ` PE on Windows, ELF on Linux, Mach-O on macOS).
+- The exact five files: `emugbds.exe` (or `emugbds` on Linux/macOS), `LICENSE`, `THIRD_PARTY_NOTICES.md`, `licenses/imgui-LICENSE.txt`, and
+  `licenses/SDL3-LICENSE.txt`. SDL3 is linked statically on every platform; runtime DLLs and loose shader files are excluded. Anything else, missing, empty, twice or outside the package's folder is refused. A new file needs a line in the script.
 - Every text and license against the checkout.
 - At most 64 MB for the zip and for each file, and 256 MB unpacked.
 - The `.sha256`: one line, `<hash>  <file name>`, as `sha256sum -c` reads it.

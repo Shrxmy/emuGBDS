@@ -17,8 +17,8 @@ if ($Write -and (Test-Path -LiteralPath $Sidecar)) { Remove-Item -LiteralPath $S
 $Commit = Get-CleanCommit $Repo
 
 $Name = [IO.Path]::GetFileNameWithoutExtension($Package)
-if ((Split-Path -Leaf $Package) -cnotmatch '\AemuGBDS-(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)-windows-x64\.zip\z') { throw "Not a release package: $Name" }
-$Version = $Matches[1]
+if ((Split-Path -Leaf $Package) -cnotmatch '\AemuGBDS-(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)-(windows-x64|linux-x64|linux-arm64|macos-arm64|macos-x64)\.zip\z') { throw "Not a release package: $Name" }
+$Version, $Platform = $Matches[1], $Matches[2]
 $InSource = [regex]::Match([IO.File]::ReadAllText((Join-Path $Repo "CMakeLists.txt")), 'project\(emuGBDS VERSION (\d+\.\d+\.\d+)').Groups[1].Value
 if (($Version -replace '-.*') -cne $InSource) { throw "The package is version $Version, and this checkout is $InSource." }
 
@@ -37,7 +37,8 @@ if (-not $Write) {
 # Everything but the program can be compared with the checkout. A new file in the package needs a line here.
 $Texts = @{ "licenses/imgui-LICENSE.txt" = "host/third_party/imgui/LICENSE.txt"; "licenses/SDL3-LICENSE.txt" = "sdl3/LICENSE.txt" }
 foreach ($Text in "LICENSE", "THIRD_PARTY_NOTICES.md") { $Texts[$Text] = $Text }
-$Expected = @("emugbds.exe") + $Texts.Keys
+$Binary = $Platform.StartsWith("windows-") ? "emugbds.exe" : "emugbds"
+$Expected = @($Binary) + $Texts.Keys
 
 Add-Type -AssemblyName System.IO.Compression
 $Contents = [ordered]@{} # does not tell upper from lower case, just as Windows
@@ -63,9 +64,22 @@ try {
 } finally { $Zip.Dispose() }
 foreach ($Path in $Expected) { if (-not $Contents.Contains($Path)) { throw "The package has no $Path." } }
 
-$Program = [Text.Encoding]::Latin1.GetString($Contents["emugbds.exe"])
-if (-not $Program.StartsWith("MZ", [StringComparison]::Ordinal)) { throw "emugbds.exe is no Windows program." }
-if (-not $Program.Contains("emuGBDS $Version`0", [StringComparison]::Ordinal)) { throw "emugbds.exe is not version $Version." }
+$BinBytes = $Contents[$Binary]
+$Program = [Text.Encoding]::Latin1.GetString($BinBytes)
+if ($Platform.StartsWith("windows-")) {
+    if (-not $Program.StartsWith("MZ", [StringComparison]::Ordinal)) { throw "$Binary is no Windows program." }
+} elseif ($Platform.StartsWith("linux-")) {
+    if ($BinBytes.Length -lt 4 -or $BinBytes[0] -ne 0x7F -or $BinBytes[1] -ne 0x45 -or $BinBytes[2] -ne 0x4C -or $BinBytes[3] -ne 0x46) {
+        throw "$Binary is no Linux ELF program."
+    }
+} elseif ($Platform.StartsWith("macos-")) {
+    $IsMachO = $BinBytes.Length -ge 4 -and (
+        ($BinBytes[0] -eq 0xCF -and $BinBytes[1] -eq 0xFA -and $BinBytes[2] -eq 0xED -and $BinBytes[3] -eq 0xFE) -or
+        ($BinBytes[0] -eq 0xFE -and $BinBytes[1] -eq 0xED -and $BinBytes[2] -eq 0xFA -and $BinBytes[3] -eq 0xCF) -or
+        ($BinBytes[0] -eq 0xCA -and $BinBytes[1] -eq 0xFE -and $BinBytes[2] -eq 0xBA -and $BinBytes[3] -eq 0xBE))
+    if (-not $IsMachO) { throw "$Binary is no macOS Mach-O program." }
+}
+if (-not $Program.Contains("emuGBDS $Version`0", [StringComparison]::Ordinal)) { throw "$Binary is not version $Version." }
 foreach ($Path in $Texts.Keys) {
     # Git may have checked out other line ends here than on the build PC.
     $Ours, $Theirs = foreach ($Bytes in [IO.File]::ReadAllBytes((Join-Path $Repo $Texts[$Path])), $Contents[$Path]) { [Text.Encoding]::Latin1.GetString($Bytes).Replace("`r`n", "`n") }

@@ -5,14 +5,17 @@ on:
     tags: ['v*']
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: release-${{ github.ref }}
 
 jobs:
-  release:
-    runs-on: windows-2022
+  verify:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -20,6 +23,7 @@ jobs:
           persist-credentials: false
 
       - name: Check the version and take its notes
+        id: meta
         shell: pwsh
         run: |
           if ($env:GITHUB_REF_NAME -cnotmatch '\Av(\d+\.\d+\.\d+)(?:-([0-9A-Za-z.-]+))?\z') { throw "Not a version tag: $env:GITHUB_REF_NAME" }
@@ -34,7 +38,22 @@ jobs:
           $Notes = $Notes -replace '\]\((?!https?:|#)', "](https://github.com/$env:GITHUB_REPOSITORY/blob/$env:GITHUB_REF_NAME/"
           New-Item -ItemType Directory -Force build | Out-Null
           Set-Content build/release-notes.md $Notes
-          "VERSION=$Version", "PRERELEASE=$Prerelease" | Add-Content $env:GITHUB_ENV
+          "version=$Version", "prerelease=$Prerelease" | Add-Content $env:GITHUB_OUTPUT
+
+      - name: Upload release notes
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-notes
+          path: build/release-notes.md
+
+  build-windows:
+    needs: verify
+    runs-on: windows-2022
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
 
       - name: Build static SDL3
         shell: pwsh
@@ -42,7 +61,7 @@ jobs:
 
       - name: Configure CMake
         shell: pwsh
-        run: cmake --preset msvc-release "-DEMUGBDS_PRERELEASE=$env:PRERELEASE"
+        run: cmake --preset msvc-release "-DEMUGBDS_PRERELEASE=${{ needs.verify.outputs.prerelease }}"
 
       - name: Build
         run: cmake --build --preset build-msvc-release
@@ -58,22 +77,140 @@ jobs:
 
       - name: Check the package and write its checksum
         shell: pwsh
-        run: ./tools/check-package.ps1 -Package "build/emuGBDS-$env:VERSION-windows-x64.zip" -Write
+        run: ./tools/check-package.ps1 -Package "build/emuGBDS-${{ needs.verify.outputs.version }}-windows-x64.zip" -Write
+
+      - name: Upload Windows release package
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: package-windows-x64
+          path: |
+            build/emuGBDS-${{ needs.verify.outputs.version }}-windows-x64.zip
+            build/emuGBDS-${{ needs.verify.outputs.version }}-windows-x64.zip.sha256
+
+  build-unix:
+    needs: verify
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            platform: linux-x64
+          - os: macos-latest
+            platform: macos-arm64
+    runs-on: ${{ matrix.os }}
+    env:
+      SDL_AUDIO_DRIVER: dummy
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Install Linux packages
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends xvfb xauth libx11-dev libxext-dev libxrandr-dev libxcursor-dev \
+            libxfixes-dev libxi-dev libxss-dev libxtst-dev libgl-dev libegl-dev libgl1-mesa-dri libvulkan-dev mesa-vulkan-drivers \
+            libasound2-dev libpulse-dev libpipewire-0.3-dev libdbus-1-dev libudev-dev
+
+      - name: Build static SDL3
+        shell: pwsh
+        run: |
+          Import-Module ./tools/release.psm1
+          $Archive = "$env:RUNNER_TEMP/SDL3.zip"
+          Invoke-WebRequest -Uri "https://github.com/libsdl-org/SDL/releases/download/release-$SdlVersion/SDL3-$SdlVersion.zip" -OutFile $Archive
+          if ((Get-FileHash -Algorithm SHA256 -LiteralPath $Archive).Hash -ne $SdlSourceHash) { throw "Unexpected SDL3 source archive checksum" }
+          Expand-Archive -LiteralPath $Archive -DestinationPath build/sdl3-src
+          cmake -S "build/sdl3-src/SDL3-$SdlVersion" -B build/sdl3-build -DCMAKE_BUILD_TYPE=Release -DSDL_SHARED=OFF -DSDL_STATIC=ON -DSDL_TEST_LIBRARY=OFF -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF -DSDL_WAYLAND=OFF "-DCMAKE_INSTALL_PREFIX=$PWD/build/sdl3"
+          if ($LASTEXITCODE -ne 0) { throw "SDL3 configure failed" }
+          cmake --build build/sdl3-build -j 4 --target install
+          if ($LASTEXITCODE -ne 0) { throw "SDL3 build failed" }
+
+      - name: Configure and build
+        run: |
+          cmake -S . -B build/unix -DCMAKE_BUILD_TYPE=Release "-DEMUGBDS_PRERELEASE=${{ needs.verify.outputs.prerelease }}" "-DCMAKE_PREFIX_PATH=$PWD/build/sdl3"
+          cmake --build build/unix -j 4
+
+      - name: Run tests with the Software renderer
+        env:
+          SDL_VIDEODRIVER: dummy
+        run: ctest --test-dir build/unix --output-on-failure
+
+      - name: Run the window tests with OpenGL and Vulkan
+        if: runner.os == 'Linux'
+        run: xvfb-run -a -s "-screen 0 1920x1440x24" ctest --test-dir build/unix --output-on-failure -R ui_workflows
+
+      - name: Verify standalone binary dependencies
+        run: |
+          if [ "${{ runner.os }}" = "Linux" ]; then
+            ldd build/unix/emugbds
+            if ldd build/unix/emugbds | grep -qi "libSDL3"; then
+              echo "Unexpected dynamic SDL3 linkage!" >&2
+              exit 1
+            fi
+          else
+            otool -L build/unix/emugbds
+            if otool -L build/unix/emugbds | grep -Eq "/opt/homebrew|/usr/local|libSDL3"; then
+              echo "Unexpected non-system dylib linkage!" >&2
+              exit 1
+            fi
+          fi
+
+      - name: Package
+        working-directory: build/unix
+        run: cpack -G ZIP
+
+      - name: Check the package and write its checksum
+        shell: pwsh
+        run: ./tools/check-package.ps1 -Package "build/unix/emuGBDS-${{ needs.verify.outputs.version }}-${{ matrix.platform }}.zip" -Write
+
+      - name: Upload Unix release package
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: package-${{ matrix.platform }}
+          path: |
+            build/unix/emuGBDS-${{ needs.verify.outputs.version }}-${{ matrix.platform }}.zip
+            build/unix/emuGBDS-${{ needs.verify.outputs.version }}-${{ matrix.platform }}.zip.sha256
+
+  publish:
+    needs: [verify, build-windows, build-unix]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download release artifacts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          path: release-assets
+          merge-multiple: true
 
       - name: Publish
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.verify.outputs.version }}
+          PRERELEASE: ${{ needs.verify.outputs.prerelease }}
         run: |
           $Tag = $env:GITHUB_REF_NAME
-          $Zip = "build/emuGBDS-$env:VERSION-windows-x64.zip"
+          $Files = @(
+            "release-assets/emuGBDS-$env:VERSION-windows-x64.zip",
+            "release-assets/emuGBDS-$env:VERSION-windows-x64.zip.sha256",
+            "release-assets/emuGBDS-$env:VERSION-linux-x64.zip",
+            "release-assets/emuGBDS-$env:VERSION-linux-x64.zip.sha256",
+            "release-assets/emuGBDS-$env:VERSION-macos-arm64.zip",
+            "release-assets/emuGBDS-$env:VERSION-macos-arm64.zip.sha256"
+          )
+          foreach ($File in $Files) {
+            if (-not (Test-Path -LiteralPath $File)) { throw "Missing release asset: $File" }
+          }
           $Kind = "--prerelease=$($env:PRERELEASE ? 'true' : 'false')"
           gh release view $Tag --repo $env:GITHUB_REPOSITORY *> $null
           if ($LASTEXITCODE -eq 0) {
-            gh release edit $Tag --repo $env:GITHUB_REPOSITORY --title "emuGBDS $env:VERSION" --notes-file build/release-notes.md $Kind
+            gh release edit $Tag --repo $env:GITHUB_REPOSITORY --title "emuGBDS $env:VERSION" --notes-file release-assets/release-notes.md $Kind
             if ($LASTEXITCODE -ne 0) { throw "Could not edit the release." }
-            gh release upload $Tag $Zip "$Zip.sha256" --repo $env:GITHUB_REPOSITORY --clobber
+            gh release upload $Tag @Files --repo $env:GITHUB_REPOSITORY --clobber
           } else {
-            gh release create $Tag $Zip "$Zip.sha256" --repo $env:GITHUB_REPOSITORY --verify-tag --title "emuGBDS $env:VERSION" --notes-file build/release-notes.md $Kind
+            gh release create $Tag @Files --repo $env:GITHUB_REPOSITORY --verify-tag --title "emuGBDS $env:VERSION" --notes-file release-assets/release-notes.md $Kind
           }
           if ($LASTEXITCODE -ne 0) { throw "Could not publish the release." }
