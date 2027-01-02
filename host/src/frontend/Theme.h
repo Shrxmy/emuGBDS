@@ -38,7 +38,9 @@ const char* CartridgeLabel(CartridgeKind kind);
 float CartridgeAspect(CartridgeKind kind);
 
 // Minimal line-and-tint vector cartridge centred at `center`, scaled to `height` pixels.
-void DrawCartridgeIcon(ImDrawList* draw, CartridgeKind kind, ImVec2 center, float height, bool light, bool muted = false);
+// Optional `shell_rgb` (0xRRGGBB) overrides the default shell tint for iconic colored carts.
+void DrawCartridgeIcon(ImDrawList* draw, CartridgeKind kind, ImVec2 center, float height, bool light,
+                       bool muted = false, uint32_t shell_rgb = 0u);
 
 // Small 4-point vector diamond accent (used for subtle hover feedback without glow).
 void DrawCrystalDiamond(ImDrawList* draw, ImVec2 center, float radius, const ImVec4& color);

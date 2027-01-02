@@ -1,8 +1,10 @@
 #include "AppWindow.h"
+#include "TexturePack.h"
 
 #include "emugbds/nds/NdsCartridgeHeader.h"
 
 #include <cmath>
+#include <fstream>
 
 namespace emugbds::frontend {
 namespace {
@@ -37,6 +39,56 @@ void DrawPlatformLineup(float width, float em, bool light) {
 }
 
 float RecentRowHeight() { return 1.7f * ImGui::GetFontSize(); }
+
+// Reads the short ROM header tag (GB/GBC title or GBA/DS 4-char game code) and picks an iconic
+// real-world cartridge shell color for well-known GB/GBC/GBA carts.
+void InspectCartIdentity(const std::filesystem::path& path, CartridgeKind kind, std::string& code_out, uint32_t& shell_rgb) {
+    code_out.clear();
+    shell_rgb = 0u;
+    std::ifstream in(path, std::ios::binary);
+    if (!in) return;
+    if (kind == CartridgeKind::Gb || kind == CartridgeKind::Gbc) {
+        std::array<char, 0x150> head{};
+        if (!in.read(head.data(), static_cast<std::streamsize>(head.size()))) return;
+        std::string title;
+        for (size_t i = 0x134u; i < 0x143u && head[i] != '\0'; ++i) {
+            const unsigned char c = static_cast<unsigned char>(head[i]);
+            if (c >= 0x20u && c < 0x7Fu) title.push_back(static_cast<char>(c));
+        }
+        while (!title.empty() && title.back() == ' ') title.pop_back();
+        code_out = title;
+        const std::string up = Lower(title);
+        if (up.find("pokemon red") != std::string::npos) shell_rgb = 0xC83A3Au;
+        else if (up.find("pokemon blue") != std::string::npos) shell_rgb = 0x3B6FD4u;
+        else if (up.find("pokemon yell") != std::string::npos) shell_rgb = 0xE2BD36u;
+        else if (up.find("pokemon_gl") != std::string::npos || up.find("pokemon gold") != std::string::npos) shell_rgb = 0xC9A03Cu;
+        else if (up.find("pokemon_sl") != std::string::npos || up.find("pokemon silv") != std::string::npos) shell_rgb = 0x9FA8B8u;
+        else if (up.find("pm_crystal") != std::string::npos || up.find("crystal") != std::string::npos) shell_rgb = 0x5EB8D8u;
+        else if (up.find("pokepinball") != std::string::npos || up.find("pokemon tcg") != std::string::npos || up.find("puzzle") != std::string::npos) shell_rgb = 0x3E434Fu;
+        else if (up.find("donkey kong") != std::string::npos) shell_rgb = 0xDFC138u;
+    } else if (kind == CartridgeKind::Gba || kind == CartridgeKind::Ds) {
+        std::array<char, 0xB0> head{};
+        if (!in.read(head.data(), static_cast<std::streamsize>(head.size()))) return;
+        const size_t off = kind == CartridgeKind::Gba ? 0xACu : 0x0Cu;
+        std::string code;
+        for (size_t i = 0u; i < 4u; ++i) {
+            const unsigned char c = static_cast<unsigned char>(head[off + i]);
+            if (std::isalnum(c)) code.push_back(static_cast<char>(c));
+        }
+        code_out = code;
+        if (kind == CartridgeKind::Gba && code.size() >= 3u) {
+            const std::string p = code.substr(0, 3);
+            if (p == "AXV") shell_rgb = 0xB82838u;      // Ruby
+            else if (p == "AXP") shell_rgb = 0x2C54B8u; // Sapphire
+            else if (p == "BPE") shell_rgb = 0x2A9E62u; // Emerald
+            else if (p == "BPR") shell_rgb = 0xD84828u; // FireRed
+            else if (p == "BPG") shell_rgb = 0x44A848u; // LeafGreen
+            else if (p[0] == 'U') shell_rgb = 0x6C665Au; // Boktai solar cart
+            else if (p == "RZW" || p == "KYG") shell_rgb = 0x484C5Cu; // Gyro cart
+            else if (p == "V49") shell_rgb = 0x5A5448u; // Drill Dozer rumble cart
+        }
+    }
+}
 
 } // namespace
 
@@ -168,12 +220,32 @@ void App::RefreshRecents() {
     }
     recents_.clear();
     std::array<uint32_t, 32 * 32> icon;
+    const std::filesystem::path icons_dir = BasePath() / "icons";
+    const auto try_custom_icon = [&](const std::string& stem) -> ImTextureID {
+        if (stem.empty()) return 0u;
+        for (const char* ext : {".png", ".bmp"}) {
+            uint32_t w = 0u, h = 0u;
+            std::vector<uint8_t> rgba;
+            if (LoadCustomIcon(icons_dir / std::filesystem::u8path(stem + ext), w, h, rgba)) {
+                return CreateUiTexture(w, h, rgba.data());
+            }
+        }
+        return 0u;
+    };
     for (const std::string& rom : settings_.recent_roms) {
         const std::filesystem::path path = std::filesystem::u8path(rom);
         std::error_code error;
         RecentGame game{rom, !std::filesystem::is_regular_file(path, error)};
-        if (!game.missing && CartridgeKindForExtension(path.extension().u8string()) == CartridgeKind::Ds && nds::ReadNdsBannerIcon(path, icon)) {
-            game.icon = CreateUiTexture(32u, 32u, icon.data());
+        if (!game.missing) {
+            const CartridgeKind kind = CartridgeKindForExtension(path.extension().u8string());
+            std::string code;
+            InspectCartIdentity(path, kind, code, game.shell_rgb);
+            // Check icons/<rom-name>.png|.bmp first, then icons/<game-code>.png|.bmp, then DS banner.
+            game.icon = try_custom_icon(path.stem().u8string());
+            if (game.icon == 0u) game.icon = try_custom_icon(code);
+            if (game.icon == 0u && kind == CartridgeKind::Ds && nds::ReadNdsBannerIcon(path, icon)) {
+                game.icon = CreateUiTexture(32u, 32u, icon.data());
+            }
         }
         recents_.push_back(std::move(game));
     }
@@ -263,7 +335,7 @@ void App::DrawRecentGames(float width) {
             const float half = 0.7f * em;
             draw->AddImage(game.icon, ImVec2(middle.x - half, middle.y - half), ImVec2(middle.x + half, middle.y + half));
         } else {
-            DrawCartridgeIcon(draw, kind, middle, kind == CartridgeKind::Gba ? 0.88f * em : 1.08f * em, light_, game.missing);
+            DrawCartridgeIcon(draw, kind, middle, kind == CartridgeKind::Gba ? 0.88f * em : 1.08f * em, light_, game.missing, game.shell_rgb);
         }
         const std::string tag = std::string(pinned ? "Pinned  " : "") + (game.missing ? "Missing" : CartridgeLabel(kind));
         const ImVec2 size = ImGui::CalcTextSize(tag.c_str());

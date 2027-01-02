@@ -216,14 +216,33 @@ CartPalette GetCartPalette(CartridgeKind kind, bool light, bool muted) {
     return {ImGui::ColorConvertFloat4ToU32(Rgb(0xA76F8Du)), ImGui::ColorConvertFloat4ToU32(Rgb(0xD6B0C4u)), ImGui::ColorConvertFloat4ToU32(Rgb(0x84536Eu))};
 }
 
+CartPalette CustomCartPalette(uint32_t rgb) {
+    const auto clamp_u8 = [](float v) { return static_cast<uint32_t>(std::clamp(std::lround(v), 0L, 255L)); };
+    const float r = static_cast<float>((rgb >> 16u) & 0xFFu);
+    const float g = static_cast<float>((rgb >> 8u) & 0xFFu);
+    const float b = static_cast<float>(rgb & 0xFFu);
+    const uint32_t label = (clamp_u8(r + (255.0f - r) * 0.58f) << 16u) |
+                           (clamp_u8(g + (255.0f - g) * 0.58f) << 8u) |
+                           clamp_u8(b + (255.0f - b) * 0.58f);
+    const uint32_t detail = (clamp_u8(r * 0.72f) << 16u) |
+                            (clamp_u8(g * 0.72f) << 8u) |
+                            clamp_u8(b * 0.72f);
+    return {
+        ImGui::ColorConvertFloat4ToU32(Rgb(rgb)),
+        ImGui::ColorConvertFloat4ToU32(Rgb(label)),
+        ImGui::ColorConvertFloat4ToU32(Rgb(detail)),
+    };
+}
+
 } // namespace
 
 
-void DrawCartridgeIcon(ImDrawList* draw, CartridgeKind kind, ImVec2 center, float height, bool light, bool muted) {
+void DrawCartridgeIcon(ImDrawList* draw, CartridgeKind kind, ImVec2 center, float height, bool light, bool muted,
+                       uint32_t shell_rgb) {
     if (draw == nullptr || height < 4.0f) {
         return;
     }
-    const CartPalette pal = GetCartPalette(kind, light, muted);
+    const CartPalette pal = (!muted && shell_rgb != 0u) ? CustomCartPalette(shell_rgb) : GetCartPalette(kind, light, muted);
     const float w = height * CartridgeAspect(kind);
     const float x0 = std::floor(center.x - 0.5f * w);
     const float y0 = std::floor(center.y - 0.5f * height);

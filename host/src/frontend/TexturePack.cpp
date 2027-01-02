@@ -121,4 +121,29 @@ inds::TextureDumper DumpTexturesTo(const std::filesystem::path& folder) {
     };
 }
 
+bool LoadCustomIcon(const std::filesystem::path& path, uint32_t& width, uint32_t& height, std::vector<uint8_t>& rgba) {
+    constexpr int kMaxIconSide = 512;
+    std::error_code error;
+    if (!std::filesystem::is_regular_file(path, error) || !SizeAllowed(path)) {
+        return false;
+    }
+    const Surface read(SDL_LoadSurface(path.u8string().c_str()), &SDL_DestroySurface);
+    if (!read || read->w <= 0 || read->h <= 0 || read->w > kMaxIconSide || read->h > kMaxIconSide) {
+        return false;
+    }
+    const Surface converted(SDL_ConvertSurface(read.get(), SDL_PIXELFORMAT_RGBA32), &SDL_DestroySurface);
+    if (!converted) {
+        return false;
+    }
+    width = static_cast<uint32_t>(converted->w);
+    height = static_cast<uint32_t>(converted->h);
+    const size_t row = static_cast<size_t>(width) * 4u;
+    rgba.resize(row * static_cast<size_t>(height));
+    for (size_t y = 0u; y < height; ++y) {
+        std::memcpy(rgba.data() + y * row,
+            static_cast<const uint8_t*>(converted->pixels) + y * static_cast<size_t>(converted->pitch), row);
+    }
+    return true;
+}
+
 } // namespace emugbds::frontend

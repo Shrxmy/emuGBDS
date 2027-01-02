@@ -162,7 +162,8 @@ private:
     struct RecentGame { // a row of the start page
         std::string rom;
         bool missing = false;
-        ImTextureID icon = 0u; // a DS game's own; 0: the cartridge is drawn
+        ImTextureID icon = 0u; // custom PNG/BMP from icons/, or a DS game's own banner; 0: vector cart
+        uint32_t shell_rgb = 0u; // iconic cart shell tint (0xRRGGBB) when falling back to vector cart
     };
     struct VaultRow {
         core::VaultEntry entry;
