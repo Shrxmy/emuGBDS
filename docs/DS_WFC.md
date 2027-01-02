@@ -9,6 +9,8 @@ Host names, lists, short addresses, leading-zero octets and non-unicast addresse
 WFC takes precedence on the DS radio over the local wireless switch. It works with that switch off.
 The GB/GBA link cable settings are independent. WFC currently uses the existing Windows transport; source builds on
 other operating systems run the AP protocols but cannot forward host traffic.
+Note: while WFC is enabled, forwarded unicast IPv4 traffic can also reach localhost (`127.x`) and private LAN addresses,
+so only turn WFC on for trusted ROMs.
 
 ## Behavior specification
 

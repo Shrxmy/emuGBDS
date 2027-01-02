@@ -31,7 +31,8 @@ std::vector<GameCard::DldiPatch> BuildDldiPatches(const core::RomImage& rom, con
     if (rom.size() <= first) return patches;
     const uint8_t* end = rom.data() + rom.size();
     const uint8_t* cursor = rom.data() + first;
-    while ((cursor = std::find(cursor, end, kDldiMagic.front())) != end) {
+    constexpr size_t kMaxDldiStubs = 16u;
+    while (patches.size() < kMaxDldiStubs && (cursor = std::find(cursor, end, kDldiMagic.front())) != end) {
         GameCard::DldiPatch patch;
         if (static_cast<size_t>(end - cursor) < patch.bytes.size()) break;
         const uint8_t* stub = cursor++;

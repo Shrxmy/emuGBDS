@@ -336,8 +336,16 @@ uint32_t ArmCpu::PrefetchedOpcode() const {
     const bool aligned = (pc & 2u) == 0u;
     switch (pc >> 24u) {
     case 0x00u: // BIOS and OAM fetch whole words
-    case 0x07u:
-        return aligned ? latest | (static_cast<uint32_t>(bus_.CodeFetch16(pc + 6u)) << 16u) : pipeline_[0] | (latest << 16u);
+    case 0x07u: {
+        // Note: if pc+6 is unmapped, CodeFetch16 bounces right back into open bus -> PrefetchedOpcode()
+        // and blows the stack. Guard against re-entry so a rogue Thumb jump just gets the latched halfword.
+        if (!aligned) return pipeline_[0] | (latest << 16u);
+        if (in_prefetch_) return latest * 0x00010001u;
+        in_prefetch_ = true;
+        const uint16_t hi = bus_.CodeFetch16(pc + 6u);
+        in_prefetch_ = false;
+        return latest | (static_cast<uint32_t>(hi) << 16u);
+    }
     case 0x03u: // IWRAM leaves the other half as the previous fetch left it
         // shortcut: a data read just before would replace that half; no known game depends on it.
         return aligned ? latest | (pipeline_[0] << 16u) : pipeline_[0] | (latest << 16u);

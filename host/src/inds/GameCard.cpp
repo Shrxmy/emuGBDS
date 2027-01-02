@@ -369,9 +369,14 @@ uint32_t GameCard::NextWord() noexcept {
 
 
 uint8_t GameCard::RomByte(uint32_t address) const noexcept {
-    for (const auto& patch : dldi_patches_) {
-        const uint32_t offset = address - patch.offset;
-        if (offset < patch.bytes.size()) return patch.bytes[offset];
+    if (!dldi_patches_.empty()) {
+        const auto it = std::upper_bound(dldi_patches_.begin(), dldi_patches_.end(), address,
+            [](uint32_t addr, const DldiPatch& patch) { return addr < patch.offset; });
+        if (it != dldi_patches_.begin()) {
+            const DldiPatch& patch = *std::prev(it);
+            const uint32_t offset = address - patch.offset;
+            if (offset < patch.bytes.size()) return patch.bytes[offset];
+        }
     }
     return rom_ && address < rom_->size() ? (*rom_)[address] : 0xFFu;
 }

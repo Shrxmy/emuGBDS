@@ -630,8 +630,9 @@ void Gpu3d::SetNormal(uint32_t parameter) noexcept {
                        static_cast<int64_t>(v[2]) * rotated[2]) >> 12;
         };
         const int64_t diffuse = std::max<int64_t>(0, -dot(light_vector_[light]));
-        int64_t shine = std::max<int64_t>(0, -dot(half_vector_[light]));
-        shine = std::min<int64_t>((shine * shine) >> 12, 0x1000);
+        // Clamp before squaring so an extreme vector matrix can't overflow int64 into a negative table index.
+        int64_t shine = std::clamp<int64_t>(-dot(half_vector_[light]), 0, 0x1000);
+        shine = (shine * shine) >> 12;
         if (shininess_enabled_) {
             shine = static_cast<int64_t>(shininess_[static_cast<uint32_t>(std::min<int64_t>(shine >> 5, 127))]) << 4;
         }

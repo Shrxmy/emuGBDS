@@ -104,9 +104,10 @@ SlotInfo ReadSlotInfo(const std::filesystem::path& path) {
 }
 
 
+constexpr size_t kMaxSlotStateFileBytes = 0x8000000u; // 128 MiB: fits DSi RAM + a full dirty 64 MiB virtual SD
+
 bool ReadSlotState(const std::filesystem::path& path, std::vector<uint8_t>& state, std::string& error) {
-    constexpr size_t kLargest = 0x4000000u; // 64 MiB; a DS state takes about a tenth of it
-    if (!core::ReadWholeFile(path, state, error, 1u, kLargest)) {
+    if (!core::ReadWholeFile(path, state, error, 1u, kMaxSlotStateFileBytes)) {
         return false;
     }
     if (state.size() >= sizeof(Footer)) {
@@ -143,6 +144,10 @@ bool WriteSlot(const std::filesystem::path& path, std::vector<uint8_t> state, co
     append(info.pixels.data(), info.pixels.size() * sizeof(uint32_t));
     append(name.data(), name.size());
     append(&footer, sizeof(footer));
+    if (state.size() > kMaxSlotStateFileBytes) {
+        error = "Save state is too large to save";
+        return false;
+    }
     return core::WriteFileReplacing(path, state, error);
 }
 

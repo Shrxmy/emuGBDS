@@ -932,6 +932,7 @@ private:
     std::array<uint32_t, 2> pipeline_{};
     uint32_t pipeline_pc_ = 0u;
     bool pipeline_thumb_ = false;
+    mutable bool in_prefetch_ = false;
     bool pipeline_valid_ = false;
     uint64_t trace_frame_ = 0;
     uint64_t unknown_arm_instruction_count_ = 0;

@@ -313,7 +313,10 @@ bool TestAr3Condition(const CodePair& pair, const CheatMemory& mem) {
     }
 }
 
-void WriteAr3(const CodePair& pair, const CodePair* payload, const CheatMemory& mem) {
+constexpr uint32_t kMaxCheatBytesPerEntry = 65536u;
+
+void WriteAr3(const CodePair& pair, const CodePair* payload, const CheatMemory& mem, uint32_t& byte_budget) {
+    if (byte_budget == 0u) return;
     if (payload) {
         const unsigned width = 1u << ((pair.b >> 25u) & 3u);
         uint32_t address = Ar3Address(pair.b);
@@ -321,8 +324,9 @@ void WriteAr3(const CodePair& pair, const CodePair* payload, const CheatMemory& 
         const uint32_t stride = (payload->b & 0xFFFFu) * width;
         const uint32_t increment = payload->b >> 24u;
         const unsigned count = (payload->b >> 16u) & 0xFFu;
-        for (unsigned n = 0u; n < count; ++n, address += stride, value += increment) {
+        for (unsigned n = 0u; n < count && byte_budget >= width; ++n, address += stride, value += increment) {
             WriteGbaRam(mem, address, width, value);
+            byte_budget -= width;
         }
         return;
     }
@@ -334,17 +338,24 @@ void WriteAr3(const CodePair& pair, const CodePair* payload, const CheatMemory& 
     case 0: {
         // RAM is mirrored within each region, so a fill can visit at most one physical RAM bank.
         const unsigned bytes = (address >> 24u) == 0x02u ? 0x40000u : 0x8000u;
-        const uint32_t count = std::min(extra + 1u, bytes / width);
+        const uint32_t count = std::min({extra + 1u, bytes / width, byte_budget / width});
         for (uint32_t n = 0u; n < count; ++n, address += width) {
             WriteGbaRam(mem, address, width, pair.b);
         }
+        byte_budget -= count * width;
         break;
     }
     case 1:
-        WriteGbaRam(mem, mem.read32(address & ~3u) + extra * width, width, pair.b);
+        if (byte_budget >= width) {
+            WriteGbaRam(mem, mem.read32(address & ~3u) + extra * width, width, pair.b);
+            byte_budget -= width;
+        }
         break;
     case 2:
-        WriteGbaRam(mem, address, width, ReadGbaRam(mem, address, width) + pair.b);
+        if (byte_budget >= width) {
+            WriteGbaRam(mem, address, width, ReadGbaRam(mem, address, width) + pair.b);
+            byte_budget -= width;
+        }
         break;
     }
 }
@@ -353,7 +364,8 @@ void ApplyGba(const std::vector<CodePair>& pairs, const CheatMemory& mem) {
     struct ConditionalBlock { bool parent_passed; bool passed; bool in_else; };
     std::vector<ConditionalBlock> blocks;
     size_t skip = 0u;
-    for (size_t i = 0u; i < pairs.size(); ++i) {
+    uint32_t byte_budget = kMaxCheatBytesPerEntry;
+    for (size_t i = 0u; i < pairs.size() && byte_budget > 0u; ++i) {
         const CodePair& p = pairs[i];
         i += p.payload;
         if (skip != 0u) {
@@ -383,7 +395,7 @@ void ApplyGba(const std::vector<CodePair>& pairs, const CheatMemory& mem) {
                     skip = action + 1u;
                 }
             } else if (active) {
-                WriteAr3(p, p.payload ? &pairs[i] : nullptr, mem);
+                WriteAr3(p, p.payload ? &pairs[i] : nullptr, mem, byte_budget);
             }
             continue;
         }
@@ -440,6 +452,7 @@ void ApplyDsAr(const std::vector<CodePair>& pairs, const CheatMemory& mem) {
     int loop_cond_depth = 0;
     bool in_loop = false;
     uint32_t exec_budget = 4096u; // guard against infinite loops
+    uint32_t byte_budget = kMaxCheatBytesPerEntry;
 
     const auto skipping = [&]() { return cond_stack != 0u; };
     const auto push_cond = [&](bool pass) {
@@ -534,10 +547,11 @@ void ApplyDsAr(const std::vector<CodePair>& pairs, const CheatMemory& mem) {
         if (op == 0xEu) {
             // Direct patch block: writes `b` bytes from subsequent code pairs to `addr + offset`.
             const size_t data_lines = (static_cast<size_t>(b) + 7u) / 8u;
-            if (!skipping()) {
+            if (!skipping() && byte_budget > 0u) {
                 uint32_t dst = addr + offset;
-                uint32_t rem = b;
-                for (size_t k = 0u; k < data_lines && i + 1u + k < pairs.size(); ++k) {
+                uint32_t rem = std::min(b, byte_budget);
+                byte_budget -= rem;
+                for (size_t k = 0u; k < data_lines && i + 1u + k < pairs.size() && rem > 0u; ++k) {
                     const uint32_t words[2] = {pairs[i + 1u + k].a, pairs[i + 1u + k].b};
                     for (int w = 0; w < 2 && rem > 0u; ++w) {
                         for (int byte = 0; byte < 4 && rem > 0u; ++byte, --rem, ++dst) {

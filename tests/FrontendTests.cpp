@@ -344,7 +344,7 @@ void TestFileChecks(TestContext& t) {
     ingba::Backup cartridge;
     t.Expect(!card.Load(huge, error) && !cartridge.Load(ingba::BackupType::Flash128K, huge, error) && error.find("larger") != std::string::npos, "nor a save");
     std::vector<uint8_t> state;
-    t.Expect(!frontend::ReadSlotState(sized(0x4000001u), state, error) && state.empty(), "nor a save state");
+    t.Expect(!frontend::ReadSlotState(sized(0x8000001u), state, error) && state.empty(), "nor a save state");
 }
 
 void TestFrameStats(TestContext& t) {
