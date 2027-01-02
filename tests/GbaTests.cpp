@@ -698,12 +698,14 @@ void TestIngbaMotionSensors(TestContext& t) {
     }
     t.Expect(reading == 0x9E3u && twisted.rumble_active(), "the gyro is read while the motor runs");
     twisted.Write16(0x080000C4u, 2u);
-    t.Expect(!twisted.rumble_active(), "clearing the bit stops it");
+    t.Expect(!twisted.rumble_active() && twisted.rumble_latched(), "clearing the bit stops live rumble but keeps the frame latch");
+    twisted.ResetRumbleLatch();
+    t.Expect(!twisted.rumble_latched(), "resetting the frame latch clears it for the next frame");
     emugbds::ingba::MemoryBus sunny;
     load(sunny, 'U');
     sunny.Write16(0x080000C6u, 0x0Fu);
     sunny.Write16(0x080000C4u, 8u);
-    t.Expect(!sunny.rumble_active(), "on a solar cartridge that pin is the sensor's");
+    t.Expect(!sunny.rumble_active() && !sunny.rumble_latched(), "on a solar cartridge that pin is the sensor's");
 
     emugbds::ingba::MemoryBus plain;
     load(plain, 'A');

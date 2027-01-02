@@ -25,11 +25,10 @@ void SlideController::Move(int x, int y) noexcept {
 }
 
 uint16_t SlideController::Read(uint32_t address) const noexcept {
-    const auto open_bus = static_cast<uint16_t>(address >> 1u);
-    // A19 is a halfword address pin; it selects the sensor's output buffer.
-    if (!(address & (1u << 20u))) return open_bus;
+    // ID 1Eh (FEFFh pulled high); A19 (address bit 20) selects the sensor data bit on bit 0.
+    if (!(address & (1u << 20u))) return 0xFEFFu;
     const bool bit = (pins_ & (kPower | kWrite)) != kPower || (data_ & 0x80u);
-    return static_cast<uint16_t>((open_bus & ~kData) | static_cast<uint16_t>(bit));
+    return static_cast<uint16_t>(0xFEFEu | static_cast<uint16_t>(bit));
 }
 
 void SlideController::Write(uint16_t pins) noexcept {
@@ -42,7 +41,7 @@ void SlideController::Write(uint16_t pins) noexcept {
     if ((pins_ ^ old) & kWrite) {
         if (!(pins_ & kWrite)) {
             data_ = bits_ == 8u && !(command_ & 0x80u) ? ReadSensor(command_) : 0u;
-            bits_ = 0;
+            bits_ = (pins_ & kClock) ? 0u : 1u;
             return;
         }
         command_ = 0;
@@ -63,7 +62,12 @@ void SlideController::Write(uint16_t pins) noexcept {
             }
         }
     } else if (!(pins_ & kWrite) && !(pins_ & kClock) && (old & kClock)) {
-        data_ = static_cast<uint8_t>(data_ << 1u);
+        if (bits_ == 0u) {
+            bits_ = 1u; // first falling edge presents D7 without shifting it out
+        } else {
+            data_ = static_cast<uint8_t>(data_ << 1u);
+            if (bits_ < 8u) ++bits_;
+        }
     }
 }
 

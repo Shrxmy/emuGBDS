@@ -93,6 +93,7 @@ bool Core::RunFrame(std::string& error) {
         error = "In-house GBA core is not initialized with a ROM";
         return false;
     }
+    bus_.ResetRumbleLatch();
 
     bus_.apu().ClearSamples();
     bus_.PauseDma(false);

@@ -320,6 +320,7 @@ bool MemoryBus::LoadRom(const std::filesystem::path& rom_path, std::string& erro
     gyro_ = {};
     tilt_ = {};
     gpio_data_ = 0u;
+    rumble_latched_ = false;
     gpio_direction_ = 0u;
     gpio_control_ = 0u;
     apu_.Reset();
@@ -848,6 +849,7 @@ void MemoryBus::WriteGpio(uint32_t address, uint16_t value) noexcept {
         return;
     }
     const uint8_t pins = static_cast<uint8_t>(gpio_data_ & gpio_direction_); // only driven lines reach the chips
+    if (!HasSolarSensor() && (pins & 8u) != 0u) rumble_latched_ = true;
     rtc_.WritePins(pins); // ignores them while its CS is low
     solar_.WritePins(pins);
     gyro_.WritePins(pins);

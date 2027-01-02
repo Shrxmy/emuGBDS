@@ -3,6 +3,13 @@
 ## 0.9.1
 
 Fixes
+- **Real-ROM DS Slot-2 accessory fixes:**
+  - **Taito Paddle (*Arkanoid DS*):** now returns the proper `EFFFh` (`0Fh`) pak ID across Slot-2 ROM space so *Arkanoid DS* detects the paddle and moves the Vaus with mouse drag, wheel, or Q/E.
+  - **Slide Controller (*Slide Adventure - Mag Kid*):** fixed the `FEFFh`/`FEFEh` (`1Eh`) pak ID, fixed the off-by-one ADNS-2030 read bit shift on the first falling clock edge, and fixed inverted vertical mouse movement.
+  - **Easy Piano (*Easy Piano*):** verified directly against the real game — returns `E7FFh` (`07h`) across ROM space and maps all 13 active-low keys at `09FFFFFEh` (bits `0..10` for C–A#, bits `13..14` for B–high C).
+  - **Memory Expansion Pak (*Nintendo DS Browser*):** fixed `08240002h` status read (`0000h`) so *Nintendo DS Browser* no longer freezes after detecting the pak and reaches the Opera UI.
+- **GBA rumble latching (*WarioWare: Twisted!*):** sub-frame GPIO motor pulses are now latched for the frame so short haptic ticks aren't missed.
+- **DS closed-lid pacing:** sleeping DS frames (0 audio samples) now pace at normal 60 Hz instead of running unthrottled at ~270 fps.
 - **GB / GBC live save flushing:** battery saves now flush to disk automatically ~1 second after writes stop (matching GBA and DS) instead of waiting until window close, preventing save loss or trade desync on unexpected exit.
 - **DS WFC DNS routing (error 52100):** DHCP now advertises the virtual gateway (`10.64.0.1`) as DNS and forwards queries to the configured numeric DNS server, fixing error 52100 with local `127.0.0.1` DNS servers, and Settings > General now warns when WFC is enabled with an empty DNS field.
 - **GBA Wireless Adapter (AGB-015) fixes:** wake-up now tolerates repeated `80A2` writes, only attaches when Wireless Adapter mode is selected (never interfering with Link Cable mode), matches hardware SI/SO inversion, and rejects `9966` commands before login.

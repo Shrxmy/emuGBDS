@@ -2495,7 +2495,8 @@ void TestIndsSlot2Accessories(TestContext& t) {
 
     // 8 MiB Memory Expansion Pak: unlock at 08240000h enables read/write at 09000000h..097FFFFFh.
     bus.SetSlot2Accessory(emugbds::core::Slot2Accessory::MemoryExpansion);
-    t.Expect(arm9.Read8(0x080000B5u) == 0x24u && arm9.Read8(0x0801FFFFu) == 0x7Fu, "Memory Expansion Pak exposes option-pak ID");
+    t.Expect(arm9.Read8(0x080000B5u) == 0x24u && arm9.Read8(0x0801FFFFu) == 0x7Fu && arm9.Read16(0x08240002u) == 0u,
+        "Memory Expansion Pak exposes option-pak ID and 0000h status at 08240002h");
     arm9.Write16(0x09000000u, 0xBEEFu);
     t.Expect(arm9.Read16(0x09000000u) == 0xFFFFu, "Expansion RAM ignores writes before unlock");
     arm9.Write16(0x08240000u, 0x0001u); // unlock
@@ -2517,8 +2518,9 @@ void TestIndsSlot2Accessories(TestContext& t) {
     t.Expect(arm9.Read16(0x08000000u) == 0xF9FFu && arm9.Read8(0x0A000000u) == static_cast<uint8_t>(~(0x0Au << 3u)),
         "Guitar Grip reports 0xF9FF ID and active-low fret buttons");
 
-    // Taito Paddle Controller: 12-bit rotary position at 0x0A000000..1.
+    // Taito Paddle Controller: ID 0Fh (EFFFh pulled high) and 12-bit rotary position at 0x0A000000..1.
     bus.SetSlot2Accessory(emugbds::core::Slot2Accessory::Paddle);
+    t.Expect(arm9.Read16(0x08000000u) == 0xEFFFu && arm9.Read16(0x09FFFFFEu) == 0xEFFFu, "Paddle Controller exposes EFFFh ID");
     bus.SetSlot2Paddle(0x0ABCu);
     t.Expect(arm9.Read8(0x0A000000u) == 0xBCu && arm9.Read8(0x0A000001u) == 0x0Au,
         "Paddle Controller exposes 12-bit rotary position");
@@ -2533,26 +2535,27 @@ void TestIndsSlot2Accessories(TestContext& t) {
     t.Expect(arm9.Read16(0x0A000000u) == (0x0800u + 400u) && arm9.Read16(0x0A000002u) == (0x0800u - 400u) &&
         arm9.Read16(0x0A000004u) == 0x0A00u, "DS Motion Pak reports tilted X/Y and 1g Z");
 
-    // Easy Piano: 13 keys, active low, C to G in the first byte and G# to the high C in the second.
+    // Easy Piano: ROM area returns E7FFh (ID 07h), and 09FFFFFEh reports 13 active-low keys (0..10, 13..14).
     bus.SetSlot2Accessory(emugbds::core::Slot2Accessory::EasyPiano);
-    t.Expect(arm9.Read16(0x08000000u) == 0xFFFFu && arm9.Read32(0x09FFFFFCu) == 0xFFFFFFFFu && arm9.Read8(0x08000001u) == 0xFFu,
-        "the Easy Piano pulls the ROM area up");
-    t.Expect(arm9.Read16(0x0A000000u) == 0xFFFFu, "no piano key is down at first");
+    t.Expect(arm9.Read16(0x08000000u) == 0xE7FFu && arm9.Read16(0x09FFFFFCu) == 0xE7FFu && arm9.Read8(0x08000001u) == 0xE7u,
+        "the Easy Piano returns E7FFh across the ROM area");
+    t.Expect(arm9.Read16(0x09FFFFFEu) == 0xE7FFu, "no piano key is down at first");
     for (uint32_t key = 0u; key < 13u; ++key) {
-        const uint32_t expected = 0xFFFFu & ~(1u << key);
+        const uint32_t bit = key < 11u ? key : key + 2u;
+        const uint32_t expected = 0xE7FFu & ~(1u << bit);
         bus.SetSlot2PianoKeys(static_cast<uint16_t>(1u << key));
-        t.Expect(arm9.Read16(0x0A000000u) == expected && arm9.Read8(0x0A000000u) == (expected & 0xFFu) &&
-            arm9.Read8(0x0A000001u) == expected >> 8u && arm9.Read32(0x0A000000u) == (expected | (expected << 16u)),
-            "piano key " + std::to_string(key) + " pulls its own bit low");
+        t.Expect(arm9.Read16(0x09FFFFFEu) == expected && arm9.Read8(0x09FFFFFEu) == (expected & 0xFFu) &&
+            arm9.Read8(0x09FFFFFFu) == expected >> 8u,
+            "piano key " + std::to_string(key) + " pulls its own bit low at 09FFFFFEh");
         bus.SetSlot2PianoKeys(0u);
-        t.Expect(arm9.Read16(0x0A000000u) == 0xFFFFu, "and lets go of it");
+        t.Expect(arm9.Read16(0x09FFFFFEu) == 0xE7FFu, "and lets go of it");
     }
     bus.SetSlot2PianoKeys(0xFFFFu);
-    t.Expect(arm9.Read16(0x0A000000u) == 0xE000u && bus.arm7().Read16(0x0A000000u) == 0u, "a chord of all 13 leaves the upper bits high; only the slot's owner sees it");
+    t.Expect(arm9.Read16(0x09FFFFFEu) == 0x8000u && bus.arm7().Read16(0x09FFFFFEu) == 0u, "a chord of all 13 clears bits 0..10 and 13..14; only the slot's owner sees it");
     t.Expect(emugbds::core::StateStream::Save([&](emugbds::core::StateStream& s) { bus.SyncState(s); }, state) &&
         emugbds::core::StateStream::Load([&](emugbds::core::StateStream& s) { bus.SyncState(s); }, state, error), "a state with the piano loads: " + error);
     bus.SetSlot2Accessory(emugbds::core::Slot2Accessory::None);
-    t.Expect(arm9.Read16(0x0A000000u) == 0xFFFFu, "without the piano its keys do nothing");
+    t.Expect(arm9.Read16(0x09FFFFFEu) == 0xFFFFu, "without the piano its keys do nothing");
 }
 
 

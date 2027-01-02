@@ -10,7 +10,8 @@ WFC takes precedence on the DS radio over the local wireless switch. It works wi
 The GB/GBA link cable settings are independent. WFC currently uses the existing Windows transport; source builds on
 other operating systems run the AP protocols but cannot forward host traffic.
 Note: while WFC is enabled, forwarded unicast IPv4 traffic can also reach localhost (`127.x`) and private LAN addresses,
-so only turn WFC on for trusted ROMs.
+so only turn WFC on for trusted ROMs. If you run a local WFC server, its DNS replies should return a non-loopback LAN IP
+(the DS network stack itself rejects `127.0.0.1` replies with error 52200).
 
 ## Behavior specification
 

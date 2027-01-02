@@ -235,7 +235,7 @@ void App::HandleEvent(const SDL_Event& event) {
                     }
                 } else if (accessory == core::Slot2Accessory::Slide) {
                     slide_dx_ += event.motion.xrel;
-                    slide_dy_ += event.motion.yrel;
+                    slide_dy_ -= event.motion.yrel;
                 }
             }
         }

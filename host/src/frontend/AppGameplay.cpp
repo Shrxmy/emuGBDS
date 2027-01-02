@@ -133,7 +133,15 @@ bool App::TickOnce(bool queue_audio) {
         session_->kernel().PollOutputs(output);
         if (output.audio.has_value()) {
             QueueAudio(*output.audio);
+        } else {
+            // Sleeping DS (closed lid) or GBA STOP produces no audio: fade out cleanly and pace at 60 Hz
+            // instead of staying stuck on whatever partial frame happened right before sleep.
+            FadeOutAudio();
+            audio_fed_ = false;
+            frame_time_ = kFrameTarget;
         }
+    } else if (queue_audio) {
+        frame_time_ = kFrameTarget;
     }
     return options_.frame_limit == 0u || executed_frames_ < options_.frame_limit;
 }
@@ -228,7 +236,7 @@ void App::QueueAudio(const runtime::AudioChunk& audio) {
     if (audio_tail_.size() >= 2u) {
         audio_last_ = {audio_tail_[audio_tail_.size() - 2u], audio_tail_.back()};
     }
-    frame_time_ = std::chrono::duration<double>(static_cast<double>(pairs) / kSampleRate);
+    frame_time_ = pairs != 0u ? std::chrono::duration<double>(static_cast<double>(pairs) / kSampleRate) : kFrameTarget;
     SDL_PutAudioStreamData(audio_stream_, audio_tail_.data(), static_cast<int>(audio_tail_.size() * sizeof(int16_t)));
 }
 

@@ -155,8 +155,10 @@ public:
         tilt_.set_tilt(x, y);
     }
     // The motor of WarioWare: Twisted! and Drill Dozer, on GPIO bit 3. On solar cartridges that pin is the sensor's.
-    // shortcut: the pin as it is now, so a pulse within one frame can be missed; keep it for a frame if a game needs that.
+    // Core::rumble_active() checks rumble_latched() too so short sub-frame ticks (like Twisted!'s menu clicks) aren't missed.
     bool rumble_active() const noexcept { return !HasSolarSensor() && (gpio_data_ & gpio_direction_ & 8u) != 0u; }
+    bool rumble_latched() const noexcept { return rumble_latched_; }
+    void ResetRumbleLatch() noexcept { rumble_latched_ = false; }
     // The other consoles on the cable, or null for nothing plugged in. `link` has to outlive its use here.
     void SetMultiplayerLink(MultiplayerLink* link);
     void SetWirelessAdapter(bool selected);
@@ -284,6 +286,7 @@ private:
     GyroSensor gyro_{};
     TiltSensor tilt_{};
     uint8_t gpio_data_ = 0u;      // 80000C4h, as written
+    bool rumble_latched_ = false; // catches short sub-frame motor pulses like WarioWare Twisted
     uint8_t gpio_direction_ = 0u; // 80000C6h: 1 = output from the GBA
     uint8_t gpio_control_ = 0u;   // 80000C8h: bit 0 = registers readable
     std::array<uint8_t, kPaletteSize> palette_{};

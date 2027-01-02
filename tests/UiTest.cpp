@@ -1870,9 +1870,19 @@ void DsAndMenus(const fs::path& nds) {
     ui.Shot("menu-game");
     ui.Click("##Menu", "Close the DS lid");
     Expect(ui.session->ds().core().lid_closed(), "the lid closes from the menu");
+    // Simulate a partial frame right before sleep (ARM7 HALTCNT = C0h) and verify pacing resets to 60 Hz cleanly.
+    auto& ds_bus = const_cast<emugbds::inds::MemoryBus&>(ui.session->ds().core().memory());
+    ds_bus.arm7().Write32(0x04000210u, inds::Io::kIrqHinge);
+    ui.app.frame_time_ = std::chrono::duration<double>(0.0119);
+    ds_bus.arm7().Write8(0x04000301u, 0xC0u);
+    ui.Frames(2);
+    Expect(std::abs(ui.app.frame_time_.count() - kFrameTarget.count()) < 1e-6 && !ui.app.audio_fed_,
+        "sleeping DS resets frame pacing to 60 Hz instead of sticking to a partial frame");
     ui.Click("##MainMenuBar", "Game");
     ui.Click("##Menu", "Close the DS lid");
     Expect(!ui.session->ds().core().lid_closed(), "and opens again");
+    ui.Frames(2);
+    Expect(!ui.session->ds().core().memory().io().sleeping() && ui.app.audio_fed_, "opening the lid wakes the DS and resumes audio");
     ui.Click("##MainMenuBar", "View");
     ui.Click("##Menu", "DS screens");
     ui.Click("##Menu", "Top above bottom");
@@ -2364,7 +2374,7 @@ void CartridgeSlots(const fs::path& roms) {
             ui.Frames(2);
         };
         const auto keys = [&ui] {
-            return const_cast<emugbds::inds::MemoryBus&>(ui.session->ds().core().memory()).arm9().Read16(0x0A000000u);
+            return const_cast<emugbds::inds::MemoryBus&>(ui.session->ds().core().memory()).arm9().Read16(0x09FFFFFEu);
         };
         key(SDL_SCANCODE_A, true);
         Expect(app.piano_keys_ == 0u && app.held_mask_ != 0u, "without the Easy Piano A is the L button");
@@ -2373,12 +2383,12 @@ void CartridgeSlots(const fs::path& roms) {
         ui.Drop(folder / "one.nds");
         key(SDL_SCANCODE_A, true);
         key(SDL_SCANCODE_K, true);
-        Expect(keys() == 0xEFFEu && app.held_mask_ == 0u, "with it A and K are the two Cs, and no button");
+        Expect(keys() == 0xA7FEu && app.held_mask_ == 0u, "with it A and K are the two Cs, and no button");
         key(SDL_SCANCODE_A, false);
-        Expect(keys() == 0xEFFFu, "each is let go on its own");
+        Expect(keys() == 0xA7FFu, "each is let go on its own");
         key(SDL_SCANCODE_K, false);
         key(SDL_SCANCODE_Z, true);
-        Expect(keys() == 0xFFFFu && app.held_mask_ != 0u, "the other buttons still work");
+        Expect(keys() == 0xE7FFu && app.held_mask_ != 0u, "the other buttons still work");
         key(SDL_SCANCODE_Z, false);
         app.settings_.slot2_accessory = emugbds::core::Slot2Accessory::Auto;
         app.settings_.slot2_carts[(folder / "one.nds").u8string()] = (folder / "blue.gba").u8string(); // as it was

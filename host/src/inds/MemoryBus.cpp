@@ -943,6 +943,7 @@ uint32_t MemoryBus::Read(bool arm9, uint32_t address, uint32_t size, bool use_tc
                 uint8_t byte = 0xFF;
                 if (at >= 0x080000B0u && at < 0x080000C0u) byte = header[at - 0x080000B0u];
                 else if (at == 0x0801FFFFu) byte = 0x7F;
+                else if (at == 0x08240002u || at == 0x08240003u) byte = 0x00; // DS Browser expects <= 6 here before enabling RAM
                 else if (at >= 0x09000000u && at < 0x09800000u && slot2_ram_unlocked_) byte = slot2_ram_[at - 0x09000000u];
                 value |= uint32_t(byte) << (lane * 8);
             }
@@ -952,15 +953,22 @@ uint32_t MemoryBus::Read(bool arm9, uint32_t address, uint32_t size, bool use_tc
             const uint32_t halfwords = 0xF9FFF9FFu;
             return (halfwords >> ((address & 1u) * 8u)) & (size == 1u ? 0xFFu : size == 2u ? 0xFFFFu : 0xFFFFFFFFu);
         }
+        if (accessory == core::Slot2Accessory::Paddle) {
+            const uint32_t halfwords = 0xEFFFEFFFu; // ID 0Fh pulled high
+            return (halfwords >> ((address & 1u) * 8u)) & (size == 1u ? 0xFFu : size == 2u ? 0xFFFFu : 0xFFFFFFFFu);
+        }
         if (accessory == core::Slot2Accessory::EasyPiano) {
-            if ((address & ~1u) == 0x09FFFFFEu) {
-                const uint32_t keys = static_cast<uint16_t>(~piano_keys_);
-                return ((keys | (keys << 16u)) >> ((address & 1u) * 8u)) & (0xFFFFFFFFu >> ((4u - size) * 8u));
-            }
-            return 0xFFFFFFFFu >> ((4u - size) * 8u); // pulled up
+            // Verified on Easy Piano (USA): ROM halfwords return E7FFh (ID 07h), and 09FFFFFEh clears
+            // bits 0..10 for C..A# and bits 13..14 for B and high C (skipping ID bits 11..12).
+            const uint32_t base = address & ~1u;
+            const auto piano_half = [this](uint32_t at) -> uint16_t {
+                if (at != 0x09FFFFFEu) return 0xE7FFu;
+                return static_cast<uint16_t>(0xE7FFu & ~((piano_keys_ & 0x7FFu) | ((piano_keys_ & 0x1800u) << 2u)));
+            };
+            const uint32_t halfwords = uint32_t{piano_half(base)} | (uint32_t{piano_half(base + 2u)} << 16u);
+            return (halfwords >> ((address & 1u) * 8u)) & (0xFFFFFFFFu >> ((4u - size) * 8u));
         }
         const uint32_t id_mask = accessory == core::Slot2Accessory::RumblePak ? 0xFFFDu
-            : accessory == core::Slot2Accessory::Paddle ? 0xFFFEu
             : accessory == core::Slot2Accessory::MotionPak ? 0xFFFCu : 0xFFFFu;
         const uint32_t halfwords = ((address >> 1u) & id_mask) | ((((address + 2u) >> 1u) & id_mask) << 16u);
         return (halfwords >> ((address & 1u) * 8u)) & (size == 1u ? 0xFFu : size == 2u ? 0xFFFFu : 0xFFFFFFFFu);
@@ -981,12 +989,6 @@ uint32_t MemoryBus::Read(bool arm9, uint32_t address, uint32_t size, bool use_tc
             const uint16_t val = static_cast<uint16_t>(paddle_pos_ & 0x0FFFu);
             if (size == 1u) return (address & 1u) ? static_cast<uint8_t>(val >> 8u) : static_cast<uint8_t>(val);
             return size == 2u ? val : (uint32_t(val) | (uint32_t(val) << 16u));
-        }
-        if (accessory == core::Slot2Accessory::EasyPiano) {
-            // Active low: the low C to G in bits 0-7 of the first byte, G# to the high C in bits 0-4 of the second.
-            // shortcut: no public hardware document has this layout or an ID for the pak; correct it here once one does.
-            const uint32_t keys = static_cast<uint16_t>(~piano_keys_);
-            return ((keys | (keys << 16u)) >> ((address & 1u) * 8u)) & (0xFFFFFFFFu >> ((4u - size) * 8u));
         }
         if (accessory == core::Slot2Accessory::MotionPak) {
             const uint16_t ax = static_cast<uint16_t>(std::clamp(0x0800 + slot2_motion_x_ * 8, 0, 0x0FFF));
