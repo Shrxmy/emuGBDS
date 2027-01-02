@@ -41,11 +41,14 @@ public:
     Sm83Cpu& cpu() noexcept { return cpu_; }
 
 private:
+    void FlushSaveWhenIdle();
     void SyncState(core::StateStream& s);
     MemoryBus bus_;
     Sm83Cpu cpu_;
     GbModel requested_model_ = GbModel::Auto, model_ = GbModel::Dmg;
     uint64_t frame_target_ = 0;
+    uint64_t save_revision_ = 0;
+    uint32_t save_idle_frames_ = 0;
     bool loaded_ = false, sgb_enabled_ = false;
 };
 

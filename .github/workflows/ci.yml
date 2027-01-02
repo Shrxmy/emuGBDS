@@ -42,8 +42,6 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
-    # Nobody has built on a Mac yet. Remove this once the job is green there.
-    continue-on-error: ${{ matrix.os == 'macos-latest' }}
     env:
       SDL_AUDIO_DRIVER: dummy
     steps:

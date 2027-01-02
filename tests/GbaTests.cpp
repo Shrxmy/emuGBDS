@@ -1118,18 +1118,19 @@ void TestIngbaUartLink(TestContext& t) {
 void TestIngbaWirelessAdapter(TestContext& t) {
     SerialPair pair(t);
     for (size_t i = 0; i < 2; ++i) {
+        pair.bus[i]->SetWirelessAdapter(true);
         pair.bus[i]->Write16(0x04000128u, 0x5003u);
         pair.Run(8192u);
-        // Auto attachment requires the complete documented GPIO wake sequence.
-        for (const uint16_t rcnt : {0x8000u, 0x80A0u, 0x80A2u, 0x80A0u}) {
+        // Wake sequence must tolerate repeated 80A2 writes like retail games send.
+        for (const uint16_t rcnt : {0x8000u, 0x80A0u, 0x80A2u, 0x80A2u, 0x80A0u}) {
             pair.bus[i]->Write16(0x04000134u, rcnt);
             if (rcnt == 0x80A2u) pair.Run(8192u);
         }
         pair.bus[i]->Write16(0x04000128u, 0x5003u);
         pair.bus[i]->Write16(0x04000134u, 0u);
-        t.Expect((pair.bus[i]->Read16(0x04000128u) & 4u) == 0u, "RFU SI initially low");
+        t.Expect((pair.bus[i]->Read16(0x04000128u) & 4u) != 0u, "RFU SI is high while SO is low");
         pair.bus[i]->Write16(0x04000128u, 0x500Bu);
-        t.Expect((pair.bus[i]->Read16(0x04000128u) & 4u) != 0u, "RFU SI acknowledges SO high");
+        t.Expect((pair.bus[i]->Read16(0x04000128u) & 4u) == 0u, "RFU SI goes low when SO is driven high");
         pair.bus[i]->Write16(0x04000128u, 0x5003u);
         constexpr uint32_t login[] = {0x0000494Eu, 0xB6B1494Eu, 0xB6B1544Eu, 0xABB1544Eu, 0xABB14E45u, 0xB1BA4E45u, 0xB1BA4F44u, 0xB0BB4F44u, 0xB0BB8001u};
         uint16_t previous = 0;
@@ -1188,6 +1189,12 @@ void TestIngbaWirelessAdapter(TestContext& t) {
     pair.cores[0]->SetLink(nullptr);
     pair.cores[0]->SetWirelessAdapter(true);
     pair.bus[0]->Write16(0x04000128u, 0x5003u);
+    for (const uint32_t word : {0x0000494Eu, 0xB6B1494Eu, 0xB6B1544Eu, 0xABB1544Eu, 0xABB14E45u,
+             0xB1BA4E45u, 0xB1BA4F44u, 0xB0BB4F44u, 0xB0BB8001u}) {
+        pair.bus[0]->Write32(0x04000120u, word);
+        pair.bus[0]->Write16(0x04000128u, 0x5083u);
+        pair.bus[0]->Elapse(320u);
+    }
     pair.bus[0]->Write32(0x04000120u, 0x99660010u);
     pair.bus[0]->Write16(0x04000128u, 0x5083u);
     pair.bus[0]->Elapse(261u);
@@ -1378,6 +1385,7 @@ void TestIngbaSerialWindows(TestContext& t) {
         uart[i] = b.Read16(0x0400012Au) == (i == 0u ? 0x5Au : 0xA5u) && (b.Read16(0x04000202u) & 0x80u) != 0u;
         barrier();
         // The same real socket pair also carries RFU advertisements, connection requests and packet payloads.
+        b.SetWirelessAdapter(true);
         for (const uint16_t value : {0x8000u, 0x80A0u, 0x80A2u, 0x80A0u}) b.Write16(0x04000134u, value);
         b.Write16(0x04000128u, 0x5003u);
         b.Write16(0x04000134u, 0u);

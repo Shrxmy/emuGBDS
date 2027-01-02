@@ -1,5 +1,6 @@
 #include "emugbds/ingb/Core.h"
 #include "emugbds/core/StateStream.h"
+#include <iostream>
 
 namespace emugbds::ingb {
 
@@ -22,6 +23,8 @@ bool Core::LoadBootRom(const std::filesystem::path& path, std::string& error) {
 
 void Core::Reset() {
     bus_.Reset(); cpu_.Reset(); frame_target_ = 0;
+    save_revision_ = bus_.cartridge().file().revision();
+    save_idle_frames_ = 0;
     model_ = requested_model_ == GbModel::Auto ?
         ((bus_.cartridge().header().cgb_flag & 0x80) != 0 ? GbModel::Cgb : GbModel::Dmg) : requested_model_;
     bus_.SetSgb(sgb_enabled_ && model_ != GbModel::Cgb && bus_.cartridge().header().sgb);
@@ -69,7 +72,24 @@ bool Core::RunFrame(std::string& error) {
         if (cpu_.locked()) { error = "GB CPU entered an invalid opcode lock"; frame_target_ = bus_.dots(); return false; }
     }
     if (bus_.sgb()) { bus_.sgb()->Compose(sgb_enabled_); }
+    FlushSaveWhenIdle();
     return true;
+}
+
+void Core::FlushSaveWhenIdle() {
+    // Same ~1-second quiet flush as GBA so in-game saves & link trades hit disk before shutdown.
+    constexpr uint32_t kIdleFrames = 60u;
+    const auto& file = bus_.cartridge().file();
+    if (file.revision() != save_revision_) {
+        save_revision_ = file.revision();
+        save_idle_frames_ = 0u;
+    } else if (file.dirty() && ++save_idle_frames_ >= kIdleFrames) {
+        std::string error;
+        if (!FlushSave(error)) {
+            std::cerr << "[ingb] " << error << "\n";
+            save_idle_frames_ = 0u;
+        }
+    }
 }
 
 Core::Picture Core::picture() const noexcept {

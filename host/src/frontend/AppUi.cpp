@@ -456,7 +456,7 @@ void App::DrawFps() {
             add("\n%.1f ms, longest %.1f", shown_average_ms_, shown_longest_ms_);
         }
         if (audio_failed_) {
-            add("\nNo sound device");
+            add("%s", "\nNo sound device");
         } else {
             add("\nSound gaps: %llu", static_cast<unsigned long long>(underruns_));
         }

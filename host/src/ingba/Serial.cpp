@@ -57,7 +57,7 @@ uint16_t MemoryBus::ReadSerial(uint32_t address) const noexcept {
             return status;
         }
         if (Mode(siocnt) == kNormal32 && serial_.rfu.attached) {
-            return static_cast<uint16_t>(siocnt | ((siocnt & kSioIdleOutput) != 0u ? kSioChild : 0u));
+            return static_cast<uint16_t>(siocnt | ((siocnt & kSioIdleOutput) == 0u ? kSioChild : 0u));
         }
         if (Mode(siocnt) <= kNormal32 && InLinkedSerial() && multiplayer_.connected()) {
             return static_cast<uint16_t>(siocnt | (serial_.peer_ready ? 0u : kSioChild));
@@ -119,14 +119,13 @@ void MemoryBus::WriteSerial(uint32_t address, uint16_t value) noexcept {
     case kRcntAddress: {
         stored = value & 0xC1FFu;
         auto& rfu = serial_.rfu;
-        if (multiplayer_.link != nullptr || rfu.selected) {
+        if (rfu.selected) {
             constexpr uint16_t wake[] = {0x8000u, 0x80A0u, 0x80A2u, 0x80A0u};
             if (stored == wake[rfu.wake]) ++rfu.wake;
-            else rfu.wake = stored == wake[0] ? 1u : 0u;
+            else if (rfu.wake == 0u || stored != wake[rfu.wake - 1u]) rfu.wake = stored == wake[0] ? 1u : 0u;
             if (rfu.wake == 4u) {
-                const bool selected = rfu.selected;
                 rfu = {};
-                rfu.selected = selected;
+                rfu.selected = true;
                 rfu.attached = true;
             }
         }
@@ -510,7 +509,7 @@ void MemoryBus::SetWirelessAdapter(bool selected) {
 uint32_t MemoryBus::TransferRfu(uint32_t word) {
     auto& rfu = serial_.rfu;
     // Each adapter halfword acknowledges the previous GBA halfword. The five login words spell the documented key.
-    if (!rfu.logged_in && (word >> 16u) != 0x9966u) {
+    if (!rfu.logged_in) {
         constexpr uint16_t key[] = {0x494Eu, 0x544Eu, 0x4E45u, 0x4F44u, 0x8001u};
         const auto low = static_cast<uint16_t>(word);
         if (low == key[0]) rfu.login_index = 0;

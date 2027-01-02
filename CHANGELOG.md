@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.9.1
+
+Fixes
+- **GB / GBC live save flushing:** battery saves now flush to disk automatically ~1 second after writes stop (matching GBA and DS) instead of waiting until window close, preventing save loss or trade desync on unexpected exit.
+- **DS WFC DNS routing (error 52100):** DHCP now advertises the virtual gateway (`10.64.0.1`) as DNS and forwards queries to the configured numeric DNS server, fixing error 52100 with local `127.0.0.1` DNS servers, and Settings > General now warns when WFC is enabled with an empty DNS field.
+- **GBA Wireless Adapter (AGB-015) fixes:** wake-up now tolerates repeated `80A2` writes, only attaches when Wireless Adapter mode is selected (never interfering with Link Cable mode), matches hardware SI/SO inversion, and rejects `9966` commands before login.
+- **Start page icons:** supports local `.png`/`.bmp` icon overrides under `icons/` next to `emugbds.exe` plus iconic color-coded cartridge shells for GB, GBC, and GBA games.
+- **CI & warnings:** promoted `macos-latest` to a required CI check and silenced the GCC `-Wformat-security` warning in `AppUi.cpp`.
+
 ## 0.9.0
 
 Windows and frontend

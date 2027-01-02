@@ -161,7 +161,8 @@ struct WfcAccessPoint::Impl {
         const auto option = [&](uint8_t code, uint32_t value) {
             b.push_back(code); b.push_back(4); const size_t at = b.size(); b.resize(at + 4); Set32(b, at, value);
         };
-        option(54, kGateway); option(51, 86400); option(1, 0xFFFFFF00u); option(3, kGateway); option(6, dns); b.push_back(255);
+        // Advertise the gateway as DNS so even a local 127.0.0.1 DNS override works; Open() forwards gateway:53 to `dns`.
+        option(54, kGateway); option(51, 86400); option(1, 0xFFFFFF00u); option(3, kGateway); option(6, kGateway); b.push_back(255);
         b.resize(std::max<size_t>(300, b.size()), 0);
         // Broadcasting also works before the DS installs its lease and ARP entry.
         Udp(kGateway, 0xFFFFFFFFu, 67, 68, b, true);

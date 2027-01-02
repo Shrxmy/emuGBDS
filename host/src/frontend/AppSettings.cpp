@@ -218,6 +218,10 @@ void App::DrawGeneralPage() {
         ImGui::PushTextWrapPos(0.0f);
         ImGui::TextColored(ErrorColor(), "Enter one numeric IPv4 address, or leave empty. This value has not been saved.");
         ImGui::PopTextWrapPos();
+    } else if (settings_.ds_wfc_enabled && settings_.ds_wfc_dns.empty()) {
+        ImGui::PushTextWrapPos(0.0f);
+        ImGui::TextDisabled("No WFC DNS server set yet. Enter your custom WFC server's IPv4 address or DS connection tests will fail (error 52100).");
+        ImGui::PopTextWrapPos();
     }
     ImGui::SeparatorText("Debugging");
     if (ImGui::Checkbox("Show debug console", &settings_.show_console)) {

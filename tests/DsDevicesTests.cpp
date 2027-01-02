@@ -129,7 +129,7 @@ void TestIndsWfcProtocols(TestContext& t) {
         if (G::R32(b, 64) != 0x12345678 || G::R32(b, 76) != Ap::kClient || b[302] != type) return false;
         bool dns = false, mask = false, gateway = false;
         for (size_t at = 300; at + 1 < b.size() && b[at] != 255; at += 2 + b[at + 1]) {
-            if (b[at] == 6) dns = G::R32(b, at + 2) == 0x7F000001;
+            if (b[at] == 6) dns = G::R32(b, at + 2) == Ap::kGateway;
             if (b[at] == 1) mask = G::R32(b, at + 2) == 0xFFFFFF00;
             if (b[at] == 3) gateway = G::R32(b, at + 2) == Ap::kGateway;
         }

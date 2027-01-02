@@ -701,12 +701,33 @@ void GameGenie(TestContext& t) {
     t.Expect(bus.Read8(0x0123) == 0x56u && bus.Read8(0x4000) == 1u &&
         bus.cartridge().Read8(0x4A17) == 0xC8u, "clearing the table restores reads without changing the ROM");
 }
+
+void IdleSaveFlush(TestContext& t) {
+    // Battery-backed MBC1 ROM (type 0x03, 8 KiB SRAM) executing an infinite JR -2 loop.
+    const auto dir = MakeTempRoot() / "gb-idle-save";
+    const auto rom_path = dir / "game.gb";
+    const auto sav_path = dir / "game.sav";
+    WriteFile(rom_path, Rom(0x03u, 0x00u, 0x02u));
+    ingb::Core gb;
+    std::string error;
+    t.Expect(gb.LoadRom(rom_path, error) && gb.bus().cartridge().LoadBattery(sav_path, error), "load battery-backed GB ROM");
+    gb.bus().Write8(0x0000u, 0x0Au); // enable SRAM
+    gb.bus().Write8(0xA000u, 0x5Au);
+    t.Expect(gb.bus().cartridge().file().dirty(), "SRAM write marks battery file dirty");
+    for (int i = 0; i < 65; ++i) {
+        if (!gb.RunFrame(error)) break;
+    }
+    std::vector<uint8_t> on_disk;
+    t.Expect(!gb.bus().cartridge().file().dirty() && core::ReadWholeFile(sav_path, on_disk, error) &&
+        !on_disk.empty() && on_disk[0] == 0x5Au,
+        "GB battery save flushes to disk automatically after ~1s of quiet frames");
+}
 }
 std::vector<NamedTest> GbTests() {
     return {{"GB PPU timing and STAT", Timing}, {"GB backgrounds", Background}, {"GB window counter", Window},
         {"GB objects", Objects}, {"GB cartridge mappers", Mappers}, {"GB RTC and persistence", Rtc}, {"GB core boot and state", CoreBoot},
         {"CGB banks and DMA", CgbBanksAndDma}, {"CGB speed and state", CgbSpeed}, {"CGB palette and pixels", CgbPixels}, {"GB audio", GbAudio},
-        {"GB link cable", LinkCable}, {"GB/GBC Game Genie ROM patches", GameGenie},
+        {"GB link cable", LinkCable}, {"GB/GBC Game Genie ROM patches", GameGenie}, {"GB idle battery save flush", IdleSaveFlush},
 #ifdef _WIN32
         {"GB link cable between windows", LinkCableWindows},
 #endif
