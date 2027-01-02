@@ -2513,6 +2513,7 @@ void DsMenuToGba(const fs::path& roms) {
     Expect(until_gba() && app.StatePath() == gba_states && app.Volume() == 37, "and ends up as the same game");
     app.settings_.gba_via_ds_firmware = false;
 
+    ui.Room();
     app.carts_ = {};
     app.OpenCarts();
     ui.Frames(2);
